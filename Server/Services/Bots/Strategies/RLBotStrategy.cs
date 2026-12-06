@@ -17,6 +17,16 @@ public class RLBotStrategy : BotStrategyBase
 {
     public override string Name { get; }
     public static AsyncLocal<int?> TrainingActionOverride = new AsyncLocal<int?>();
+
+    /// <summary>
+    /// The player <see cref="TrainingActionOverride"/> is the answer of - the trainee. Without it every RL
+    /// strategy in the same call read the trainee's answer: an older RL opponent asked a battle or Swiss Bank
+    /// question ahead of the trainee answered with the trainee's action. Unset means any player (tests).
+    /// </summary>
+    public static AsyncLocal<Guid?> TrainingOverridePlayer = new AsyncLocal<Guid?>();
+
+    public static int? TrainingOverrideFor(Player player)
+        => TrainingActionOverride.Value is int action && (TrainingOverridePlayer.Value is not Guid id || id == player.Id) ? action : null;
     public static bool IsTraining = false;
     public float Temperature { get; set; } = 0.1f;
 
@@ -26,17 +36,74 @@ public class RLBotStrategy : BotStrategyBase
         return true; // RL bot should always blockade/attack if possible, like it did before
     }
 
+    /// <summary>The trainee of a training game: its decisions come from Python, never from this class.</summary>
+    private static bool IsTrainingAgent(Game game, Player player)
+        => IsTraining && game.Name != null && game.Name.StartsWith("RL_Training_") && player.BotName != null && player.BotName.EndsWith("Agent");
+
+    /// <summary>
+    /// Asked by the policy when it was trained with the question (RL-6 onward); an older model keeps
+    /// <see cref="DetermineHostility"/>, always hostile, which is what it learned with.
+    /// </summary>
+    public override bool DecideHostility(Game game, Unit unit, string targetId, Player controller, bool hasEnemy, bool isForeignHome)
+    {
+        if (!hasEnemy && !isForeignHome) return false;
+        if (TrainingOverrideFor(controller) is int answer) return answer != FriendlyAction;
+        if (IsTrainingAgent(game, controller)) throw new RlTrainingPauseException();
+        if (_onnxSession == null || GetModelActionOutputSize() < HostilityActionsEnd) return DetermineHostility(hasEnemy, isForeignHome);
+
+        var mask = new bool[TotalActionSize];
+        mask[HostileAction] = true;
+        mask[FriendlyAction] = true;
+        var context = new RLDecisionContext(RLDecision.Hostility, SelectedTerritory: unit.TerritoryId,
+            HostilityTarget: targetId, HostilityStay: targetId == unit.TerritoryId);
+        return GetActionFromOnnx(game, controller, mask, context) == HostileAction;
+    }
+
+    /// <summary>Asked by the policy from RL-6 on; an older model keeps the base rule (force if it holds a bond).</summary>
+    public override bool ShouldForceSwissBankStop(Game game, Player responder, Nation nation)
+    {
+        if (TrainingOverrideFor(responder) is int answer) return answer == SwissBankForceAction;
+        if (IsTrainingAgent(game, responder)) throw new RlTrainingPauseException();
+        if (_onnxSession == null || GetModelActionOutputSize() < SwissBankActionsEnd) return base.ShouldForceSwissBankStop(game, responder, nation);
+
+        var mask = new bool[TotalActionSize];
+        mask[SwissBankForceAction] = true;
+        mask[SwissBankPassAction] = true;
+        return GetActionFromOnnx(game, responder, mask, new RLDecisionContext(RLDecision.SwissBank, SwissBankNation: nation)) == SwissBankForceAction;
+    }
+
+    /// <summary>
+    /// Asked by the policy from RL-6 on. An older model never trades in: its bond mask only offers bonds it
+    /// can pay for outright, so the answer is always to pay in full.
+    /// </summary>
+    public override Bond? ChooseTradeIn(Game game, Player actor, Bond bond, List<Bond> candidates)
+    {
+        if (candidates.Count == 0) return null;
+        // In training the trainee's trade-in is its own step (TcpTrainingServer), never asked here.
+        if (TrainingOverrideFor(actor).HasValue || IsTrainingAgent(game, actor) || _onnxSession == null || GetModelActionOutputSize() < TradeInActionsEnd)
+        {
+            return base.ChooseTradeIn(game, actor, bond, candidates);
+        }
+
+        int action = GetActionFromOnnx(game, actor, TradeInMask(actor, bond, candidates), new RLDecisionContext(RLDecision.TradeIn, TradeInBond: bond.Id));
+        if (action < TradeInActionBase || action >= TradeInActionsEnd) return null;
+        int cost = RLStateEncoder.BondCosts[action - TradeInActionBase];
+        return candidates.FirstOrDefault(b => b.Cost == cost);
+    }
+
     public static int InvalidActionCount = 0;
     public static int TotalActionCount = 0;
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, InferenceSession> _sessionCache = new();
     private InferenceSession? _onnxSession;
 
-    public static readonly int StateSize = 3172;
+    public static readonly int StateSize = RLStateEncoder.Size;
 
     // Base action space (0-63): 0-5=Rondel distance, 6=unused, 7=Fight, 8=Retreat, 9-62=BuyBond, 63=Pass
     public const int FightAction = 7;
     public const int RetreatAction = 8;
+    public const int BondActionBase = 9;
+    public const int BondActionEnd = 63;
 
     // Factory destruction decision (asked after a hostile move stacks 3+ armies on an undefended foreign factory)
     public const int FactoryDestroyAction = 189;
@@ -55,7 +122,86 @@ public class RLBotStrategy : BotStrategyBase
     public const int FactorySkipAction = 200;
     public const int FactoryBuildActionBase = 201;
     public const int FactoryBuildActionCount = 4;
-    public const int TotalActionSize = 205;
+
+    /// <summary>The action space every model up to RL-5 was trained with (0-204).</summary>
+    public const int LegacyActionSize = 205;
+
+    // Appended for RL-6 (rule #17: only ever after the existing layout). A model whose output is narrower
+    // than a decision's range end never sees that decision; it gets the behavior it was trained with.
+
+    // First placement (p.6 "placed on any space"): actions 0-5 reach spaces 1-6 from an unplaced marker;
+    // these reach the other two.
+    public const int PlaceOnTaxationAction = 205;
+    public const int PlaceOnManeuver2Action = 206;
+    public const int FirstPlacementActionsEnd = 207;
+
+    // Hostile or friendly entry / posture (p.10).
+    public const int HostileAction = 207;
+    public const int FriendlyAction = 208;
+    public const int HostilityActionsEnd = 209;
+
+    // A Swiss Bank forcing a nation to stop on Investor (p.12).
+    public const int SwissBankForceAction = 209;
+    public const int SwissBankPassAction = 210;
+    public const int SwissBankActionsEnd = 211;
+
+    // Bond trade-in (p.11): after choosing a bond, which of the agent's lower bonds of that nation to
+    // return - none, or the one costing BondCosts[k], k in 0..7.
+    public const int NoTradeInAction = 211;
+    public const int TradeInActionBase = 212;
+    public const int TradeInActionCount = 8;
+    public const int TradeInActionsEnd = 220;
+
+    public const int TotalActionSize = 220;
+
+    /// <summary>
+    /// The space a rondel action puts the marker on, or null for an action that is not a rondel move.
+    /// Actions 0-5 move 1-6 spaces (from space 0 when the marker is not placed yet, which reaches spaces
+    /// 1-6); the two placement actions reach the remaining spaces on a first placement.
+    /// </summary>
+    public static int? RondelTargetSlot(int? position, int action)
+    {
+        if (action >= 0 && action < RondelData.MaxMoveDistance) return ((position ?? 0) + action + 1) % RondelData.SlotCount;
+        if (position == null && action == PlaceOnTaxationAction) return RondelData.TaxationSlot;
+        if (position == null && action == PlaceOnManeuver2Action) return RondelData.ManeuverSlot2;
+        return null;
+    }
+
+    /// <summary>The trade-in question's mask: none (if the bond is affordable outright) or one of the candidates.</summary>
+    public static bool[] TradeInMask(Player actor, Bond bond, List<Bond> candidates)
+    {
+        var mask = new bool[TotalActionSize];
+        if (actor.Cash >= bond.Cost) mask[NoTradeInAction] = true;
+        foreach (var candidate in candidates)
+        {
+            int k = Array.IndexOf(RLStateEncoder.BondCosts, candidate.Cost);
+            if (k >= 0 && k < TradeInActionCount) mask[TradeInActionBase + k] = true;
+        }
+        return mask;
+    }
+
+    /// <summary>
+    /// Investor mask: pass, or any unowned bond the actor can pay for - outright, or (when
+    /// <paramref name="withTradeIns"/>) by returning one of its lower bonds of the same nation.
+    /// </summary>
+    public static void FillInvestorMask(Game game, Player actor, bool[] mask, bool withTradeIns)
+    {
+        mask[63] = true; // Pass
+        for (int nIdx = 0; nIdx < RLStateEncoder.Nations.Length; nIdx++)
+        {
+            for (int cIdx = 0; cIdx < RLStateEncoder.BondCosts.Length; cIdx++)
+            {
+                var n = RLStateEncoder.Nations[nIdx];
+                var c = RLStateEncoder.BondCosts[cIdx];
+                var bond = game.Bonds.FirstOrDefault(b => b.Nation == n && b.Cost == c);
+                if (bond == null || bond.HolderId != null) continue;
+                if (actor.Cash >= c || (withTradeIns && InvestorEngine.TradeInCandidates(game, actor, bond).Count > 0))
+                {
+                    mask[9 + nIdx * 9 + cIdx] = true;
+                }
+            }
+        }
+    }
 
     // Fixed ordered territory lists for map encoding
     public static readonly string[] HomeProvinceIds = new[]
@@ -141,6 +287,9 @@ public class RLBotStrategy : BotStrategyBase
 
     private float[]? _lastState = null;
     private int _cachedAction = -1;
+    // The rondel decision _cachedAction answers. BotService scores every space in turn (ScoreRondelSlot
+    // once per space); the model is asked once per decision, and the state is not re-encoded per space.
+    private (Game? Game, Nation Nation, int? Position, int Turn) _rondelDecision;
     private int? _modelActionOutputSize;
 
     // Older exported models (e.g. RL-2.onnx) predate the Destroy/Keep Factory actions and only
@@ -208,9 +357,9 @@ public class RLBotStrategy : BotStrategyBase
 
     public override double ScoreRondelSlot(int slot, Game game, NationState ns, Player controller, int factories, int units)
     {
-        if (TrainingActionOverride.Value.HasValue)
+        if (TrainingOverrideFor(controller) is int answer)
         {
-            _cachedAction = TrainingActionOverride.Value.Value;
+            _cachedAction = answer;
         }
         else if (IsTraining && game.Name != null && game.Name.StartsWith("RL_Training_") && controller.BotName != null && controller.BotName.EndsWith("Agent"))
         {
@@ -220,18 +369,22 @@ public class RLBotStrategy : BotStrategyBase
         }
         else
         {
-            var state = GetStateVector(game, controller);
-            if (!IsSameState(state, _lastState))
+            var decision = (game, ns.Nation, ns.RondelPosition, game.TurnCount);
+            if (!ReferenceEquals(decision.game, _rondelDecision.Game) || decision.Nation != _rondelDecision.Nation
+                || decision.RondelPosition != _rondelDecision.Position || decision.TurnCount != _rondelDecision.Turn)
             {
-                _lastState = state;
+                _rondelDecision = decision;
+                _lastState = null; // _cachedAction is now a rondel answer; a bond decision must not reuse it
+                var context = new RLDecisionContext(ns.RondelPosition.HasValue ? RLDecision.Rondel : RLDecision.FirstPlacement);
+                var state = GetStateVector(game, controller, context);
                 var mask = GetActionMask(game, controller.Id);
-                _cachedAction = GetActionFromOnnx(game, controller, mask);
+                _cachedAction = GetActionFromOnnx(game, controller, mask, context, state);
             }
         }
 
-        int distance = _cachedAction + 1; // Actions 0-5 map to distance 1-6
-        int currentPos = ns.RondelPosition ?? 0;
-        int targetSlot = (currentPos + distance) % RondelData.SlotCount;
+        // Actions 0-5 move 1-6 spaces; the placement actions reach the rest on a first placement.
+        int targetSlot = RondelTargetSlot(ns.RondelPosition, _cachedAction)
+                         ?? ((ns.RondelPosition ?? 0) + _cachedAction + 1) % RondelData.SlotCount;
 
         if (slot == targetSlot)
         {
@@ -240,395 +393,27 @@ public class RLBotStrategy : BotStrategyBase
         return -1000; // Don't pick this
     }
 
-    private float[] GetStateVector(Game game, Player rlPlayer, string? maneuverSelectedTerritoryId = null)
-    {
-        float[] state = new float[StateSize];
-        if (rlPlayer == null) return state;
-
-        var imperial2030Nations = new[] { Nation.Russia, Nation.China, Nation.India, Nation.Brazil, Nation.USA, Nation.Europe };
-
-        var allPlayers = game.Players.Select(p => new
-        {
-            Player = p,
-            Score = game.CalculateScore(p.Id)
-        })
-        .OrderByDescending(x => x.Player.Id == rlPlayer.Id ? 1 : 0)
-        .ThenBy(x => x.Player.Id)
-        .ToList();
-
-        var sortedOpponents = allPlayers.Where(x => x.Player.Id != rlPlayer.Id).ToList();
-
-        int i = 0;
-        foreach (var nation in imperial2030Nations)
-        {
-            var ns = game.NationStates.FirstOrDefault(n => n.Nation == nation);
-            if (ns != null)
-            {
-                state[i++] = ns.Power / 25.0f;
-                state[i++] = ns.Treasury / 30.0f;
-                state[i++] = ns.RondelPosition.HasValue ? ns.RondelPosition.Value / (float)(RondelData.SlotCount - 1) : -1.0f;
-
-                var bondCosts = new[] { 2, 4, 6, 9, 12, 16, 20, 25, 30 };
-                foreach (var cost in bondCosts)
-                {
-                    var bond = game.Bonds.FirstOrDefault(b => b.Nation == nation && b.Cost == cost);
-                    state[i++] = (bond == null || !bond.HolderId.HasValue) ? 1.0f : 0.0f; // Unowned
-                    state[i++] = (bond != null && bond.HolderId == rlPlayer.Id) ? 1.0f : 0.0f; // Me
-                    for (int oppIdx = 0; oppIdx < 5; oppIdx++) // 5 Opponents
-                    {
-                        if (oppIdx < sortedOpponents.Count)
-                        {
-                            var oppId = sortedOpponents[oppIdx].Player.Id;
-                            state[i++] = (bond != null && bond.HolderId == oppId) ? 1.0f : 0.0f;
-                        }
-                        else
-                        {
-                            state[i++] = 0.0f;
-                        }
-                    }
-                }
-
-                var homeTerritories = Imperial2030.Shared.Constants.TerritoryData.AllTerritories.Where(x => x.Nation == nation).OrderBy(x => x.Id).ToList();
-                for (int tIdx = 0; tIdx < 4; tIdx++)
-                {
-                    if (tIdx < homeTerritories.Count)
-                    {
-                        var tData = homeTerritories[tIdx];
-                        var ts = game.TerritoryStates.FirstOrDefault(t => t.TerritoryId == tData.Id);
-                        bool hasFactory = ts != null && ts.HasFactory;
-                        bool isOccupied = game.Units.Any(u => u.TerritoryId == tData.Id && u.Nation != nation && u.IsHostile);
-
-                        state[i++] = (tData.CityType == CityType.Brown) ? 1.0f : 0.0f; // Is Brown (0 means Blue)
-                        state[i++] = hasFactory ? 1.0f : 0.0f; // Is Built
-                        state[i++] = isOccupied ? 1.0f : 0.0f; // Occupied
-                        state[i++] = (ns.ControllerId == rlPlayer.Id) ? 1.0f : 0.0f; // Owned by Me
-                    }
-                    else
-                    {
-                        for (int j = 0; j < 4; j++) state[i++] = 0;
-                    }
-                }
-
-                state[i++] = game.TerritoryStates.Count(t => t.Controller == nation) / 15.0f;
-                state[i++] = game.Units.Count(u => u.Nation == nation && u.UnitType == UnitType.Army) / 10.0f;
-                state[i++] = game.Units.Count(u => u.Nation == nation && u.UnitType == UnitType.Fleet) / 10.0f;
-
-                // Add 4 boolean flags for action validity
-                bool noMoney = ns.Treasury < 5;
-                bool allBuiltOrBlocked = homeTerritories.All(city =>
-                {
-                    var ts = game.TerritoryStates.FirstOrDefault(t => t.TerritoryId == city.Id);
-                    if (ts != null && ts.HasFactory) return true; // Already built
-                    bool blocked = game.Units.Any(u => u.TerritoryId == city.Id && u.Nation != ns.Nation && u.IsHostile);
-                    return blocked; // Blocked by enemy
-                });
-                state[i++] = (!noMoney && !allBuiltOrBlocked) ? 1.0f : 0.0f; // Can build factory
-                state[i++] = (game.Units.Any(u => u.Nation == nation)) ? 1.0f : 0.0f; // Has units for maneuver
-                state[i++] = (ns.Treasury >= 1) ? 1.0f : 0.0f; // Has at least 1m (can import 1)
-                state[i++] = (ns.Treasury >= 3) ? 1.0f : 0.0f; // Has at least 3m (can import 3)
-            }
-            else
-            {
-                state[i++] = 0;
-                state[i++] = 0;
-                state[i++] = -1.0f; // NEW: Rondel Position
-                for (int j = 0; j < 63; j++) state[i++] = 0; // Bond binary parameters
-                for (int j = 0; j < 16; j++) state[i++] = 0; // Territory states
-                state[i++] = 0;
-                state[i++] = 0;
-                state[i++] = 0;
-                for (int j = 0; j < 4; j++) state[i++] = 0; // The 4 boolean flags
-            }
-        }
-
-        foreach (var nation in imperial2030Nations)
-        {
-            state[i++] = game.CurrentTurnNation == nation ? 1.0f : 0.0f;
-        }
-
-        state[i++] = rlPlayer.Cash / 50.0f;
-        state[i++] = game.IsInvestorTurn ? 1.0f : 0.0f;
-
-        // Global Scoreboard (6 players * 9 floats = 54 floats)
-
-        for (int pIdx = 0; pIdx < 6; pIdx++)
-        {
-            if (pIdx < allPlayers.Count)
-            {
-                var pData = allPlayers[pIdx];
-                state[i++] = pData.Player.Id == rlPlayer.Id ? 1.0f : 0.0f;
-                state[i++] = pData.Score / 100.0f;
-                state[i++] = pData.Player.Cash / 50.0f;
-                foreach (var nation in imperial2030Nations)
-                {
-                    var ns = game.NationStates.FirstOrDefault(n => n.Nation == nation);
-                    state[i++] = (ns != null && ns.ControllerId == pData.Player.Id) ? 1.0f : 0.0f;
-                }
-                state[i++] = pData.Player.Id == game.InvestorCardHolderId ? 1.0f : 0.0f;
-            }
-            else
-            {
-                state[i++] = 0f;
-                state[i++] = 0f;
-                state[i++] = 0f;
-                for (int nIdx = 0; nIdx < 7; nIdx++) state[i++] = 0f;
-            }
-        }
-
-        // Pending Battle Context (13 floats)
-        var defNationToResolve = game.PendingBattleDefenders.FirstOrDefault(def =>
-            game.NationStates.Any(ns => ns.Nation == def && ns.ControllerId == rlPlayer.Id));
-
-        if (defNationToResolve != default)
-        {
-            state[i++] = 1.0f;
-            foreach (var nation in imperial2030Nations)
-                state[i++] = game.PendingBattleAggressorNation == nation ? 1.0f : 0.0f;
-            foreach (var nation in imperial2030Nations)
-                state[i++] = defNationToResolve == nation ? 1.0f : 0.0f;
-        }
-        else
-        {
-            state[i++] = 0f;
-            for (int nIdx = 0; nIdx < 12; nIdx++) state[i++] = 0f;
-        }
-
-        // New: 6 explicit penalty flags for Rondel actions 0-5
-        // These directly tell the neural network if an action will cause a penalty.
-        var actingNs = game.NationStates.FirstOrDefault(n => n.Nation == game.CurrentTurnNation);
-        for (int act = 0; act < 6; act++)
-        {
-            if (game.IsInvestorTurn || game.PendingBattleDefenders.Any() || actingNs == null || actingNs.ControllerId != rlPlayer.Id)
-            {
-                state[i++] = 0f; // Not a rondel turn
-                continue;
-            }
-
-            int targetSlot = (actingNs.RondelPosition.GetValueOrDefault() + act + 1) % RondelData.SlotCount;
-            bool isPenalized = false;
-
-            if (targetSlot == RondelData.FactorySlot)
-            {
-                bool noMoney = actingNs.Treasury < 5;
-                bool allBuiltOrBlocked = false;
-                if (!noMoney)
-                {
-                    var homeCities = TerritoryData.AllTerritories
-                        .Where(t => t.Nation == actingNs.Nation && t.CityType != Imperial2030.Shared.Models.CityType.None);
-                    allBuiltOrBlocked = homeCities.All(city =>
-                    {
-                        var ts = game.TerritoryStates.FirstOrDefault(t => t.TerritoryId == city.Id);
-                        if (ts != null && ts.HasFactory) return true;
-                        return game.Units.Any(u => u.TerritoryId == city.Id && u.UnitType == Imperial2030.Shared.Models.UnitType.Army && u.Nation != actingNs.Nation && u.IsHostile);
-                    });
-                }
-                if (noMoney || allBuiltOrBlocked) isPenalized = true;
-            }
-            else if (targetSlot == RondelData.ImportSlot)
-            {
-                if (actingNs.Treasury < 1) isPenalized = true;
-            }
-            else if (RondelData.IsManeuverSlot(targetSlot))
-            {
-                bool hasUnits = game.Units.Any(u => u.Nation == actingNs.Nation);
-                if (!hasUnits) isPenalized = true;
-            }
-            else if (RondelData.IsProductionSlot(targetSlot))
-            {
-                // Keep this preview byte-for-byte equivalent to TcpTrainingServer.GetStateVector: the
-                // deployed model must receive the same penalty flags it learned from during training.
-                var homeCities = TerritoryData.AllTerritories.Where(t => t.Nation == actingNs.Nation);
-                int currentArmies = game.Units.Count(u => u.Nation == actingNs.Nation && u.UnitType == UnitType.Army);
-                int currentFleets = game.Units.Count(u => u.Nation == actingNs.Nation && u.UnitType == UnitType.Fleet);
-                int maxArmies = NationData.GetMaxArmies(actingNs.Nation);
-                int maxFleets = NationData.GetMaxFleets(actingNs.Nation);
-
-                bool canProduceAnything = homeCities.Any(city =>
-                {
-                    var ts = game.TerritoryStates.FirstOrDefault(t => t.TerritoryId == city.Id);
-                    if (ts == null || !ts.HasFactory) return false;
-                    bool isBlockaded = game.Units.Any(u => u.TerritoryId == city.Id
-                        && u.Nation != actingNs.Nation && u.UnitType == UnitType.Army && u.IsHostile);
-                    if (isBlockaded) return false;
-                    return city.CityType == CityType.LightBlue
-                        ? currentFleets < maxFleets
-                        : currentArmies < maxArmies;
-                });
-
-                if (!canProduceAnything) isPenalized = true;
-            }
-            else if (targetSlot == RondelData.InvestorSlot)
-            {
-                var moveController = game.Players.FirstOrDefault(p => p.Id == actingNs.ControllerId);
-                if (moveController != null)
-                {
-                    var investorMovePreview = Imperial2030.Server.Helpers.InvestorHelper
-                        .PreviewInterestPayment(game, actingNs, moveController);
-                    if (investorMovePreview.NetControllerCashDelta <= 0) isPenalized = true;
-                }
-            }
-            else if (targetSlot == RondelData.TaxationSlot)
-            {
-                var taxMovePreview = Imperial2030.Server.Helpers.TaxationHelper.PreviewTaxation(game, actingNs);
-                if (taxMovePreview.ExpectedPowerGain == 0 && taxMovePreview.ExpectedTreasuryGain <= 0)
-                {
-                    isPenalized = true;
-                }
-            }
-
-            state[i++] = isPenalized ? 1.0f : 0.0f;
-        }
-
-        // New: 3 explicit taxation outcome flags
-        if (actingNs != null)
-        {
-            var taxPreview = Imperial2030.Server.Helpers.TaxationHelper.PreviewTaxation(game, actingNs);
-            state[i++] = taxPreview.ExpectedBonus / 5.0f; // Scale assuming max bonus is ~5M
-            state[i++] = taxPreview.ExpectedTreasuryGain / 23.0f; // Scale assuming max tax is ~23M
-            state[i++] = taxPreview.ExpectedPowerGain / 5.0f; // Scale assuming max power jump is ~5
-        }
-        else
-        {
-            state[i++] = 0f;
-            state[i++] = 0f;
-            state[i++] = 0f;
-        }
-
-        // === MAP ENCODING (2330 floats) ===
-        EncodeMapState(game, imperial2030Nations, ref i, state);
-
-        // === MANEUVER CONTEXT (66 floats) ===
-        // 1. Maneuver Selected Territory (63 floats: 62 territories + 1 None)
-        for (int idx = 0; idx < AllManeuverTerritories.Length; idx++)
-        {
-            state[i++] = (maneuverSelectedTerritoryId == AllManeuverTerritories[idx]) ? 1.0f : 0.0f;
-        }
-        state[i++] = maneuverSelectedTerritoryId == null ? 1.0f : 0.0f;
-
-        // 2. Current Maneuver Phase (3 floats: None, Fleets, Armies)
-        state[i++] = game.CurrentManeuverPhase == ManeuverPhase.None ? 1.0f : 0.0f;
-        state[i++] = game.CurrentManeuverPhase == ManeuverPhase.Fleets ? 1.0f : 0.0f;
-        state[i++] = game.CurrentManeuverPhase == ManeuverPhase.Armies ? 1.0f : 0.0f;
-
-        // === INVESTOR RISK CONTEXT (8 floats) ===
-        // Appended at the end, not spliced into the per-nation block above, on purpose: this keeps every float
-        // before this point at the exact same index it had before this feature existed, so an older model (one
-        // whose input layer expects fewer floats) can be fed a plain prefix of this vector — via GetActionFromOnnx's
-        // truncation — and still receive a byte-for-byte reproduction of the exact input it was trained on. Any
-        // future state additions should follow the same append-only rule to preserve that.
-        //
-        // 1. Total interest owed per nation (6 floats). Range is fixed by the bond table (interests 1..9 sum to
-        //    45), so this normalizes cleanly to [0,1] without clamping. Unlike Treasury, it isn't something the
-        //    agent's own action can directly change, so it's given raw rather than as a pre-subtracted "deficit".
-        foreach (var nation in imperial2030Nations)
-        {
-            state[i++] = game.Bonds.Where(b => b.Nation == nation && b.HolderId != null).Sum(b => b.Interest) / 45.0f;
-        }
-
-        // 2. Investor outcome preview for the acting nation's controller (2 floats), mirroring the taxation
-        // preview elsewhere in this vector. NetControllerCashDelta ranges [-45, 45] for the same reason as
-        // above. The boolean is included separately because it's a much easier signal to key off of than
-        // reading the exact float — the network doesn't need to calibrate "is this delta close enough to what's
-        // owed" itself.
-        var actingController = actingNs?.ControllerId != null ? game.Players.FirstOrDefault(p => p.Id == actingNs.ControllerId) : null;
-        if (actingNs != null && actingController != null)
-        {
-            var investorPreview = Imperial2030.Server.Helpers.InvestorHelper.PreviewInterestPayment(game, actingNs, actingController);
-            state[i++] = investorPreview.NetControllerCashDelta / 45.0f;
-            state[i++] = investorPreview.WillGetFullOwnInterest ? 1.0f : 0.0f;
-        }
-        else
-        {
-            state[i++] = 0f;
-            state[i++] = 0f;
-        }
-
-        return state;
-    }
-
-    private static void EncodeUnitCount(int count, float[] state, ref int i)
-    {
-        // 4-bit thermometer: [1,0,0,0]=1, [0,1,0,0]=2, [0,0,1,0]=3, [0,0,0,1]=4+
-        state[i++] = count == 1 ? 1f : 0f;
-        state[i++] = count == 2 ? 1f : 0f;
-        state[i++] = count == 3 ? 1f : 0f;
-        state[i++] = count >= 4 ? 1f : 0f;
-    }
-
-    private static void EncodeFlagControl(Nation? controller, Nation[] nations, float[] state, ref int i)
-    {
-        // 7-float one-hot: 6 nations + 1 Uncontrolled
-        foreach (var n in nations)
-            state[i++] = (controller.HasValue && controller.Value == n) ? 1f : 0f;
-        state[i++] = !controller.HasValue ? 1f : 0f; // Uncontrolled
-    }
-
-    private void EncodeMapState(Game game, Nation[] nations, ref int i, float[] state)
-    {
-        // 1. Home Provinces (24 × 54 = 1296 floats)
-        foreach (var tId in HomeProvinceIds)
-        {
-            // Armies per nation (6 × 5 = 30)
-            foreach (var n in nations)
-            {
-                var armies = game.Units.Where(u => u.TerritoryId == tId && u.Nation == n && u.UnitType == UnitType.Army).ToList();
-                int armyCount = armies.Count;
-                EncodeUnitCount(armyCount, state, ref i);
-
-                // Add 1 float for IsHostile presence
-                bool hasHostile = armies.Any(a => a.IsHostile);
-                state[i++] = hasHostile ? 1.0f : 0.0f;
-            }
-            // Fleets per nation (6 × 4 = 24) — resting in shipyards
-            foreach (var n in nations)
-            {
-                int fleetCount = game.Units.Count(u => u.TerritoryId == tId && u.Nation == n && u.UnitType == UnitType.Fleet);
-                EncodeUnitCount(fleetCount, state, ref i);
-            }
-        }
-
-        // 2. Neutral Land Territories (27/28 × 31 = 837/868 floats)
-        foreach (var tId in NeutralLandIds)
-        {
-            // Armies per nation (6 × 4 = 24)
-            foreach (var n in nations)
-            {
-                int armyCount = game.Units.Count(u => u.TerritoryId == tId && u.Nation == n && u.UnitType == UnitType.Army);
-                EncodeUnitCount(armyCount, state, ref i);
-            }
-            // Flag control (7)
-            var ts = game.TerritoryStates.FirstOrDefault(t => t.TerritoryId == tId);
-            Nation? controller = ts?.Controller;
-            EncodeFlagControl(controller, nations, state, ref i);
-        }
-
-        // 3. Sea Zones (11 × 31 = 341 floats)
-        foreach (var tId in SeaZoneIds)
-        {
-            // Fleets per nation (6 × 4 = 24)
-            foreach (var n in nations)
-            {
-                int fleetCount = game.Units.Count(u => u.TerritoryId == tId && u.Nation == n && u.UnitType == UnitType.Fleet);
-                EncodeUnitCount(fleetCount, state, ref i);
-            }
-            // Flag control (7)
-            var ts = game.TerritoryStates.FirstOrDefault(t => t.TerritoryId == tId);
-            Nation? controller = ts?.Controller;
-            EncodeFlagControl(controller, nations, state, ref i);
-        }
-    }
+    /// <summary>The observation for this question (<see cref="RLStateEncoder"/>, shared with training). A test seam.</summary>
+    internal virtual float[] GetStateVector(Game game, Player rlPlayer, RLDecisionContext context)
+        => RLStateEncoder.Encode(game, rlPlayer, context);
 
     public override bool RetreatFromBattle(Game game, PendingBattle battle)
     {
-        var defNationToResolve = game.PendingBattleDefenders.FirstOrDefault();
-        if (defNationToResolve == default) return false;
+        // The defender actually being asked. The first in the queue is not necessarily this bot's: a
+        // human defender ahead of it stays in the queue until they answer, and reading the first one
+        // asked the model from that human's seat.
+        var defNationToResolve = battle.RespondingNation ?? game.PendingBattleDefenders.FirstOrDefault();
+        if (!game.PendingBattleDefenders.Contains(defNationToResolve)) return false;
 
         var controllerId = game.NationStates.First(ns => ns.Nation == defNationToResolve).ControllerId;
         var controller = game.Players.First(p => p.Id == controllerId);
 
-        if (TrainingActionOverride.Value.HasValue)
+        if (TrainingOverrideFor(controller) is int answer)
         {
-            return TrainingActionOverride.Value.Value == RetreatAction;
+            // One answer, one defending nation: another of the trainee's nations defending in the same
+            // battle is asked separately (HandleBotBattleResponse reaches it next and the trainee pauses).
+            TrainingActionOverride.Value = null;
+            return answer == RetreatAction;
         }
         else if (IsTraining && game.Name != null && game.Name.StartsWith("RL_Training_") && controller.BotName != null && controller.BotName.EndsWith("Agent"))
         {
@@ -636,15 +421,15 @@ public class RLBotStrategy : BotStrategyBase
         }
 
         var mask = GetActionMask(game, controller.Id);
-        int action = GetActionFromOnnx(game, controller, mask);
+        int action = GetActionFromOnnx(game, controller, mask, new RLDecisionContext(RLDecision.Battle, BattleDefender: defNationToResolve));
         return action == RetreatAction;
     }
 
     public override bool ShouldDestroyFactory(Game game, Nation nation, string territoryId, Player controller)
     {
-        if (TrainingActionOverride.Value.HasValue)
+        if (TrainingOverrideFor(controller) is int answer)
         {
-            return TrainingActionOverride.Value.Value == FactoryDestroyAction;
+            return answer == FactoryDestroyAction;
         }
         else if (IsTraining && game.Name != null && game.Name.StartsWith("RL_Training_") && controller.BotName != null && controller.BotName.EndsWith("Agent"))
         {
@@ -652,7 +437,7 @@ public class RLBotStrategy : BotStrategyBase
         }
 
         // Models exported before this decision existed don't have logits for it; fall back to the heuristic.
-        if (GetModelActionOutputSize() < TotalActionSize)
+        if (GetModelActionOutputSize() < LegacyActionSize)
         {
             return base.ShouldDestroyFactory(game, nation, territoryId, controller);
         }
@@ -661,7 +446,11 @@ public class RLBotStrategy : BotStrategyBase
         mask[FactoryDestroyAction] = true;
         mask[FactoryKeepAction] = true;
 
-        int action = GetActionFromOnnx(game, controller, mask, territoryId);
+        // No territory in the "selected unit" slot: training asks this question after the move that set
+        // it up has cleared the selection (TcpTrainingServer), so every trained model has only ever seen
+        // it empty here. Passing the factory's territory put a feature in front of the model that, in all
+        // its training, meant "the unit being moved".
+        int action = GetActionFromOnnx(game, controller, mask, new RLDecisionContext(RLDecision.FactoryDestroy));
         return action == FactoryDestroyAction;
     }
 
@@ -699,7 +488,7 @@ public class RLBotStrategy : BotStrategyBase
 
         // Models exported before this decision existed don't have logits for it; fall back to the heuristic
         // planner (base.ChooseImports directly - this class's ChooseImports would come straight back here).
-        if (GetModelActionOutputSize() < TotalActionSize)
+        if (GetModelActionOutputSize() < LegacyActionSize)
         {
             var plan = base.ChooseImports(game, ns, remaining, homeTerritories);
             return plan.Count > 0 ? plan[0] : null;
@@ -708,7 +497,7 @@ public class RLBotStrategy : BotStrategyBase
         var mask = ImportMask(game, ns, homeTerritories, out bool anyPlaceable);
         if (!anyPlaceable) return null;
 
-        int action = GetActionFromOnnx(game, controller, mask);
+        int action = GetActionFromOnnx(game, controller, mask, new RLDecisionContext(RLDecision.Import));
         if (action < ImportPlaceActionBase || action >= ImportPlaceActionBase + ImportPlaceActionCount) return null; // Stop (or invalid)
 
         var orderedHome = homeTerritories.OrderBy(t => t.Id).ToList();
@@ -740,7 +529,7 @@ public class RLBotStrategy : BotStrategyBase
         }
 
         // Models exported before this decision existed don't have logits for it; fall back to the heuristic.
-        if (GetModelActionOutputSize() < TotalActionSize)
+        if (GetModelActionOutputSize() < LegacyActionSize)
         {
             return base.ChooseCityForFactory(game, nation, validCities);
         }
@@ -755,14 +544,20 @@ public class RLBotStrategy : BotStrategyBase
             if (validIds.Contains(orderedHome[slotIdx].Id)) mask[FactoryBuildActionBase + slotIdx] = true;
         }
 
-        int action = GetActionFromOnnx(game, controller, mask);
+        int action = GetActionFromOnnx(game, controller, mask, new RLDecisionContext(RLDecision.FactoryBuild));
         if (action < FactoryBuildActionBase || action >= FactoryBuildActionBase + FactoryBuildActionCount) return null; // Skip (or invalid)
 
         int chosenSlot = action - FactoryBuildActionBase;
         return chosenSlot < orderedHome.Count ? orderedHome[chosenSlot].Id : null;
     }
 
-    private ThreadLocal<(Guid UnitId, int ChosenAction)> _maneuverCache = new ThreadLocal<(Guid, int)>();
+    /// <summary>
+    /// The policy's answer for the unit being asked about, kept for the scoring calls that follow within
+    /// the same question. Keyed by the turn and the unit's position as well as the unit: keyed by the
+    /// unit alone and never cleared, a nation with a single army replayed the previous maneuver's answer
+    /// in the next one without asking the model at all.
+    /// </summary>
+    private ThreadLocal<(Guid UnitId, int Turn, string TerritoryId, int ChosenAction)?> _maneuverCache = new();
 
     /// <summary>
     /// The maneuver question as training asks it, for one unit: end the phase now (63, the remaining
@@ -794,12 +589,15 @@ public class RLBotStrategy : BotStrategyBase
     private int ManeuverAction(Game game, Unit unit, Player controller)
     {
         var cache = _maneuverCache.Value;
-        if (cache.UnitId != unit.Id || cache.ChosenAction == 0)
+        if (cache is not { } cached
+            || cached.UnitId != unit.Id || cached.Turn != game.TurnCount || cached.TerritoryId != unit.TerritoryId)
         {
-            cache = (unit.Id, GetActionFromOnnx(game, controller, ManeuverMask(game, unit, controller), unit.TerritoryId));
-            _maneuverCache.Value = cache;
+            cached = (unit.Id, game.TurnCount, unit.TerritoryId,
+                      GetActionFromOnnx(game, controller, ManeuverMask(game, unit, controller),
+                          new RLDecisionContext(RLDecision.ManeuverMove, SelectedTerritory: unit.TerritoryId)));
+            _maneuverCache.Value = cached;
         }
-        return cache.ChosenAction;
+        return cached.ChosenAction;
     }
 
     public override bool EndsManeuverPhaseEarly(Game game, Unit nextUnit, Player controller)
@@ -826,9 +624,9 @@ public class RLBotStrategy : BotStrategyBase
 
     public override Bond? ChooseBondToBuy(Game game, Player actor, List<Nation> controlledNations, List<Bond> availableBonds)
     {
-        if (TrainingActionOverride.Value.HasValue)
+        if (TrainingOverrideFor(actor) is int answer)
         {
-            _cachedAction = TrainingActionOverride.Value.Value;
+            _cachedAction = answer;
         }
         else if (IsTraining && game.Name != null && game.Name.StartsWith("RL_Training_") && actor.BotName != null && actor.BotName.EndsWith("Agent"))
         {
@@ -836,12 +634,14 @@ public class RLBotStrategy : BotStrategyBase
         }
         else
         {
-            var state = GetStateVector(game, actor);
+            var context = new RLDecisionContext(RLDecision.Bond);
+            var state = GetStateVector(game, actor, context);
             if (!IsSameState(state, _lastState))
             {
                 _lastState = state;
+                _rondelDecision = default; // _cachedAction is now a bond answer
                 var mask = GetActionMask(game, actor.Id);
-                _cachedAction = GetActionFromOnnx(game, actor, mask);
+                _cachedAction = GetActionFromOnnx(game, actor, mask, context, state);
             }
         }
 
@@ -862,9 +662,9 @@ public class RLBotStrategy : BotStrategyBase
         return null;
     }
 
-    private int GetActionFromOnnx(Game game, Player controller, bool[] actionMask, string? maneuverSelectedTerritoryId = null)
+    private int GetActionFromOnnx(Game game, Player controller, bool[] actionMask, RLDecisionContext context, float[]? state = null)
     {
-        var state = GetStateVector(game, controller, maneuverSelectedTerritoryId);
+        state ??= GetStateVector(game, controller, context);
 
         if (_onnxSession == null)
         {
@@ -880,7 +680,7 @@ public class RLBotStrategy : BotStrategyBase
             if (modelInputSize > 0 && modelInputSize < state.Length)
             {
                 // Older model trained on a shorter state vector. Every new field is appended, never spliced in
-                // (see the "INVESTOR RISK CONTEXT" comment in GetStateVector), so the model's own input size is
+                // (see RLStateEncoder), so the model's own input size is
                 // always an exact prefix of the current vector — truncating reproduces precisely what it was
                 // trained on, with no loss of information on anything it actually knows about. This is what
                 // keeps older exported models fully playable at unchanged strength as the state vector grows.
@@ -908,13 +708,15 @@ public class RLBotStrategy : BotStrategyBase
         using var results = _onnxSession.Run(inputs);
         var output = results.First().AsTensor<float>();
 
-        // Apply Mask & Action Selection
+        // Apply Mask & Action Selection. Only the model's own outputs are read: an older model's output
+        // is narrower than today's action space, and its masks never enable anything past it.
+        int outputWidth = Math.Min(actionMask.Length, output.Dimensions[1]);
         int bestAction = -1;
 
         if (Temperature <= 0.001f)
         {
             float maxLogit = float.MinValue;
-            for (int j = 0; j < actionMask.Length; j++)
+            for (int j = 0; j < outputWidth; j++)
             {
                 if (actionMask[j])
                 {
@@ -929,7 +731,7 @@ public class RLBotStrategy : BotStrategyBase
         else
         {
             var validLogits = new List<(int Index, float Logit)>();
-            for (int j = 0; j < actionMask.Length; j++)
+            for (int j = 0; j < outputWidth; j++)
             {
                 if (actionMask[j]) validLogits.Add((j, output[0, j]));
             }
@@ -968,7 +770,8 @@ public class RLBotStrategy : BotStrategyBase
 
     private bool[] GetActionMask(Game game, Guid rlPlayerId)
     {
-        bool[] mask = new bool[64];
+        int outputs = GetModelActionOutputSize();
+        bool[] mask = new bool[outputs >= TotalActionSize ? TotalActionSize : 64];
 
         var rlPlayer = game.Players.FirstOrDefault(p => p.Id == rlPlayerId);
         if (rlPlayer == null) return mask;
@@ -988,25 +791,9 @@ public class RLBotStrategy : BotStrategyBase
 
         if (game.IsInvestorTurn)
         {
-            mask[63] = true; // Pass option
-
-            var imperial2030Nations = new[] { Nation.Russia, Nation.China, Nation.India, Nation.Brazil, Nation.USA, Nation.Europe };
-            var bondCosts = new[] { 2, 4, 6, 9, 12, 16, 20, 25, 30 };
-
-            for (int nIdx = 0; nIdx < 6; nIdx++)
-            {
-                for (int cIdx = 0; cIdx < 9; cIdx++)
-                {
-                    var n = imperial2030Nations[nIdx];
-                    var c = bondCosts[cIdx];
-                    var bond = game.Bonds.FirstOrDefault(b => b.Nation == n && b.Cost == c);
-
-                    if (bond != null && bond.HolderId == null && rlPlayer.Cash >= c)
-                    {
-                        mask[9 + nIdx * 9 + cIdx] = true;
-                    }
-                }
-            }
+            // A bond reachable only through a trade-in is offered only to a model that can answer the
+            // trade-in question that follows (ChooseTradeIn).
+            FillInvestorMask(game, rlPlayer, mask, withTradeIns: outputs >= TradeInActionsEnd);
             return mask;
         }
 
@@ -1025,6 +812,13 @@ public class RLBotStrategy : BotStrategyBase
 
         // Failsafe: if no actions are somehow valid, just force action 0 (move 1 space)
         if (!mask.Take(RondelData.MaxMoveDistance).Any(m => m)) mask[0] = true;
+
+        // First placement may be on any space (p.6), and costs nothing.
+        if (ns.RondelPosition == null && outputs >= FirstPlacementActionsEnd)
+        {
+            mask[PlaceOnTaxationAction] = true;
+            mask[PlaceOnManeuver2Action] = true;
+        }
 
         return mask;
     }

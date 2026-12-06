@@ -330,6 +330,17 @@ public static class InvestorEngine
     }
 
     /// <summary>
+    /// The bonds <paramref name="actor"/> may return when buying <paramref name="bond"/> (p.11: "increase one
+    /// existing bond of the same nation ... pay only the difference"): its own lower bonds of that nation
+    /// whose difference it can pay - exactly what <see cref="Buy"/> accepts. Cheapest first.
+    /// </summary>
+    public static List<Bond> TradeInCandidates(Game game, Player actor, Bond bond)
+        => game.Bonds
+            .Where(b => b.HolderId == actor.Id && b.Nation == bond.Nation && b.Cost < bond.Cost && actor.Cash >= bond.Cost - b.Cost)
+            .OrderBy(b => b.Cost)
+            .ToList();
+
+    /// <summary>
     /// The acting investor buys <paramref name="bondId"/> from the bank, optionally trading in
     /// <paramref name="tradeInBondId"/> - a lower bond of the same nation, whose value is deducted (p.12).
     /// The price goes into the nation's treasury, the government is re-evaluated, the purchase is logged,

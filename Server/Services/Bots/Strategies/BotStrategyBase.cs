@@ -230,6 +230,17 @@ public abstract class BotStrategyBase : IBotStrategy
         return Random.Shared.Next(0, 100) < 80; // Default 80% hostile
     }
 
+    public virtual bool DecideHostility(Game game, Unit unit, string targetId, Player controller, bool hasEnemy, bool isForeignHome)
+        => DetermineHostility(hasEnemy, isForeignHome);
+
+    /// <summary>Forces the stop when it holds a bond of the nation - the interest is its to collect.</summary>
+    public virtual bool ShouldForceSwissBankStop(Game game, Player responder, Nation nation)
+        => game.Bonds.Any(b => b.Nation == nation && b.HolderId == responder.Id);
+
+    /// <summary>Pays in full when it can; otherwise returns the cheapest bond that makes the purchase affordable.</summary>
+    public virtual Bond? ChooseTradeIn(Game game, Player actor, Bond bond, List<Bond> candidates)
+        => actor.Cash >= bond.Cost ? null : candidates.OrderBy(b => b.Cost).FirstOrDefault();
+
     public virtual bool ShouldDestroyFactory(Game game, Nation nation, string territoryId, Player controller)
     {
         return Random.Shared.Next(0, 2) == 0; // 50/50 chance

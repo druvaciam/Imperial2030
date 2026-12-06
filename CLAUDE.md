@@ -26,7 +26,7 @@ independent pieces:
   with the `(ApplicationDbContext? context, Game game, …)` shape returning `EngineResult`; the engine
   mutates and logs, never saves, broadcasts or triggers bots. Controllers authorise → load → engine →
   save → broadcast; `BotService`, `TcpTrainingServer` and `GameReplayService` call the same engines.
-  A rule change goes in the engine, nowhere else (`implementation_plan.md` records the extraction).
+  A rule change goes in the engine, nowhere else (the extraction plan is in `implementation_plan.md`'s git history).
 - **`Client/`** — Blazor WebAssembly UI (`Pages/`, `Components/`, `Shared/`).
 - **`Shared/`** — DTOs, models, and game constants (`Constants/`) referenced by both `Server` and
   `Client`, and mirrored by hand into the Vue viewer's TypeScript types (see below).
@@ -133,12 +133,17 @@ manually-normalized state tensor, runs inference, and applies an action mask to 
 
 `TcpTrainingServer.cs` (hosted service, only registered under `--training`) listens on TCP port 5295,
 manages isolated in-memory game instances, and exchanges game state/actions/rewards with the Python
-`imperial_env.py` Gymnasium environment. Trained PPO models (`.zip` + `vec_normalize.pkl`) are exported to
+`imperial_env.py` Gymnasium environment. Trained PPO models (`.zip` + `<bot>_vec_normalize.pkl`) are exported to
 ONNX (`export_onnx.py`) and copied into `Server/` for zero-dependency native inference. **Backward
 compatibility is mandatory**: state-vector or action-space changes must only *append* new floats/actions
 at the end of the existing layout, and inference must guard on the loaded model's actual input/output
 width so older `.onnx` models keep running real (not degraded/random) inference — see
 `.agents/AGENTS.md` and `rlbot.info.txt` for the full rule and verification steps.
+The observation is built in one place, `RLStateEncoder` (shared by training and live play); floats
+0-3171 are frozen for RL-5 and older and guarded by `Tests/StateVectorPrefixTests.cs` against
+`Tests/Fixtures/LegacyStateEncoderV1.cs`. Each RL decision method guards on the model's output width for
+*its own* action range (`LegacyActionSize`, `HostilityActionsEnd`, ...), never on `TotalActionSize`.
+Models trained with `--arch resmlp` reference `python_rl/residual_policy.py` by module name.
 
 ### Replay
 

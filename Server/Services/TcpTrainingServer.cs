@@ -108,7 +108,37 @@ public class TcpTrainingServer : BackgroundService
         public int TotalSessionSteps { get; set; } = 0;
         public int LastTurnCount { get; set; } = -1;
         public int ConsecutiveSameTurnSteps { get; set; } = 0;
+
+        /// <summary>
+        /// PPO's discount, sent by the trainer. The score estimate enters the reward as potential-based
+        /// shaping, gamma * Phi(next) - Phi(now), which needs the same gamma the returns are computed with.
+        /// </summary>
+        public float Gamma { get; set; } = DefaultGamma;
+
+        /// <summary>
+        /// A move or stay whose posture the agent is being asked next (p.10: hostile or friendly). Armed by
+        /// the destination step that needs the answer, cleared by the step that gives it.
+        /// </summary>
+        public PendingHostilityChoice? PendingHostility { get; set; }
+
+        /// <summary>
+        /// A bond the agent chose to buy while it holds lower bonds of that nation it could return
+        /// (p.11). Armed by the bond step, cleared by the trade-in step that completes the purchase.
+        /// </summary>
+        public Guid? PendingTradeInBondId { get; set; }
+
+        /// <summary>Return the game with the final step (TcpRequest.RecordGame).</summary>
+        public bool RecordGame { get; set; }
     }
+
+    /// <summary>The unit, and where it is going - its own territory when it stays.</summary>
+    public sealed record PendingHostilityChoice(Guid UnitId, string TargetId, bool Stay);
+
+    /// <summary>The discount train.py trains with; used when a client does not send one.</summary>
+    public const float DefaultGamma = 0.995f;
+
+    public const int MinPlayers = 2;
+    public const int MaxPlayers = 6;
 
     public sealed class ManeuverOutcomeSnapshot
     {
@@ -143,6 +173,21 @@ public class TcpTrainingServer : BackgroundService
 
         [JsonPropertyName("factoryPenaltyScale")]
         public float? FactoryPenaltyScale { get; set; }
+
+        /// <summary>PPO's gamma, for the potential-based score shaping (see TrainingSession.Gamma).</summary>
+        [JsonPropertyName("gamma")]
+        public float? Gamma { get; set; }
+
+        /// <summary>Players in this episode's game, agent included (2-6; default 6).</summary>
+        [JsonPropertyName("playerCount")]
+        public int? PlayerCount { get; set; }
+
+        /// <summary>
+        /// Return this episode's game, importable, on the step that ends it (StepResponse.GameExport).
+        /// train.py asks for it on one evaluation game, so the evaluation can be watched as a replay.
+        /// </summary>
+        [JsonPropertyName("recordGame")]
+        public bool? RecordGame { get; set; }
     }
 
     public class ResetResponse
@@ -178,6 +223,28 @@ public class TcpTrainingServer : BackgroundService
 
         [JsonPropertyName("actionMask")]
         public bool[] ActionMask { get; set; } = Array.Empty<bool>();
+
+        /// <summary>
+        /// Set on the step that ends the game, absent otherwise: the agent's real score minus the best
+        /// other player's (Game.CalculateScore - no shaping, no dense estimate), and whether it won under
+        /// the rulebook's ranking, ties included. The trainer picks its best checkpoint from these rather
+        /// than from the shaped reward, which changes meaning as the curriculum moves on.
+        /// </summary>
+        [JsonPropertyName("finalMargin")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public float? FinalMargin { get; set; }
+
+        [JsonPropertyName("won")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public bool? Won { get; set; }
+
+        /// <summary>
+        /// The finished game as the game's Import reads it (GameExportBuilder), only when the reset asked
+        /// for it (TcpRequest.RecordGame) and only on the step that ends the game.
+        /// </summary>
+        [JsonPropertyName("gameExport")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? GameExport { get; set; }
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -279,7 +346,8 @@ public class TcpTrainingServer : BackgroundService
         var opponentsList = req.Opponents != null && req.Opponents.Any() ? req.Opponents.ToArray() : new[] { "Random", "Default" };
         var rng = new Random();
         var players = new List<Player>();
-        for (int i = 0; i < 6; i++)
+        int playerCount = Math.Clamp(req.PlayerCount ?? MaxPlayers, MinPlayers, MaxPlayers);
+        for (int i = 0; i < playerCount; i++)
         {
             var p = new Player { Id = Guid.NewGuid(), GameId = gameId, UserId = null, IsBot = true, BotName = $"Bot {i}", Cash = 2 };
             if (i > 0)
@@ -313,9 +381,18 @@ public class TcpTrainingServer : BackgroundService
             RLPlayerId = rlPlayer.Id,
             ShapingScale = Math.Clamp(req.ShapingScale ?? 1.0f, 0f, 10f),
             FactoryPenaltyScale = Math.Clamp(req.FactoryPenaltyScale ?? 1.0f, 0f, 10f),
+            Gamma = Math.Clamp(req.Gamma ?? DefaultGamma, 0f, 1f),
+            RecordGame = req.RecordGame ?? false,
         };
 
-        var state = GetStateVector(game, rlPlayer.Id);
+        // Start the episode at the agent's first decision. Set-up gives the first turn to the first
+        // governed nation, usually an opponent's: returned as it was, the position had an all-false
+        // mask, the trainer sampled a meaningless action for it, and the step after was paid for the
+        // opponents' turns.
+        _botService.SkipDelays = true;
+        await AdvanceUntilRLTurn(game, rlPlayer.Id);
+
+        var state = GetStateVector(game, _sessions[sessionId]);
         var mask = GetActionMask(game, _sessions[sessionId]);
 
         return new ResetResponse { SessionId = sessionId, State = state, ActionMask = mask };
@@ -480,6 +557,15 @@ public class TcpTrainingServer : BackgroundService
 
         int preFlags = 0;
         int preHostilesInHome = 0;
+        // Whether Production / Maneuver could do anything, judged on the board the agent moved on. The
+        // reward used to judge them on the board after the move: after Production had already built the
+        // units (a nation producing its last army read as "at the cap, wasted") and after every opponent
+        // had played (a unit lost on an opponent's turn turned the agent's Maneuver into "no units").
+        bool preProductionWasted = false;
+        bool preManeuverWasted = false;
+        // Factory too: a Swiss Bank forcing the stop lets opponents play before the penalty is judged.
+        bool preFactoryWasted = false;
+        bool preAllFactoriesBuilt = false;
         int expectedTaxBonus = 0;
         int expectedTaxRevenue = 0;
         int expectedTaxCosts = 0;
@@ -492,11 +578,16 @@ public class TcpTrainingServer : BackgroundService
             preFlags = game.TerritoryStates.Count(t => t.Controller == preNs.Nation);
             var homeTerritories = TerritoryData.AllTerritories.Where(t => t.Nation == preNs.Nation).Select(t => t.Id).ToHashSet();
             preHostilesInHome = game.Units.Count(u => homeTerritories.Contains(u.TerritoryId) && u.Nation != preNs.Nation && u.IsHostile);
+            preProductionWasted = IsWastedRondelSpace(game, preNs, RondelData.ProductionSlot1);
+            preManeuverWasted = IsWastedRondelSpace(game, preNs, RondelData.ManeuverSlot1);
+            preFactoryWasted = IsWastedRondelSpace(game, preNs, RondelData.FactorySlot);
+            preAllFactoriesBuilt = TerritoryData.AllTerritories
+                .Where(t => t.Nation == preNs.Nation && t.CityType != CityType.None)
+                .All(city => game.TerritoryStates.Any(t => t.TerritoryId == city.Id && t.HasFactory));
 
-            if (wasRondelTurn && req.Action >= 0 && req.Action <= 5 && preRondelPos.HasValue)
+            if (wasRondelTurn && RLBotStrategy.RondelTargetSlot(preRondelPos, req.Action) is int taxTargetSlot)
             {
-                int targetSlot = (preRondelPos.Value + req.Action + 1) % RondelData.SlotCount;
-                if (targetSlot == RondelData.TaxationSlot)
+                if (taxTargetSlot == RondelData.TaxationSlot)
                 {
                     isTaxationAction = true;
                     var taxPreview = Imperial2030.Server.Helpers.TaxationHelper.PreviewTaxation(game, preNs);
@@ -662,6 +753,52 @@ public class TcpTrainingServer : BackgroundService
                 session.ImportSequenceNation = null;
             }
         }
+        else if (session.PendingHostility is { } posture && !game.IsInvestorTurn)
+        {
+            // The answer to the posture question the destination step asked (p.10).
+            session.PendingHostility = null;
+            bool hostile = req.Action == RLBotStrategy.HostileAction;
+            var unit = game.Units.FirstOrDefault(u => u.Id == posture.UnitId)
+                       ?? throw new InvalidOperationException($"Training step: the unit whose posture was asked ({posture.UnitId}) is gone.");
+            if (posture.Stay)
+            {
+                var stay = ManeuverEngine.StayInPosture(null, game, unit.Id, _ => hostile);
+                if (!stay.Ok) throw new InvalidOperationException($"Training step: could not keep {unit.Nation}'s {unit.UnitType} in {unit.TerritoryId}: {stay.Error}");
+            }
+            else
+            {
+                MoveTraineeUnit(game, session, player, unit, posture.TargetId, hostile);
+            }
+            session.ManeuverSelectedTerritoryId = null;
+        }
+        else if (session.PendingTradeInBondId is Guid pendingBondId && game.IsInvestorTurn)
+        {
+            // The answer to the trade-in question the bond step asked (p.11): pay in full, or return one of
+            // the agent's lower bonds of the nation and pay the difference.
+            session.PendingTradeInBondId = null;
+            var bond = game.Bonds.First(b => b.Id == pendingBondId);
+            Bond? tradeIn = null;
+            if (req.Action >= RLBotStrategy.TradeInActionBase && req.Action < RLBotStrategy.TradeInActionsEnd)
+            {
+                int returnedCost = RLStateEncoder.BondCosts[req.Action - RLBotStrategy.TradeInActionBase];
+                tradeIn = InvestorEngine.TradeInCandidates(game, player, bond).FirstOrDefault(b => b.Cost == returnedCost);
+            }
+            var bought = InvestorEngine.Buy(null, game, bond.Id, tradeIn?.Id);
+            if (!bought.Ok)
+            {
+                // The mask offered only what the engine accepts; a refusal is a bug in the mask.
+                throw new InvalidOperationException($"Training step: mask allowed buying {bond.Nation} {bond.Cost}M (trade-in {tradeIn?.Cost.ToString() ?? "none"}) but the engine refused: {bought.Error}");
+            }
+        }
+        else if (game.IsInvestorTurn && game.ActingPlayerId == session.RLPlayerId
+                 && req.Action >= RLBotStrategy.BondActionBase && req.Action < RLBotStrategy.BondActionEnd
+                 && BondForAction(game, req.Action) is { } chosenBond
+                 && InvestorEngine.TradeInCandidates(game, player, chosenBond).Count > 0)
+        {
+            // A bond the agent holds lower bonds of the same nation for: ask which one to return, if any,
+            // before buying (the next step).
+            session.PendingTradeInBondId = chosenBond.Id;
+        }
         else if (session.PendingFactoryDestructionTerritoryId != null && !game.IsInvestorTurn)
         {
             // Resolve a pending Destroy/Keep decision for a factory currently held under siege
@@ -718,58 +855,57 @@ public class TcpTrainingServer : BackgroundService
                     ? RLBotStrategy.AllManeuverTerritories[destIdx]
                     : null;
 
+                var friendlyNations = ManeuverEngine.FriendlyNations(game, player, unit.Nation);
                 if (target == null || target == unit.TerritoryId)
                 {
-                    // "Do Not Move" (126), or a destination that is where the unit already stands.
-                    var stay = ManeuverEngine.Stay(null, game, unit.Id);
-                    if (!stay.Ok) throw new InvalidOperationException($"Training step: could not keep {unit.Nation}'s {unitType} in {unit.TerritoryId}: {stay.Error}");
+                    // "Do Not Move" (126), or a destination that is where the unit already stands - the same
+                    // posture-and-stay a live game makes (BotService.BotStayAndDecideHostility). A unit at home
+                    // lies down. One lying in a foreign home province may stand up there (p.10) - and, with
+                    // foreign units present, start the battle it would start in play: that is asked next.
+                    if (ManeuverEngine.StayAsksPosture(game, unit, unit.Nation, friendlyNations))
+                    {
+                        session.PendingHostility = new PendingHostilityChoice(unit.Id, unit.TerritoryId, Stay: true);
+                    }
+                    else
+                    {
+                        var stay = ManeuverEngine.StayInPosture(null, game, unit.Id, _ => false);
+                        if (!stay.Ok) throw new InvalidOperationException($"Training step: could not keep {unit.Nation}'s {unitType} in {unit.TerritoryId}: {stay.Error}");
+                    }
                 }
                 else
                 {
-                    if (session.ManeuverOutcome?.Nation == unit.Nation)
-                    {
-                        session.ManeuverOutcome.AnyUnitChangedTerritory = true;
-                    }
-
-                    var friendlyNations = game.NationStates.Where(n => n.ControllerId == session.RLPlayerId).Select(n => n.Nation).ToHashSet();
                     bool hasEnemy = game.Units.Any(u => u.TerritoryId == target && !friendlyNations.Contains(u.Nation));
                     var def = TerritoryData.AllTerritories.FirstOrDefault(t => t.Id == target);
                     bool isForeignHome = def != null && def.Nation.HasValue && !friendlyNations.Contains(def.Nation.Value);
 
-                    var strategy = _botService.GetStrategy(player);
-                    bool isHostileMove = strategy.DetermineHostility(hasEnemy, isForeignHome);
-                    // p.10: a nation's last unoccupied factory province may only be entered peacefully.
-                    if (isHostileMove && ManeuverEngine.MustEnterPeacefully(game, unit.Nation, target, unit.Id)) isHostileMove = false;
-
-                    var move = unitType == UnitType.Fleet
-                        ? ManeuverEngine.MoveFleet(null, game, unit.Id, target, isHostileMove)
-                        : ManeuverEngine.MoveArmy(null, game, unit.Id, target, isHostileMove);
-                    if (!move.Ok)
+                    // p.10 leaves the posture to the mover where foreign units are, or in a foreign home
+                    // province - except a nation's last unoccupied factory province, entered peacefully only,
+                    // and its own home province, where foreign units are always fought (ManeuverEngine.MoveArmy).
+                    bool ownHome = def?.Nation == unit.Nation;
+                    if ((hasEnemy || isForeignHome) && !ownHome && !ManeuverEngine.MustEnterPeacefully(game, unit.Nation, target, unit.Id))
                     {
-                        // The mask said this destination was legal; the engine disagreeing is a bug in the mask.
-                        throw new InvalidOperationException($"Training step: mask allowed moving {unit.Nation}'s {unitType} from {session.ManeuverSelectedTerritoryId} to {target} but the engine refused: {move.Error}");
+                        session.PendingHostility = new PendingHostilityChoice(unit.Id, target, Stay: false);
                     }
-
-                    if (!game.PendingBattleDefenders.Any())
+                    else
                     {
-                        session.PendingFactoryDestructionTerritoryId = ManeuverEngine
-                            .FactoryDestructionCandidates(game, unit.Nation, player)
-                            .FirstOrDefault(t => !session.DecidedFactoryDestructionTerritoriesThisTurn.Contains(t));
+                        MoveTraineeUnit(game, session, player, unit, target, hostile: ownHome && hasEnemy);
                     }
                 }
             }
-            session.ManeuverSelectedTerritoryId = null;
+            // The posture question is about this unit: it stays selected until that is answered.
+            if (session.PendingHostility == null) session.ManeuverSelectedTerritoryId = null;
         }
         else
         {
-            // Base Actions (0-63)
+            // Base actions: rondel moves and placements, battle answers, bonds and pass, Swiss Bank answers.
             bool isInvestorTurn = game.IsInvestorTurn;
-            var oldMask = isInvestorTurn ? GetActionMask(game, session) : null;
 
             RLBotStrategy.TrainingActionOverride.Value = req.Action;
+            RLBotStrategy.TrainingOverridePlayer.Value = session.RLPlayerId;
             _botService.SkipDelays = true;
             await TryPlayBotTurnAsync(game);
             RLBotStrategy.TrainingActionOverride.Value = null;
+            RLBotStrategy.TrainingOverridePlayer.Value = null;
 
             // BotService initializes the actual rondel phase before its RL training early-return. At that
             // point no maneuver unit has moved yet, so this is the whole-phase positional baseline. This
@@ -812,59 +948,16 @@ public class TcpTrainingServer : BackgroundService
                 }
             }
 
-            if (isInvestorTurn && oldMask != null)
-            {
-                // A nation contributes an investment signal once it is a credible growth bet
-                // (Power > InvestmentRampStart), ramping to full strength at Power >= InvestmentRampEnd.
-                // A hard cutoff at 15 would only ever reward buying a nation's expensive late bonds; the ramp
-                // rewards buying its cheap early ones while they are still available.
-                const int InvestmentRampStart = 5;
-                const int InvestmentRampEnd = 15;
-                float BondInvestmentWeight(int power)
-                {
-                    if (power <= InvestmentRampStart) return 0f;
-                    if (power >= InvestmentRampEnd) return 1f;
-                    return (power - InvestmentRampStart) / (float)(InvestmentRampEnd - InvestmentRampStart);
-                }
-
-                bool passed = req.Action == 63;
-                float bestAffordableWeight = 0f;
-                float boughtWeight = 0f;
-
-                var imperial2030Nations = new[] { Nation.Russia, Nation.China, Nation.India, Nation.Brazil, Nation.USA, Nation.Europe };
-                for (int i = 9; i <= 62; i++)
-                {
-                    if (oldMask[i])
-                    {
-                        int bondIdx = i - 9;
-                        int nationIdx = bondIdx / 9;
-                        var n = imperial2030Nations[nationIdx];
-                        var candidateNs = game.NationStates.First(x => x.Nation == n);
-                        float weight = BondInvestmentWeight(candidateNs.Power);
-
-                        if (weight > bestAffordableWeight) bestAffordableWeight = weight;
-                        if (req.Action == i) boughtWeight = weight;
-                    }
-                }
-
-                if (passed && bestAffordableWeight > 0f)
-                {
-                    float penalty = -50.0f * bestAffordableWeight;
-                    shaping.Add(penalty);
-                    _logger.LogWarning($"[RL PENALTY] Passed on investment with a bond available in a growing nation (weight {bestAffordableWeight:F2}). Penalty: {penalty:F1}");
-                }
-                else if (!passed && boughtWeight > 0f)
-                {
-                    float bonus = 20.0f * boughtWeight;
-                    shaping.Add(bonus);
-                    _logger.LogInformation($"[RL REWARD] Invested in a growing nation (weight {boughtWeight:F2}). Reward: +{bonus:F1}");
-                }
-            }
+            // No shaping for the bond decision itself: what a bond is worth reaches the agent through the
+            // score (potential-based, below) and the final result. A flat bonus for buying in any nation
+            // above power 5 paid for buying, whatever the bond was worth.
         }
+
+        OfferFactoryDestruction(game, session, player);
 
         // A phase with nothing left that can move ends by itself, as it does for the endpoint and the
         // bot - the engine places the flags and logs it. Not while a battle is being answered.
-        if (game.CurrentManeuverPhase != ManeuverPhase.None && !game.PendingBattleDefenders.Any())
+        if (game.CurrentManeuverPhase != ManeuverPhase.None && !game.PendingBattleDefenders.Any() && session.PendingHostility == null)
         {
             ManeuverEngine.TryAutoAdvanceManeuver(null, game, game.CurrentTurnNation);
         }
@@ -874,7 +967,7 @@ public class TcpTrainingServer : BackgroundService
         // phase. Auto-pick the next unmoved unit here instead, and go straight to asking for its destination.
         // The 64-125 action range and its dispatch/mask handling are left in place for backward compatibility
         // (inference never used Stage 1 either — BotManeuver iterates units directly).
-        if (game.CurrentManeuverPhase != ManeuverPhase.None && session.ManeuverSelectedTerritoryId == null)
+        if (game.CurrentManeuverPhase != ManeuverPhase.None && session.ManeuverSelectedTerritoryId == null && session.PendingHostility == null)
         {
             var autoSelectUnitType = game.CurrentManeuverPhase == ManeuverPhase.Fleets ? UnitType.Fleet : UnitType.Army;
             // A unit with nowhere to go is not asked about; it stays, and the phase ends by itself once
@@ -1000,18 +1093,33 @@ public class TcpTrainingServer : BackgroundService
             }
         }
 
+        // Flags held and hostile armies at home as the agent's own move left them - before the opponents
+        // take their turns. Counted after them, an opponent walking out of the agent's home was paid as
+        // home relief (+15) and an opponent taking a flag cancelled the one the agent had just placed.
+        int ownFlags = preNs == null ? 0 : game.TerritoryStates.Count(t => t.Controller == preNs.Nation);
+        int ownHostilesInHome = 0;
+        if (preNs != null)
+        {
+            var ownHome = TerritoryData.AllTerritories.Where(t => t.Nation == preNs.Nation).Select(t => t.Id).ToHashSet();
+            ownHostilesInHome = game.Units.Count(u => ownHome.Contains(u.TerritoryId) && u.Nation != preNs.Nation && u.IsHostile);
+        }
+
         bool done = await AdvanceUntilRLTurn(game, session.RLPlayerId);
+        if (!done) OfferFactoryDestruction(game, session, player); // a battle the defenders just settled
 
         float newVP = CalculateRelativeVP(game, session.RLPlayerId);
+        // The score estimate is guidance, not the goal: potential-based shaping (Ng et al. 1999), zero on
+        // the final step, so it cannot change which play is best - only the real result below decides
+        // that. Paid as the plain difference, the estimate's final value stayed in the return, and the
+        // estimate counts a bond at no less than 90% of its price however weak its nation is.
         // Shaping is accumulated in `shaping` and folded in ONCE, at the single point below, after every
         // shaping term has been computed - ShapingReward throws on a term added after that.
-        float reward = newVP - prevVP;
+        float reward = PotentialShaping(prevVP, newVP, session.Gamma, game.Status == GameStatus.Finished);
 
         if (preNs != null && preNs.ControllerId == session.RLPlayerId)
         {
-            int postFlags = game.TerritoryStates.Count(t => t.Controller == preNs.Nation);
-            var homeTerritories = TerritoryData.AllTerritories.Where(t => t.Nation == preNs.Nation).Select(t => t.Id).ToHashSet();
-            int postHostilesInHome = game.Units.Count(u => homeTerritories.Contains(u.TerritoryId) && u.Nation != preNs.Nation && u.IsHostile);
+            int postFlags = ownFlags;
+            int postHostilesInHome = ownHostilesInHome;
 
             if (postFlags > preFlags)
             {
@@ -1078,14 +1186,16 @@ public class TcpTrainingServer : BackgroundService
 
         // Penalty for wasted Rondel turns (e.g., picking Factory with no money)
         // Rondel slots: 0=Taxation, 1=Factory, 2=Production, 3=Maneuver, 4=Investor, 5=Import, 6=Production, 7=Maneuver
-        if (wasRondelTurn && req.Action >= 0 && req.Action <= 5 && preRondelPos.HasValue)
+        // A nation's first placement is judged too (it used to be skipped for want of a previous position):
+        // the action maps from space 0 exactly as the move itself does, and a placement costs nothing.
+        if (wasRondelTurn && RLBotStrategy.RondelTargetSlot(preRondelPos, req.Action) is int targetSlot)
         {
-            int targetSlot = (preRondelPos.Value + req.Action + 1) % RondelData.SlotCount;
-            int dist = RondelData.GetMoveDistance(preRondelPos.Value, targetSlot);
+            int fromSlot = preRondelPos ?? 0;
+            int dist = RondelData.GetMoveDistance(fromSlot, targetSlot);
             int moveCost = preNs == null ? 0 : RondelData.GetMoveCost(preRondelPos, targetSlot, preNs.Power);
 
             // Heavy penalty for paying to reach the farther of the two identical spaces.
-            if (PaidForTheFartherTwinSlot(preRondelPos.Value, targetSlot, preNs?.Power ?? 0))
+            if (preRondelPos.HasValue && PaidForTheFartherTwinSlot(preRondelPos.Value, targetSlot, preNs?.Power ?? 0))
             {
                 _logger.LogWarning($"[RL PENALTY] {preNs?.Nation} paid for a long move ({dist} steps) to {RondelData.GetSlotName(targetSlot)}, skipping the closer one of the pair. Cost: {moveCost}M");
                 shaping.Add(-FartherTwinSlotPenalty);
@@ -1094,27 +1204,12 @@ public class TcpTrainingServer : BackgroundService
             // Factory (slot 1) wasted: not enough treasury OR no valid cities to build in
             if (targetSlot == RondelData.FactorySlot && preNs != null)
             {
+                // Judged on the board the agent moved on (snapshotted above), like Production and Maneuver.
                 bool noMoney = preTreasury.HasValue && preTreasury < 5;
-                bool allBuiltOrBlocked = false;
-                var homeCities = TerritoryData.AllTerritories.Where(t => t.Nation == preNs.Nation && t.CityType != CityType.None);
-                if (!noMoney)
+                if (preFactoryWasted)
                 {
-                    allBuiltOrBlocked = homeCities.All(city =>
-                    {
-                        var ts = game.TerritoryStates.FirstOrDefault(t => t.TerritoryId == city.Id);
-                        if (ts != null && ts.HasFactory) return true; // Already built
-                        bool blocked = game.Units.Any(u => u.TerritoryId == city.Id && u.UnitType == UnitType.Army && u.Nation != preNs.Nation && u.IsHostile);
-                        return blocked; // Blocked by enemy
-                    });
-                }
-                if (noMoney || allBuiltOrBlocked)
-                {
-                    bool allBuilt = homeCities.All(city =>
-                    {
-                        var ts = game.TerritoryStates.FirstOrDefault(t => t.TerritoryId == city.Id);
-                        return ts != null && ts.HasFactory;
-                    });
-                    bool blocked = !allBuilt && allBuiltOrBlocked;
+                    bool allBuilt = preAllFactoriesBuilt;
+                    bool blocked = !noMoney && !allBuilt;
                     _logger.LogWarning($"[RL PENALTY] Wasted Factory action by {preNs.Nation}. NoMoney: {noMoney}, AllBuilt: {allBuilt}, Blocked: {blocked}, Cost: {moveCost}M");
                     // Halved from -15/-10 (was up to -25 before any moveCost) so a single wasted attempt doesn't
                     // outweigh two-plus successful builds at +10 above — the prior magnitude taught the agent to
@@ -1129,7 +1224,7 @@ public class TcpTrainingServer : BackgroundService
                     shaping.Add(-(moveCost * 10.0f)); // Extra penalty for wasting money on useless move
                 }
             }
-            if (SkippedValuableTaxation(preRondelPos.Value, targetSlot, preTaxPowerGain))
+            if (preRondelPos.HasValue && SkippedValuableTaxation(preRondelPos.Value, targetSlot, preTaxPowerGain))
             {
                 _logger.LogWarning($"[RL PENALTY] {preNs?.Nation} walked past a Taxation worth {preTaxPowerGain} power to reach {RondelData.GetSlotName(targetSlot)}. Penalty: -{SkippedTaxationPenalty}");
                 shaping.Add(-SkippedTaxationPenalty);
@@ -1150,21 +1245,7 @@ public class TcpTrainingServer : BackgroundService
             // the last one. Production itself is free, so this isn't about affordability.
             if (RondelData.IsProductionSlot(targetSlot) && preNs != null)
             {
-                var homeCities = TerritoryData.AllTerritories.Where(t => t.Nation == preNs.Nation);
-                int currentArmies = game.Units.Count(u => u.Nation == preNs.Nation && u.UnitType == UnitType.Army);
-                int currentFleets = game.Units.Count(u => u.Nation == preNs.Nation && u.UnitType == UnitType.Fleet);
-                int maxArmies = NationData.GetMaxArmies(preNs.Nation);
-                int maxFleets = NationData.GetMaxFleets(preNs.Nation);
-
-                bool canProduceAnything = homeCities.Any(city =>
-                {
-                    var ts = game.TerritoryStates.FirstOrDefault(t => t.TerritoryId == city.Id);
-                    if (ts == null || !ts.HasFactory) return false;
-                    bool isBlockaded = game.Units.Any(u => u.TerritoryId == city.Id && u.Nation != preNs.Nation && u.UnitType == UnitType.Army && u.IsHostile);
-                    if (isBlockaded) return false;
-                    return city.CityType == CityType.LightBlue ? currentFleets < maxFleets : currentArmies < maxArmies;
-                });
-
+                bool canProduceAnything = !preProductionWasted;
                 if (!canProduceAnything)
                 {
                     _logger.LogWarning($"[RL PENALTY] Wasted Production action by {preNs.Nation}. No factory can produce (blockaded or at max unit cap). Cost: {moveCost}M");
@@ -1175,7 +1256,7 @@ public class TcpTrainingServer : BackgroundService
             // Maneuver (slot 3 or 7) with 0 units = wasted turn
             if (RondelData.IsManeuverSlot(targetSlot) && preNs != null)
             {
-                bool hasUnits = game.Units.Any(u => u.Nation == preNs.Nation);
+                bool hasUnits = !preManeuverWasted;
                 if (!hasUnits)
                 {
                     if (targetSlot == RondelData.ManeuverSlot2 && dist >= 3)
@@ -1224,25 +1305,32 @@ public class TcpTrainingServer : BackgroundService
 
         if (game.Status == GameStatus.Finished)
         {
-            var winner = allScores.OrderByDescending(s => s.Score).First();
-            var winnerPlayer = game.Players.First(p => p.Id == winner.Id);
+            var winnerPlayer = game.GetRankedPlayers().First();
+            var winner = allScores.First(s => s.Id == winnerPlayer.Id);
             string winnerName = winnerPlayer.Id == session.RLPlayerId ? $"{winnerPlayer.BotName ?? "RL"} (RL)" : (winnerPlayer.BotName ?? "Bot");
 
             _logger.LogInformation($"Finished! Winner: {winnerName} (score {winner.Score}). RL player scored {rlScore} and max of others score is {maxOfOthersScore}, intermediate score: {newVP}, reward: {reward}");
 
-            reward += TerminalReward(rlScore, maxOfOthersScore);
+            bool rankedFirst = game.GetRankedPlayers().FirstOrDefault()?.Id == session.RLPlayerId;
+            reward += TerminalReward(rlScore - maxOfOthersScore, rankedFirst);
 
             _logger.LogInformation($"Final reward is {reward}, game players: {string.Join(", ", game.Players.Select(p => p.BotType))}");
 
-            var stateResponse = GetStateVector(game, session.RLPlayerId);
+            var stateResponse = GetStateVector(game, session);
 
             session.ManeuverOutcome = null;
             _sessions.TryRemove(req.SessionId, out _);
             _botService.ClearStrategyCache(game.Players);
-            return new StepResponse { State = stateResponse, Reward = reward, Done = true, ActionMask = new bool[RLBotStrategy.TotalActionSize] };
+            return new StepResponse
+            {
+                State = stateResponse, Reward = reward, Done = true, ActionMask = new bool[RLBotStrategy.TotalActionSize],
+                FinalMargin = rlScore - maxOfOthersScore,
+                Won = rankedFirst,
+                GameExport = session.RecordGame ? GameExportBuilder.ToJson(game) : null
+            };
         }
 
-        return new StepResponse { State = GetStateVector(game, session.RLPlayerId, session.ManeuverSelectedTerritoryId), Reward = reward, Done = false, ActionMask = GetActionMask(game, session) };
+        return new StepResponse { State = GetStateVector(game, session), Reward = reward, Done = false, ActionMask = GetActionMask(game, session) };
     }
 
     /// <summary>
@@ -1267,11 +1355,21 @@ public class TcpTrainingServer : BackgroundService
 
             if (g.IsInvestorTurn && g.ActingPlayerId == rlPlayerId) return false;
 
+            // A Swiss Bank question (p.12) or a battle answer (p.10) waits for the agent only once it is the
+            // agent's turn to answer. The ones ahead of it answer first (TryPlayBotTurnAsync, which stops
+            // when it reaches the agent): one that forces the stop or fights settles the question, and the
+            // agent's answer would change nothing.
+            if (IsSwissBankQuestionFor(g, rlPlayerId)
+                && g.PendingSwissBankResponders.FirstOrDefault(id => g.Players.Any(p => p.Id == id && p.IsBot)) == rlPlayerId)
+                return false;
+
             if (g.PendingBattleDefenders.Any())
             {
-                bool rlIsDefender = g.PendingBattleDefenders.Any(def =>
-                    g.NationStates.Any(ns => ns.Nation == def && ns.ControllerId == rlPlayerId));
-                if (rlIsDefender) return false;
+                // Ungoverned defenders ahead answer without a decision (BotService.HandleBotBattleResponse).
+                var nextAsked = g.PendingBattleDefenders
+                    .Select(def => g.NationStates.FirstOrDefault(ns => ns.Nation == def)?.ControllerId)
+                    .FirstOrDefault(id => id != null);
+                if (nextAsked == rlPlayerId) return false;
             }
             else if (!g.IsInvestorTurn)
             {
@@ -1395,393 +1493,128 @@ public class TcpTrainingServer : BackgroundService
         return score;
     }
 
-    private float[] GetStateVector(Game game, Guid rlPlayerId, string? maneuverSelectedTerritoryId = null)
+    /// <summary>
+    /// Whether landing on <paramref name="targetSlot"/> would waste the turn: the space's action cannot do
+    /// anything for this nation from the position as it stands. Lifted verbatim out of the state vector's
+    /// per-move preview loop, so the warning flag the policy is shown and the reward that judges the move
+    /// are one definition and cannot drift apart.
+    /// </summary>
+    public static bool IsWastedRondelSpace(Game game, NationState actingNs, int targetSlot)
+        => RLStateEncoder.IsWastedRondelSpace(game, actingNs, targetSlot);
+
+    /// <summary>
+    /// The question the agent is being asked now, and what it is about - the same context the live strategy
+    /// passes for the same question (RLBotStrategy), so the observation is the one the model will get in play.
+    /// The order is the order the step handler resolves pending decisions in.
+    /// </summary>
+    internal static RLDecisionContext DecisionContext(Game game, TrainingSession session)
     {
-        float[] state = new float[RLBotStrategy.StateSize];
-        if (game == null) return state;
+        var rlPlayerId = session.RLPlayerId;
+        if (game.Status != GameStatus.InProgress) return default;
 
-        var rlPlayer = game.Players.FirstOrDefault(p => p.Id == rlPlayerId);
-        if (rlPlayer == null) return state;
+        if (session.PendingFactoryDestructionTerritoryId != null && !game.IsInvestorTurn)
+            return new RLDecisionContext(RLDecision.FactoryDestroy);
 
-        var imperial2030Nations = new[] { Nation.Russia, Nation.China, Nation.India, Nation.Brazil, Nation.USA, Nation.Europe };
-        var bonds = game.Bonds.ToList();
+        var ns = game.NationStates.FirstOrDefault(n => n.Nation == game.CurrentTurnNation);
+        if (ns != null && IsFactoryDecisionPending(session, ns, rlPlayerId))
+            return new RLDecisionContext(RLDecision.FactoryBuild);
 
-        var allTerritories = game.TerritoryStates.ToList();
-        var allUnits = game.Units.ToList();
+        if (IsImportSequencePending(session, game))
+            return new RLDecisionContext(RLDecision.Import);
 
-        var allPlayers = game.Players.Select(p => new
+        if (session.PendingHostility is { } posture && !game.IsInvestorTurn)
+            return new RLDecisionContext(RLDecision.Hostility, SelectedTerritory: session.ManeuverSelectedTerritoryId,
+                HostilityTarget: posture.TargetId, HostilityStay: posture.Stay);
+
+        foreach (var defender in game.PendingBattleDefenders)
         {
-            Player = p,
-            Score = game.CalculateScore(p.Id)
-        })
-        .OrderByDescending(x => x.Player.Id == rlPlayerId ? 1 : 0)
-        .ThenBy(x => x.Player.Id)
-        .ToList();
-
-        var sortedOpponents = allPlayers.Where(x => x.Player.Id != rlPlayerId).ToList();
-
-        int i = 0;
-        foreach (var nation in imperial2030Nations)
-        {
-            var ns = game.NationStates.FirstOrDefault(n => n.Nation == nation);
-            if (ns != null)
-            {
-                state[i++] = ns.Power / 25.0f;
-                state[i++] = ns.Treasury / 30.0f;
-                state[i++] = ns.RondelPosition.HasValue ? ns.RondelPosition.Value / (float)(RondelData.SlotCount - 1) : -1.0f;
-
-                var bondCosts = new[] { 2, 4, 6, 9, 12, 16, 20, 25, 30 };
-                foreach (var cost in bondCosts)
-                {
-                    var bond = bonds.FirstOrDefault(b => b.Nation == nation && b.Cost == cost);
-                    state[i++] = (bond == null || !bond.HolderId.HasValue) ? 1.0f : 0.0f; // Unowned
-                    state[i++] = (bond != null && bond.HolderId == rlPlayerId) ? 1.0f : 0.0f; // Me
-                    for (int oppIdx = 0; oppIdx < 5; oppIdx++) // 5 Opponents
-                    {
-                        if (oppIdx < sortedOpponents.Count)
-                        {
-                            var oppId = sortedOpponents[oppIdx].Player.Id;
-                            state[i++] = (bond != null && bond.HolderId == oppId) ? 1.0f : 0.0f;
-                        }
-                        else
-                        {
-                            state[i++] = 0.0f;
-                        }
-                    }
-                }
-
-                var homeTerritories = TerritoryData.AllTerritories.Where(x => x.Nation == nation).OrderBy(x => x.Id).ToList();
-                for (int tIdx = 0; tIdx < 4; tIdx++)
-                {
-                    if (tIdx < homeTerritories.Count)
-                    {
-                        var tData = homeTerritories[tIdx];
-                        var ts = allTerritories.FirstOrDefault(t => t.TerritoryId == tData.Id);
-                        bool hasFactory = ts != null && ts.HasFactory;
-                        bool isOccupied = allUnits.Any(u => u.TerritoryId == tData.Id && u.Nation != nation && u.IsHostile);
-
-                        state[i++] = (tData.CityType == CityType.Brown) ? 1.0f : 0.0f; // Is Brown (0 means Blue)
-                        state[i++] = hasFactory ? 1.0f : 0.0f; // Is Built
-                        state[i++] = isOccupied ? 1.0f : 0.0f; // Occupied
-                        state[i++] = (ns.ControllerId == rlPlayerId) ? 1.0f : 0.0f; // Owned by Me
-                    }
-                    else
-                    {
-                        for (int j = 0; j < 4; j++) state[i++] = 0;
-                    }
-                }
-
-                state[i++] = allTerritories.Count(t => t.Controller == nation) / 15.0f;
-                state[i++] = allUnits.Count(u => u.Nation == nation && u.UnitType == UnitType.Army) / 10.0f;
-                state[i++] = allUnits.Count(u => u.Nation == nation && u.UnitType == UnitType.Fleet) / 10.0f;
-
-                // Add 4 boolean flags for action validity
-                bool noMoney = ns.Treasury < 5;
-                bool allBuiltOrBlocked = homeTerritories.All(city =>
-                {
-                    var ts = allTerritories.FirstOrDefault(t => t.TerritoryId == city.Id);
-                    if (ts != null && ts.HasFactory) return true; // Already built
-                    bool blocked = allUnits.Any(u => u.TerritoryId == city.Id && u.Nation != ns.Nation && u.IsHostile);
-                    return blocked; // Blocked by enemy
-                });
-                state[i++] = (!noMoney && !allBuiltOrBlocked) ? 1.0f : 0.0f; // Can build factory
-                state[i++] = (allUnits.Any(u => u.Nation == nation)) ? 1.0f : 0.0f; // Has units for maneuver
-                state[i++] = (ns.Treasury >= 1) ? 1.0f : 0.0f; // Has at least 1m (can import 1)
-                state[i++] = (ns.Treasury >= 3) ? 1.0f : 0.0f; // Has at least 3m (can import 3)
-            }
-            else
-            {
-                state[i++] = 0;
-                state[i++] = 0;
-                state[i++] = -1.0f; // NEW: Rondel Position
-                for (int j = 0; j < 63; j++) state[i++] = 0; // Bond binary parameters
-                for (int j = 0; j < 16; j++) state[i++] = 0; // Territory states (4 territories * 4 floats)
-                state[i++] = 0;
-                state[i++] = 0;
-                state[i++] = 0;
-                for (int j = 0; j < 4; j++) state[i++] = 0; // The 4 boolean flags
-            }
+            if (game.NationStates.Any(n => n.Nation == defender && n.ControllerId == rlPlayerId))
+                return new RLDecisionContext(RLDecision.Battle, BattleDefender: defender);
         }
 
-        foreach (var nation in imperial2030Nations)
+        if (game.IsInvestorTurn)
         {
-            state[i++] = game.CurrentTurnNation == nation ? 1.0f : 0.0f;
+            return session.PendingTradeInBondId is Guid bondId
+                ? new RLDecisionContext(RLDecision.TradeIn, TradeInBond: bondId)
+                : new RLDecisionContext(RLDecision.Bond);
         }
 
-        state[i++] = rlPlayer.Cash / 50.0f;
-        state[i++] = game.IsInvestorTurn ? 1.0f : 0.0f;
+        if (IsSwissBankQuestionFor(game, rlPlayerId))
+            return new RLDecisionContext(RLDecision.SwissBank, SwissBankNation: game.PendingSwissBankForceNation);
 
-        // Global Scoreboard
-        for (int pIdx = 0; pIdx < 6; pIdx++)
-        {
-            if (pIdx < allPlayers.Count)
-            {
-                var pData = allPlayers[pIdx];
-                state[i++] = pData.Player.Id == rlPlayerId ? 1.0f : 0.0f;
-                state[i++] = pData.Score / 100.0f;
-                state[i++] = pData.Player.Cash / 50.0f;
-                foreach (var nation in imperial2030Nations)
-                {
-                    var ns = game.NationStates.FirstOrDefault(n => n.Nation == nation);
-                    state[i++] = (ns != null && ns.ControllerId == pData.Player.Id) ? 1.0f : 0.0f;
-                }
-                state[i++] = pData.Player.Id == game.InvestorCardHolderId ? 1.0f : 0.0f;
-            }
-            else
-            {
-                // Pad with zeros for missing players
-                state[i++] = 0f;
-                state[i++] = 0f;
-                state[i++] = 0f;
-                for (int nIdx = 0; nIdx < 6; nIdx++) state[i++] = 0f;
-                state[i++] = 0f;
-            }
-        }
+        if (ns == null || ns.ControllerId != rlPlayerId) return default;
 
-        // Pending Battle Context (13 floats)
-        var defNationToResolve = game.PendingBattleDefenders.FirstOrDefault(def =>
-            game.NationStates.Any(ns => ns.Nation == def && ns.ControllerId == rlPlayerId));
+        if (game.CurrentManeuverPhase != ManeuverPhase.None)
+            return new RLDecisionContext(RLDecision.ManeuverMove, SelectedTerritory: session.ManeuverSelectedTerritoryId);
 
-        if (defNationToResolve != default)
-        {
-            state[i++] = 1.0f;
-            foreach (var nation in imperial2030Nations)
-                state[i++] = game.PendingBattleAggressorNation == nation ? 1.0f : 0.0f;
-            foreach (var nation in imperial2030Nations)
-                state[i++] = defNationToResolve == nation ? 1.0f : 0.0f;
-        }
-        else
-        {
-            state[i++] = 0f;
-            for (int nIdx = 0; nIdx < 12; nIdx++) state[i++] = 0f;
-        }
-
-        // New: 6 explicit penalty flags for Rondel actions 0-5
-        // These directly tell the neural network if an action will cause a penalty.
-        var actingNs = game.NationStates.FirstOrDefault(n => n.Nation == game.CurrentTurnNation);
-        for (int act = 0; act < 6; act++)
-        {
-            if (game.IsInvestorTurn || game.PendingBattleDefenders.Any() || actingNs == null || actingNs.ControllerId != rlPlayerId)
-            {
-                state[i++] = 0f; // Not a rondel turn
-                continue;
-            }
-
-            int targetSlot = (actingNs.RondelPosition.GetValueOrDefault() + act + 1) % RondelData.SlotCount;
-            bool isPenalized = false;
-
-            if (targetSlot == RondelData.FactorySlot)
-            {
-                bool noMoney = actingNs.Treasury < 5;
-                bool allBuiltOrBlocked = false;
-                if (!noMoney)
-                {
-                    var homeCities = TerritoryData.AllTerritories
-                        .Where(t => t.Nation == actingNs.Nation && t.CityType != CityType.None);
-                    allBuiltOrBlocked = homeCities.All(city =>
-                    {
-                        var ts = game.TerritoryStates.FirstOrDefault(t => t.TerritoryId == city.Id);
-                        if (ts != null && ts.HasFactory) return true;
-                        return game.Units.Any(u => u.TerritoryId == city.Id && u.UnitType == UnitType.Army && u.Nation != actingNs.Nation && u.IsHostile);
-                    });
-                }
-                if (noMoney || allBuiltOrBlocked) isPenalized = true;
-            }
-            else if (targetSlot == RondelData.ImportSlot)
-            {
-                if (actingNs.Treasury < 1) isPenalized = true;
-            }
-            else if (RondelData.IsManeuverSlot(targetSlot))
-            {
-                bool hasUnits = game.Units.Any(u => u.Nation == actingNs.Nation);
-                if (!hasUnits) isPenalized = true;
-            }
-            else if (RondelData.IsProductionSlot(targetSlot))
-            {
-                // Wasted Production: no unblockaded home factory can currently produce (every eligible
-                // factory's unit type is already at cap). This branch was missing entirely - every other
-                // actionable slot in this loop previews its own "wasted move" reward penalty, but
-                // Production fell through to isPenalized=false unconditionally, so the agent had zero
-                // signal before a choice the reward function (RondelData.IsProductionSlot branch further
-                // down this file) penalizes -10 for. Same class of bug as the Investor gap above, found by
-                // the same systematic check: does every reward penalty have a matching preview flag here.
-                var homeCities = TerritoryData.AllTerritories.Where(t => t.Nation == actingNs.Nation);
-                int currentArmies = game.Units.Count(u => u.Nation == actingNs.Nation && u.UnitType == UnitType.Army);
-                int currentFleets = game.Units.Count(u => u.Nation == actingNs.Nation && u.UnitType == UnitType.Fleet);
-                int maxArmies = NationData.GetMaxArmies(actingNs.Nation);
-                int maxFleets = NationData.GetMaxFleets(actingNs.Nation);
-
-                bool canProduceAnything = homeCities.Any(city =>
-                {
-                    var ts = game.TerritoryStates.FirstOrDefault(t => t.TerritoryId == city.Id);
-                    if (ts == null || !ts.HasFactory) return false;
-                    bool isBlockaded = game.Units.Any(u => u.TerritoryId == city.Id && u.Nation != actingNs.Nation && u.UnitType == UnitType.Army && u.IsHostile);
-                    if (isBlockaded) return false;
-                    return city.CityType == CityType.LightBlue ? currentFleets < maxFleets : currentArmies < maxArmies;
-                });
-
-                if (!canProduceAnything) isPenalized = true;
-            }
-            else if (targetSlot == RondelData.InvestorSlot)
-            {
-                // Landing on Investor pays interest on the acting nation's own bonds from its own treasury
-                // (others first, then the controller); it's "penalized" whenever the controller nets <= 0
-                // out of it — either paying a shortfall from their own pocket, or receiving nothing at all.
-                // Reuses InvestorHelper.PreviewInterestPayment, the same non-mutating preview already used
-                // for the PersonalContribution/MissedInterest reward penalties and the raw preview floats
-                // appended later in this vector — this is not new game logic, just an added consumer of it.
-                var moveController = game.Players.FirstOrDefault(p => p.Id == actingNs.ControllerId);
-                if (moveController != null)
-                {
-                    var investorMovePreview = Helpers.InvestorHelper.PreviewInterestPayment(game, actingNs, moveController);
-                    if (investorMovePreview.NetControllerCashDelta <= 0) isPenalized = true;
-                }
-            }
-            else if (targetSlot == RondelData.TaxationSlot)
-            {
-                // Wasted Taxation: no power-track gain AND no treasury gain. Mirrors the reward penalty
-                // for a fully wasted Taxation turn exactly ("expectedTaxTreasuryGain <= 0 &&
-                // expectedTaxPowerGain == 0") by reading the SAME already-computed ExpectedTreasuryGain
-                // field PreviewTaxation returns, rather than re-deriving an approximation of it from
-                // TotalTaxRevenue - SoldiersPay. That approximation was wrong in one real case: when
-                // treasury is low enough that actual soldiers' pay gets capped below the raw SoldiersPay
-                // figure (TaxationHelper caps it at what's actually payable), the approximation could
-                // read "wasted" while the real ExpectedTreasuryGain (which uses the capped payment) was
-                // still positive - a false-positive flag telling the agent to avoid a Taxation visit that
-                // the reward function would not actually have penalized.
-                var taxMovePreview = Helpers.TaxationHelper.PreviewTaxation(game, actingNs);
-                if (taxMovePreview.ExpectedPowerGain == 0 && taxMovePreview.ExpectedTreasuryGain <= 0) isPenalized = true;
-            }
-
-            state[i++] = isPenalized ? 1.0f : 0.0f;
-        }
-
-        // New: 3 explicit taxation outcome flags
-        if (actingNs != null)
-        {
-            var taxPreview = Helpers.TaxationHelper.PreviewTaxation(game, actingNs);
-            state[i++] = taxPreview.ExpectedBonus / 5.0f; // Scale assuming max bonus is ~5M
-            state[i++] = taxPreview.ExpectedTreasuryGain / 23.0f; // Scale assuming max tax is ~23M
-            state[i++] = taxPreview.ExpectedPowerGain / 5.0f; // Scale assuming max power jump is ~5
-        }
-        else
-        {
-            state[i++] = 0f;
-            state[i++] = 0f;
-            state[i++] = 0f;
-        }
-
-        // === MAP ENCODING (2505 floats) ===
-        var imperial2030NationsMap = new[] { Nation.Russia, Nation.China, Nation.India, Nation.Brazil, Nation.USA, Nation.Europe };
-
-        // 1. Home Provinces (24 × 54 = 1296 floats)
-        foreach (var tId in RLBotStrategy.HomeProvinceIds)
-        {
-            foreach (var n in imperial2030NationsMap)
-            {
-                var armies = allUnits.Where(u => u.TerritoryId == tId && u.Nation == n && u.UnitType == UnitType.Army).ToList();
-                int armyCount = armies.Count;
-                EncodeUnitCount(armyCount, state, ref i);
-
-                // Add 1 float for IsHostile presence
-                bool hasHostile = armies.Any(a => a.IsHostile);
-                state[i++] = hasHostile ? 1.0f : 0.0f;
-            }
-            foreach (var n in imperial2030NationsMap)
-            {
-                int fleetCount = allUnits.Count(u => u.TerritoryId == tId && u.Nation == n && u.UnitType == UnitType.Fleet);
-                EncodeUnitCount(fleetCount, state, ref i);
-            }
-        }
-
-        // 2. Neutral Land Territories (28 × 31 = 868 floats)
-        foreach (var tId in RLBotStrategy.NeutralLandIds)
-        {
-            foreach (var n in imperial2030NationsMap)
-            {
-                int armyCount = allUnits.Count(u => u.TerritoryId == tId && u.Nation == n && u.UnitType == UnitType.Army);
-                EncodeUnitCount(armyCount, state, ref i);
-            }
-            var ts = allTerritories.FirstOrDefault(t => t.TerritoryId == tId);
-            Nation? controller = ts?.Controller;
-            EncodeFlagControl(controller, imperial2030NationsMap, state, ref i);
-        }
-
-        // 3. Sea Zones (11 × 31 = 341 floats)
-        foreach (var tId in RLBotStrategy.SeaZoneIds)
-        {
-            foreach (var n in imperial2030NationsMap)
-            {
-                int fleetCount = allUnits.Count(u => u.TerritoryId == tId && u.Nation == n && u.UnitType == UnitType.Fleet);
-                EncodeUnitCount(fleetCount, state, ref i);
-            }
-            var ts = allTerritories.FirstOrDefault(t => t.TerritoryId == tId);
-            Nation? controller = ts?.Controller;
-            EncodeFlagControl(controller, imperial2030NationsMap, state, ref i);
-        }
-
-        // === MANEUVER CONTEXT (66 floats) ===
-        // 1. Maneuver Selected Territory (63 floats: 62 territories + 1 None)
-        for (int idx = 0; idx < RLBotStrategy.AllManeuverTerritories.Length; idx++)
-        {
-            state[i++] = (maneuverSelectedTerritoryId == RLBotStrategy.AllManeuverTerritories[idx]) ? 1.0f : 0.0f;
-        }
-        state[i++] = maneuverSelectedTerritoryId == null ? 1.0f : 0.0f;
-
-        // 2. Current Maneuver Phase (3 floats: None, Fleets, Armies)
-        state[i++] = game.CurrentManeuverPhase == ManeuverPhase.None ? 1.0f : 0.0f;
-        state[i++] = game.CurrentManeuverPhase == ManeuverPhase.Fleets ? 1.0f : 0.0f;
-        state[i++] = game.CurrentManeuverPhase == ManeuverPhase.Armies ? 1.0f : 0.0f;
-
-        // === INVESTOR RISK CONTEXT (8 floats) ===
-        // Appended at the end, not spliced into the per-nation block above, on purpose: this keeps every float
-        // before this point at the exact same index it had before this feature existed, so an older model (one
-        // whose input layer expects fewer floats) can be fed a plain prefix of this vector — via GetActionFromOnnx's
-        // truncation — and still receive a byte-for-byte reproduction of the exact input it was trained on. Any
-        // future state additions should follow the same append-only rule to preserve that.
-        //
-        // 1. Total interest owed per nation (6 floats). Range is fixed by the bond table (interests 1..9 sum to
-        //    45), so this normalizes cleanly to [0,1] without clamping. Unlike Treasury, it isn't something the
-        //    agent's own action can directly change, so it's given raw rather than as a pre-subtracted "deficit".
-        foreach (var nation in imperial2030Nations)
-        {
-            state[i++] = bonds.Where(b => b.Nation == nation && b.HolderId != null).Sum(b => b.Interest) / 45.0f;
-        }
-
-        // 2. Investor outcome preview for the acting nation's controller (2 floats), mirroring the taxation
-        // preview elsewhere in this vector. NetControllerCashDelta ranges [-45, 45] for the same reason as
-        // above. The boolean is included separately because it's a much easier signal to key off of than
-        // reading the exact float — the network doesn't need to calibrate "is this delta close enough to what's
-        // owed" itself.
-        var actingController = actingNs?.ControllerId != null ? game.Players.FirstOrDefault(p => p.Id == actingNs.ControllerId) : null;
-        if (actingNs != null && actingController != null)
-        {
-            var investorPreview = Helpers.InvestorHelper.PreviewInterestPayment(game, actingNs, actingController);
-            state[i++] = investorPreview.NetControllerCashDelta / 45.0f;
-            state[i++] = investorPreview.WillGetFullOwnInterest ? 1.0f : 0.0f;
-        }
-        else
-        {
-            state[i++] = 0f;
-            state[i++] = 0f;
-        }
-
-        return state;
+        return new RLDecisionContext(ns.RondelPosition.HasValue ? RLDecision.Rondel : RLDecision.FirstPlacement);
     }
 
-    private static void EncodeUnitCount(int count, float[] state, ref int i)
+    /// <summary>Whether a Swiss Bank question is waiting on the agent (p.12), outside an Investor turn and a battle.</summary>
+    public static bool IsSwissBankQuestionFor(Game game, Guid playerId)
+        => game.PendingSwissBankForceNation != null
+           && !game.IsInvestorTurn
+           && !game.PendingBattleDefenders.Any()
+           && game.PendingSwissBankResponders.Contains(playerId);
+
+    private static float[] GetStateVector(Game game, TrainingSession session)
     {
-        state[i++] = count == 1 ? 1f : 0f;
-        state[i++] = count == 2 ? 1f : 0f;
-        state[i++] = count == 3 ? 1f : 0f;
-        state[i++] = count >= 4 ? 1f : 0f;
+        var rlPlayer = game.Players.FirstOrDefault(p => p.Id == session.RLPlayerId);
+        return rlPlayer == null ? new float[RLBotStrategy.StateSize] : RLStateEncoder.Encode(game, rlPlayer, DecisionContext(game, session));
     }
 
-    private static void EncodeFlagControl(Nation? controller, Nation[] nations, float[] state, ref int i)
+    /// <summary>The bond a bond action (9-62) names: nation index * 9 + cost index.</summary>
+    internal static Bond? BondForAction(Game game, int action)
     {
-        foreach (var n in nations)
-            state[i++] = (controller.HasValue && controller.Value == n) ? 1f : 0f;
-        state[i++] = !controller.HasValue ? 1f : 0f;
+        int bondIdx = action - RLBotStrategy.BondActionBase;
+        var nation = RLStateEncoder.Nations[bondIdx / RLStateEncoder.BondCosts.Length];
+        int cost = RLStateEncoder.BondCosts[bondIdx % RLStateEncoder.BondCosts.Length];
+        return game.Bonds.FirstOrDefault(b => b.Nation == nation && b.Cost == cost);
+    }
+
+    /// <summary>
+    /// The agent's unit goes to <paramref name="target"/> with the posture decided. The mask offered only
+    /// legal destinations, so an engine refusal is a bug in the mask.
+    /// </summary>
+    private static void MoveTraineeUnit(Game game, TrainingSession session, Player player, Unit unit, string target, bool hostile)
+    {
+        if (session.ManeuverOutcome?.Nation == unit.Nation)
+        {
+            session.ManeuverOutcome.AnyUnitChangedTerritory = true;
+        }
+
+        string from = unit.TerritoryId;
+        var move = unit.UnitType == UnitType.Fleet
+            ? ManeuverEngine.MoveFleet(null, game, unit.Id, target, hostile)
+            : ManeuverEngine.MoveArmy(null, game, unit.Id, target, hostile);
+        if (!move.Ok)
+        {
+            throw new InvalidOperationException($"Training step: mask allowed moving {unit.Nation}'s {unit.UnitType} from {from} to {target} but the engine refused: {move.Error}");
+        }
+
+        if (!game.PendingBattleDefenders.Any())
+        {
+            session.PendingFactoryDestructionTerritoryId = ManeuverEngine
+                .FactoryDestructionCandidates(game, unit.Nation, player)
+                .FirstOrDefault(t => !session.DecidedFactoryDestructionTerritoriesThisTurn.Contains(t));
+        }
+    }
+
+    /// <summary>
+    /// Asks the agent about a factory it can destroy (three of its armies, no defender) whenever its
+    /// maneuver is waiting on nothing else - also after a battle won by standing up, or settled by the
+    /// defenders' answers, not only right after one of its own moves (MoveTraineeUnit).
+    /// </summary>
+    private static void OfferFactoryDestruction(Game game, TrainingSession session, Player player)
+    {
+        if (game.Status != GameStatus.InProgress || game.IsInvestorTurn || game.CurrentManeuverPhase == ManeuverPhase.None
+            || game.PendingBattleDefenders.Any() || session.PendingHostility != null || session.PendingFactoryDestructionTerritoryId != null)
+            return;
+        var ns = game.NationStates.FirstOrDefault(n => n.Nation == game.CurrentTurnNation);
+        if (ns?.ControllerId != session.RLPlayerId) return;
+        session.PendingFactoryDestructionTerritoryId = ManeuverEngine
+            .FactoryDestructionCandidates(game, ns.Nation, player)
+            .FirstOrDefault(t => !session.DecidedFactoryDestructionTerritoriesThisTurn.Contains(t));
     }
 
     private bool[] GetActionMask(Game game, TrainingSession session)
@@ -1793,162 +1626,142 @@ public class TcpTrainingServer : BackgroundService
         var rlPlayer = game.Players.FirstOrDefault(p => p.Id == rlPlayerId);
         if (rlPlayer == null) return mask;
 
-        // No rondel action may run while an Investor turn is open (p.11: on a pass-over the nation's
-        // action completes first and the Investor turn follows; landing on Investor opens it at once).
-        // The rondel-action blocks below yield to an open one and the investor block answers.
-        if (session.PendingFactoryDestructionTerritoryId != null && !game.IsInvestorTurn)
+        var decision = DecisionContext(game, session);
+        var ns = game.NationStates.FirstOrDefault(n => n.Nation == game.CurrentTurnNation);
+        switch (decision.Kind)
         {
-            mask[RLBotStrategy.FactoryDestroyAction] = true;
-            mask[RLBotStrategy.FactoryKeepAction] = true;
-            return mask;
-        }
+            case RLDecision.FactoryDestroy:
+                mask[RLBotStrategy.FactoryDestroyAction] = true;
+                mask[RLBotStrategy.FactoryKeepAction] = true;
+                return mask;
 
-        var factoryBuildNs = game.NationStates.FirstOrDefault(n => n.Nation == game.CurrentTurnNation);
-        if (IsFactoryDecisionPending(session, factoryBuildNs, rlPlayerId) && factoryBuildNs != null)
-        {
-            mask[RLBotStrategy.FactorySkipAction] = true;
-
-            if (factoryBuildNs.Treasury >= 5)
-            {
-                var (orderedHome, canBuild) = GetFactoryBuildOptions(game, factoryBuildNs);
-                for (int slotIdx = 0; slotIdx < orderedHome.Count && slotIdx < RLBotStrategy.FactoryBuildActionCount; slotIdx++)
+            case RLDecision.FactoryBuild:
+                mask[RLBotStrategy.FactorySkipAction] = true;
+                if (ns!.Treasury >= 5)
                 {
-                    if (canBuild[slotIdx]) mask[RLBotStrategy.FactoryBuildActionBase + slotIdx] = true;
+                    var (orderedHome, canBuild) = GetFactoryBuildOptions(game, ns);
+                    for (int slotIdx = 0; slotIdx < orderedHome.Count && slotIdx < RLBotStrategy.FactoryBuildActionCount; slotIdx++)
+                    {
+                        if (canBuild[slotIdx]) mask[RLBotStrategy.FactoryBuildActionBase + slotIdx] = true;
+                    }
                 }
-            }
-            return mask;
-        }
+                return mask;
 
-        if (IsImportSequencePending(session, game))
-        {
-            mask[RLBotStrategy.ImportStopAction] = true;
-
-            if (session.PendingImportRemaining > 0)
-            {
-                var importNs = game.NationStates.FirstOrDefault(n => n.Nation == game.CurrentTurnNation);
-                if (importNs != null)
+            case RLDecision.Import:
+                mask[RLBotStrategy.ImportStopAction] = true;
+                if (session.PendingImportRemaining > 0 && ns != null)
                 {
                     // The same question the live bot asks (RLBotStrategy.ChooseNextImport).
-                    var home = TerritoryData.AllTerritories.Where(t => t.Nation == importNs.Nation).ToList();
-                    var importMask = RLBotStrategy.ImportMask(game, importNs, home, out _);
+                    var home = TerritoryData.AllTerritories.Where(t => t.Nation == ns.Nation).ToList();
+                    var importMask = RLBotStrategy.ImportMask(game, ns, home, out _);
                     for (int a = RLBotStrategy.ImportPlaceActionBase; a < RLBotStrategy.ImportPlaceActionBase + RLBotStrategy.ImportPlaceActionCount; a++)
                     {
                         mask[a] = importMask[a];
                     }
                 }
-            }
-            return mask;
-        }
+                return mask;
 
-        if (game.PendingBattleDefenders.Any())
-        {
-            bool rlIsDefender = game.PendingBattleDefenders.Any(def =>
-                game.NationStates.Any(ns => ns.Nation == def && ns.ControllerId == rlPlayerId));
+            case RLDecision.Hostility:
+                mask[RLBotStrategy.HostileAction] = true;
+                mask[RLBotStrategy.FriendlyAction] = true;
+                return mask;
 
-            if (rlIsDefender)
-            {
+            case RLDecision.Battle:
                 mask[RLBotStrategy.FightAction] = true;
                 mask[RLBotStrategy.RetreatAction] = true;
                 return mask;
-            }
-        }
 
-        if (game.IsInvestorTurn)
-        {
-            var imperial2030Nations = new[] { Nation.Russia, Nation.China, Nation.India, Nation.Brazil, Nation.USA, Nation.Europe };
-            var bondCosts = new[] { 2, 4, 6, 9, 12, 16, 20, 25, 30 };
+            case RLDecision.TradeIn:
+                var bond = game.Bonds.First(b => b.Id == decision.TradeInBond);
+                return RLBotStrategy.TradeInMask(rlPlayer, bond, InvestorEngine.TradeInCandidates(game, rlPlayer, bond));
 
-            mask[63] = true; // Pass option
+            case RLDecision.Bond:
+                RLBotStrategy.FillInvestorMask(game, rlPlayer, mask, withTradeIns: true);
+                return mask;
 
-            for (int nIdx = 0; nIdx < 6; nIdx++)
-            {
-                for (int cIdx = 0; cIdx < 9; cIdx++)
+            case RLDecision.SwissBank:
+                mask[RLBotStrategy.SwissBankForceAction] = true;
+                mask[RLBotStrategy.SwissBankPassAction] = true;
+                return mask;
+
+            case RLDecision.ManeuverMove:
+                FillManeuverMask(game, session, ns!, rlPlayer, mask);
+                return mask;
+
+            case RLDecision.Rondel:
+            case RLDecision.FirstPlacement:
+                int currentPos = ns!.RondelPosition ?? 0;
+                for (int dist = 1; dist <= RondelData.MaxMoveDistance; dist++)
                 {
-                    var n = imperial2030Nations[nIdx];
-                    var c = bondCosts[cIdx];
-                    var bond = game.Bonds.FirstOrDefault(b => b.Nation == n && b.Cost == c);
-
-                    if (bond != null && bond.HolderId == null && rlPlayer.Cash >= c)
-                    {
-                        mask[9 + nIdx * 9 + cIdx] = true;
-                    }
+                    int targetSlot = (currentPos + dist) % RondelData.SlotCount;
+                    mask[dist - 1] = IsSlotValid(ns, rlPlayer, targetSlot);
                 }
-            }
-            return mask;
-        }
 
-        var ns = game.NationStates.FirstOrDefault(n => n.Nation == game.CurrentTurnNation);
-        if (ns == null || ns.ControllerId != rlPlayerId) return mask;
+                mask[RondelData.MaxMoveDistance] = false; // Action 6 is unused for Rondel (moving 7 spaces is illegal in Imperial 2030)
 
-        if (game.CurrentManeuverPhase != ManeuverPhase.None)
-        {
-            var units = game.Units.Where(u => u.Nation == ns.Nation).ToList();
-            if (session.ManeuverSelectedTerritoryId == null) // Stage 1
-            {
-                mask[63] = true; // Pass (End Maneuver)
+                // Failsafe: if no actions are somehow valid, just force action 0 (move 1 space)
+                if (!mask.Take(RondelData.MaxMoveDistance).Any(m => m)) mask[0] = true;
 
-                // Select valid units based on phase
-                var validUnits = game.CurrentManeuverPhase == ManeuverPhase.Fleets
-                    ? units.Where(u => u.UnitType == UnitType.Fleet && !u.HasMoved)
-                    : units.Where(u => u.UnitType == UnitType.Army && !u.HasMoved);
-
-                foreach (var unit in validUnits)
+                // A first placement may be on any space (p.6), and costs nothing.
+                if (decision.Kind == RLDecision.FirstPlacement)
                 {
-                    int idx = Array.IndexOf(RLBotStrategy.AllManeuverTerritories, unit.TerritoryId);
-                    if (idx >= 0) mask[64 + idx] = true;
+                    mask[RLBotStrategy.PlaceOnTaxationAction] = true;
+                    mask[RLBotStrategy.PlaceOnManeuver2Action] = true;
                 }
-            }
-            else // Stage 2
-            {
-                mask[126] = true; // Do Not Move
-                mask[63] = true; // Pass (End Maneuver) — always available now that Stage 1 auto-selects
+                return mask;
 
-                // Find valid destinations
-                var unitType = game.CurrentManeuverPhase == ManeuverPhase.Fleets ? UnitType.Fleet : UnitType.Army;
-                var selectedUnit = units.FirstOrDefault(u => u.TerritoryId == session.ManeuverSelectedTerritoryId && u.UnitType == unitType && !u.HasMoved);
-
-                if (selectedUnit != null)
-                {
-                    // Legal destinations are the engine's, so the mask cannot offer a move it would refuse.
-                    if (MapConnectivity.Adjacency.TryGetValue(selectedUnit.TerritoryId, out var neighbors))
-                    {
-                        if (unitType == UnitType.Fleet)
-                        {
-                            foreach (var dest in neighbors.Where(n => ManeuverEngine.FleetDestinationRefusal(game, selectedUnit, n, rlPlayer) == null))
-                            {
-                                int idx = Array.IndexOf(RLBotStrategy.AllManeuverTerritories, dest);
-                                if (idx >= 0) mask[127 + idx] = true;
-                            }
-                        }
-                        else
-                        {
-                            var destinations = Imperial2030.Server.Helpers.ManeuverHelper.GetAllReachableArmyDestinations(game, selectedUnit.TerritoryId, selectedUnit.Nation);
-                            foreach (var dest in destinations)
-                            {
-                                int idx = Array.IndexOf(RLBotStrategy.AllManeuverTerritories, dest.TerritoryId);
-                                if (idx >= 0) mask[127 + idx] = true;
-                            }
-                        }
-                    }
-                }
-            }
-            return mask;
+            default:
+                return mask;
         }
+    }
 
-        int currentPos = ns.RondelPosition ?? 0;
-
-        for (int dist = 1; dist <= RondelData.MaxMoveDistance; dist++)
+    private static void FillManeuverMask(Game game, TrainingSession session, NationState ns, Player rlPlayer, bool[] mask)
+    {
+        var units = game.Units.Where(u => u.Nation == ns.Nation).ToList();
+        if (session.ManeuverSelectedTerritoryId == null) // Stage 1
         {
-            int targetSlot = (currentPos + dist) % RondelData.SlotCount;
-            mask[dist - 1] = IsSlotValid(ns, rlPlayer, targetSlot);
+            mask[63] = true; // Pass (End Maneuver)
+
+            // Select valid units based on phase
+            var validUnits = game.CurrentManeuverPhase == ManeuverPhase.Fleets
+                ? units.Where(u => u.UnitType == UnitType.Fleet && !u.HasMoved)
+                : units.Where(u => u.UnitType == UnitType.Army && !u.HasMoved);
+
+            foreach (var unit in validUnits)
+            {
+                int idx = Array.IndexOf(RLBotStrategy.AllManeuverTerritories, unit.TerritoryId);
+                if (idx >= 0) mask[64 + idx] = true;
+            }
+            return;
         }
 
-        mask[RondelData.MaxMoveDistance] = false; // Action 6 is unused for Rondel (moving 7 spaces is illegal in Imperial 2030)
+        // Stage 2
+        mask[126] = true; // Do Not Move
+        mask[63] = true; // Pass (End Maneuver) — always available now that Stage 1 auto-selects
 
-        // Failsafe: if no actions are somehow valid, just force action 0 (move 1 space)
-        if (!mask.Take(RondelData.MaxMoveDistance).Any(m => m)) mask[0] = true;
+        var unitType = game.CurrentManeuverPhase == ManeuverPhase.Fleets ? UnitType.Fleet : UnitType.Army;
+        var selectedUnit = units.FirstOrDefault(u => u.TerritoryId == session.ManeuverSelectedTerritoryId && u.UnitType == unitType && !u.HasMoved);
+        if (selectedUnit == null) return;
 
-        return mask;
+        // Legal destinations are the engine's, so the mask cannot offer a move it would refuse.
+        if (!MapConnectivity.Adjacency.TryGetValue(selectedUnit.TerritoryId, out var neighbors)) return;
+        if (unitType == UnitType.Fleet)
+        {
+            foreach (var dest in neighbors.Where(n => ManeuverEngine.FleetDestinationRefusal(game, selectedUnit, n, rlPlayer) == null))
+            {
+                int idx = Array.IndexOf(RLBotStrategy.AllManeuverTerritories, dest);
+                if (idx >= 0) mask[127 + idx] = true;
+            }
+        }
+        else
+        {
+            var destinations = Imperial2030.Server.Helpers.ManeuverHelper.GetAllReachableArmyDestinations(game, selectedUnit.TerritoryId, selectedUnit.Nation);
+            foreach (var dest in destinations)
+            {
+                int idx = Array.IndexOf(RLBotStrategy.AllManeuverTerritories, dest.TerritoryId);
+                if (idx >= 0) mask[127 + idx] = true;
+            }
+        }
     }
 
     private bool IsSlotValid(NationState ns, Player rlPlayer, int targetSlot)
@@ -1963,15 +1776,21 @@ public class TcpTrainingServer : BackgroundService
     // their established magnitudes are explicit and regression-tested while the Maneuver shaping changes.
     /// <summary>
     /// The game's actual objective, added to the last step's reward unscaled: the final score margin over
-    /// the best opponent, plus a flat bonus for winning or penalty for losing (a tie is neither).
+    /// the best opponent, plus a flat bonus for winning or penalty for losing. Who won is the rulebook's
+    /// ranking (Game.GetRankedPlayers, p.6 tie-break), so a tied score also ends in a win or a loss.
     /// </summary>
-    public static float TerminalReward(float rlScore, float maxOfOthersScore)
-    {
-        float reward = rlScore - maxOfOthersScore;
-        if (rlScore > maxOfOthersScore) reward += 100f;
-        else if (rlScore < maxOfOthersScore) reward -= 100f;
-        return reward;
-    }
+    public static float TerminalReward(float margin, bool won)
+        => margin + (won ? WinBonus : -WinBonus);
+
+    public const float WinBonus = 100f;
+
+    /// <summary>
+    /// The score estimate as potential-based shaping: gamma * Phi(next) - Phi(now), with Phi = 0 once the
+    /// game is over. Summed over an episode it telescopes to -Phi(start) plus discounting terms, so it
+    /// steers learning without changing which play is best.
+    /// </summary>
+    public static float PotentialShaping(float phiNow, float phiNext, float gamma, bool finished)
+        => (finished ? 0f : gamma * phiNext) - phiNow;
 
     /// <summary>
     /// Whether this rondel move walked the marker past Taxation while stopping there would have paid
@@ -2110,7 +1929,8 @@ public class TcpTrainingServer : BackgroundService
             && !game.IsInvestorTurn
             && !game.PendingBattleDefenders.Any()
             && game.PendingSwissBankForceNation == null
-            && session.PendingFactoryDestructionTerritoryId == null;
+            && session.PendingFactoryDestructionTerritoryId == null
+            && session.PendingHostility == null;
     }
 
     public static float CompleteManeuverOutcome(TrainingSession session, float finalStrategicPotential)
@@ -2319,27 +2139,7 @@ public class TcpTrainingServer : BackgroundService
     {
         try
         {
-            var export = new Imperial2030.Shared.Models.GameExportDto
-            {
-                FormatVersion = 1,
-                OriginalGameId = game.Id,
-                OriginalGameName = game.Name,
-                ExportedAt = DateTime.UtcNow,
-                Actions = game.Actions
-                    .OrderBy(a => a.OrderIndex).ThenBy(a => a.Timestamp)
-                    .Select(a => new Imperial2030.Shared.Models.GameActionDto
-                    {
-                        Id = a.Id,
-                        OrderIndex = a.OrderIndex,
-                        Timestamp = a.Timestamp,
-                        PlayerName = a.PlayerName,
-                        Nation = a.Nation,
-                        ActionType = a.ActionType,
-                        Message = a.Message,
-                        Metadata = a.Metadata ?? string.Empty
-                    }).ToList()
-            };
-
+            var export = GameExportBuilder.Build(game);
             var path = Path.Combine(AppContext.BaseDirectory, $"stuck_session_{sessionId}.json");
             File.WriteAllText(path, JsonSerializer.Serialize(export, new JsonSerializerOptions { WriteIndented = true }));
 

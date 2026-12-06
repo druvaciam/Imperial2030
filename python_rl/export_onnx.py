@@ -6,6 +6,7 @@ import numpy as np
 from sb3_contrib import MaskablePPO
 from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 from imperial_env import ImperialEnv
+import residual_policy  # noqa: F401 - models trained with --arch resmlp refer to its classes by module name
 
 import argparse
 
@@ -13,8 +14,9 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--bot-type", type=str, default="RL", help="The name of the bot to export (e.g. RL, RL-2).")
 args = parser.parse_args()
 
+# The checkpoint that played best in evaluation games (train.py, checkpoint_selection.py). The policy
+# reads raw observations (norm_obs=False), so no VecNormalize statistics are needed to export it.
 model_path = f"{args.bot_type}_best"
-vec_env_path = "vec_normalize_best.pkl"
 
 if not os.path.exists(model_path + ".zip"):
     print(f"Error: {model_path}.zip not found.")
@@ -32,8 +34,9 @@ class OnnxablePolicy(torch.nn.Module):
     def forward(self, observation):
         # Pass observation through feature extractor
         features = self.policy.extract_features(observation)
-        # Pass through the pi (actor) MLP
-        latent_pi, _ = self.policy.mlp_extractor(features)
+        # The actor tower only: the critic is not needed to choose an action. forward_actor exists on both
+        # SB3's MlpExtractor and residual_policy.ResidualActorCritic.
+        latent_pi = self.policy.mlp_extractor.forward_actor(features)
         # Pass through the action net to get logits (before distribution/masking)
         logits = self.policy.action_net(latent_pi)
         return logits

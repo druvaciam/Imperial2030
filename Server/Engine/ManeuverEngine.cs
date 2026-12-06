@@ -379,6 +379,73 @@ public static class ManeuverEngine
     }
 
     /// <summary>
+    /// A unit stays where it is, in the posture its controller wants there: lying down in a friendly
+    /// home province, standing up in a foreign one when <paramref name="standsUp"/> says so - asked with
+    /// whether foreign units share the province - and refused if that would occupy a nation's last
+    /// unoccupied factory (p.10). Standing up where foreign units are is answered like an invasion.
+    ///
+    /// The live bot and the training server both keep a unit in place through here, so the posture a
+    /// policy learns to expect from a stay is the one it gets in a real game. Training used to call
+    /// <see cref="Stay"/> alone: a stay never stood anything up, and never started the battle that
+    /// standing up in an occupied province starts in play.
+    /// </summary>
+    /// <summary>
+    /// Whether keeping <paramref name="unit"/> where it is leaves its government a posture to choose
+    /// (p.10, hostile or friendly): it lies on its side in a foreign home province that is not one it must
+    /// stay peaceful in. <see cref="StayInPosture"/> asks its <c>standsUp</c> question exactly then.
+    /// </summary>
+    public static bool StayAsksPosture(Game game, Unit unit, Nation nation, HashSet<Nation> friendlyNations)
+    {
+        var home = TerritoryData.AllTerritories.FirstOrDefault(t => t.Id == unit.TerritoryId)?.Nation;
+        return home.HasValue && !friendlyNations.Contains(home.Value) && !unit.IsHostile
+               && !MustEnterPeacefully(game, nation, unit.TerritoryId, unit.Id);
+    }
+
+    public static UnitMoveOutcome StayInPosture(ApplicationDbContext? context, Game game, Guid unitId, Func<bool, bool> standsUp)
+    {
+        var refusal = ActiveNationRefusal(game, out var nation, out var controller);
+        if (refusal != null) return UnitMoveOutcome.Fail(refusal);
+        var unit = game.Units.FirstOrDefault(u => u.Id == unitId);
+        if (unit == null) return UnitMoveOutcome.Fail("Unit not found.");
+
+        // Posture first, then the stay. The order matters to replay: it identifies the unit a
+        // ToggleHostility entry refers to by "hostility differs from the logged result and not yet moved",
+        // and the stay entry that follows carries the unit's hostility AFTER the toggle - so each entry
+        // picks out the same unit again even when identical units share the territory.
+        var friendlyNations = FriendlyNations(game, controller, nation);
+        var home = TerritoryData.AllTerritories.FirstOrDefault(t => t.Id == unit.TerritoryId)?.Nation;
+        if (home.HasValue)
+        {
+            bool isFriendlyHome = friendlyNations.Contains(home.Value);
+            if (isFriendlyHome && unit.IsHostile)
+            {
+                var toggled = ToggleHostility(context, game, unit.Id);
+                if (!toggled.Ok) return UnitMoveOutcome.Fail(toggled.Error!);
+            }
+            else if (StayAsksPosture(game, unit, nation, friendlyNations))
+            {
+                bool isEnemyPresent = game.Units.Any(u => u.TerritoryId == unit.TerritoryId && u.Id != unit.Id && !friendlyNations.Contains(u.Nation));
+                if (standsUp(isEnemyPresent))
+                {
+                    var toggled = ToggleHostility(context, game, unit.Id);
+                    if (!toggled.Ok) return UnitMoveOutcome.Fail(toggled.Error!);
+                }
+            }
+        }
+
+        var stay = Stay(context, game, unit.Id);
+        if (!stay.Ok) return UnitMoveOutcome.Fail(stay.Error!);
+
+        // Standing up where foreign units are is answered like an invasion (p.10).
+        if (unit.IsHostile && game.Units.Contains(unit))
+        {
+            return ResolveStationaryBattle(context, game, unit.Id);
+        }
+
+        return new UnitMoveOutcome(true, Stayed: true);
+    }
+
+    /// <summary>
     /// A unit that has just stood up where foreign units already are is the same act of aggression as
     /// walking in hostilely, and p.10 lets the defenders answer it the same way: one defending nation
     /// fights 1:1 on the spot, several open the negotiation. Returns what the move path would.

@@ -83,9 +83,9 @@ public class RLPerNationBehaviourTests
         new(new DbContextOptionsBuilder<ApplicationDbContext>().UseInMemoryDatabase(dbName).Options);
 
     [Theory]
-    [InlineData("RL-3")]
     [InlineData("RL-4")]
     [InlineData("RL-5")]
+    [InlineData("RL-6")]
     public async Task ReportRondelDistributionPerControlledNation(string botType)
     {
         // nation -> slot name -> count, for turns the RL bot actually controlled that nation.

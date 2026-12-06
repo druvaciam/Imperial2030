@@ -19,6 +19,40 @@ _HEURISTIC_STAGES = (
 _RL_START_PROGRESS = 0.75
 _RL_FULL_PROGRESS = 0.90
 
+# Seats per opponent: the server picks each seat uniformly from the list it is sent, so a bot listed
+# twice sits twice as often. The newest earlier generations - the strongest sparring partners - get
+# most seats; heuristics and the oldest generations stay for variety. With the full RL-6 pool: RL-5
+# 32%, RL-4 21%, RL-3 11%, RL and RL-2 5% each, each heuristic 5%.
+_NEWEST_RL_SEATS = (6, 4, 2)
+
+# Whole-table heuristic episodes once RL opponents have joined. When seats are sampled independently
+# from the RL-heavy pool above (26% heuristics per seat), a 6-player game gets an all-heuristic table
+# only (5/19)^5 = 0.13% of the time. Because RL-4/RL-5 hit Investor ~25% of turns while Default hits
+# it ~2% of turns, an agent that only sees RL-heavy tables learns to rely on opponents for interest
+# cash and starves at low-Investor heuristic/Default tables. Sampling an all-heuristic table for this
+# fraction of episodes forces the policy to self-fund Tax/Investor when opponents don't.
+DEFAULT_HEURISTIC_TABLE_PROBABILITY = 0.20
+_HEURISTIC_TABLE_SEAT_WEIGHTS = {"Default": 2}
+
+
+def choose_episode_opponents(
+    rng,
+    primary_seats: tuple[str, ...] | list[str],
+    heuristic_seats: tuple[str, ...] | list[str] | None = None,
+    heuristic_table_prob: float = 0.0,
+) -> list[str]:
+    """Choose the opponent seat pool for one episode.
+
+    With probability ``heuristic_table_prob`` (when ``heuristic_seats`` is non-empty), the entire
+    table is drawn from ``heuristic_seats`` instead of ``primary_seats``.
+    """
+    prob = float(heuristic_table_prob)
+    if prob < 0.0 or prob > 1.0:
+        raise ValueError(f"heuristic_table_prob must be in [0.0, 1.0], got {heuristic_table_prob}")
+    if heuristic_seats and prob > 0.0 and rng.random() < prob:
+        return list(heuristic_seats)
+    return list(primary_seats)
+
 
 def previous_rl_opponents(bot_type: str) -> tuple[str, ...]:
     """Return canonical earlier RL generations, never the target or a future model.
@@ -65,6 +99,9 @@ class OpponentCurriculum:
             stages.append((threshold, tuple(pool)))
 
         self._stages = tuple(stages)
+        newest_first = tuple(reversed(earlier_rl))
+        self._seats = {bot: _NEWEST_RL_SEATS[i] if i < len(_NEWEST_RL_SEATS) else 1
+                       for i, bot in enumerate(newest_first)}
 
     def stage_at(self, progress: float) -> tuple[int, tuple[str, ...]]:
         progress = min(1.0, max(0.0, float(progress)))
@@ -81,3 +118,23 @@ class OpponentCurriculum:
 
     def opponents_at(self, progress: float) -> tuple[str, ...]:
         return self.stage_at(progress)[1]
+
+    def seats_at(self, progress: float) -> tuple[str, ...]:
+        """The pool with each bot repeated by its seat weight - what the training server samples from."""
+        return tuple(bot for bot in self.opponents_at(progress) for _ in range(self._seats.get(bot, 1)))
+
+    def heuristic_seats_at(self, progress: float) -> tuple[str, ...]:
+        """All-heuristic seat pool for occasional low-Investor tables once RL opponents have joined.
+
+        Returns an empty tuple before any RL opponent is in the active pool (so early heuristic-only
+        curriculum stages stay unweighted and unchanged). Once RL opponents join, Default gets extra
+        weight because it is the primary non-RL benchmark and hits Investor only ~2% of turns.
+        """
+        active = self.opponents_at(progress)
+        all_heuristics = set(_HEURISTIC_STAGES[-1][1])
+        if all(bot in all_heuristics for bot in active):
+            return ()
+        heuristics = tuple(bot for bot in active if bot in all_heuristics)
+        return tuple(
+            bot for bot in heuristics for _ in range(_HEURISTIC_TABLE_SEAT_WEIGHTS.get(bot, 1))
+        )
