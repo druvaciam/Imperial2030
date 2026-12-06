@@ -12,6 +12,11 @@
          for 1.06 MB. Swap back to the full file, or to a wider shard, if a CJK language is ever
          added - EFIGS (0.53 MB) is not an option, it has no Belarusian. -->
     <BlazorIcuDataFileName>icudt_no_CJK.dat</BlazorIcuDataFileName>
+    <!-- Skip pre-compressing static assets into obj/Debug/.../compressed during Debug builds:
+         incremental builds can leave a stale dotnet.js.gz referencing older fingerprinted .wasm/.pdb
+         hashes while dotnet.js has the new ones, causing 404/SRI boot failures on localhost.
+         Release/Publish builds still emit gzip and brotli assets for production. -->
+    <DisableBuildCompression Condition="'$(Configuration)' == 'Debug'">true</DisableBuildCompression>
   </PropertyGroup>
 
   <ItemGroup>

@@ -1,5 +1,7 @@
 @page "/"
 @using System.IO
+@using System.Threading
+@using Imperial2030.Shared.Constants
 @using Imperial2030.Shared.Models
 @using Microsoft.AspNetCore.Authorization
 @using Microsoft.AspNetCore.Components.Authorization
@@ -22,7 +24,7 @@
         <div class="col-auto d-flex gap-2">
             <div class="input-group">
                 <span class="input-group-text bg-dark text-white border-secondary"><span class="oi oi-magnifying-glass"></span></span>
-                <input type="text" class="form-control" placeholder="@L["SearchPlaceholder"]" @bind="newGameName" @bind:event="oninput" />
+                <input type="text" class="form-control" placeholder="@L["SearchPlaceholder"]" value="@searchText" @oninput="OnSearchInput" />
             </div>
             @* authResolved, not just !isGuest — see the field's comment: without it these render on the
                first paint, before the auth state has been read, and a guest watches them disappear. *@
@@ -44,31 +46,52 @@
                buttons there was no visible affordance for "checked", so the row read as four coloured
                buttons instead of four on/off filters. The status colour is kept as the checkbox's
                accent so each filter still matches the badge colour on the game cards. *@
-            <div class="d-flex flex-wrap gap-3 align-items-center filter-bar">
-                <label class="filter-check" for="filterLobby">
-                    <input type="checkbox" id="filterLobby" @bind="showLobbyGames" @bind:after="SaveFiltersAsync" autocomplete="off" />
-                    <span class="filter-swatch filter-lobby"></span>
-                    <span>@L["Filter_Lobby"]</span>
-                </label>
+            <div class="d-flex flex-wrap gap-3 align-items-center justify-content-between filter-bar">
+                <div class="d-flex flex-wrap gap-3 align-items-center">
+                    <label class="filter-check" for="filterLobby">
+                        <input type="checkbox" id="filterLobby" @bind="showLobbyGames" @bind:after="OnFiltersChangedAsync" autocomplete="off" />
+                        <span class="filter-swatch filter-lobby"></span>
+                        <span>@L["Filter_Lobby"]</span>
+                    </label>
 
-                <label class="filter-check" for="filterInProgress">
-                    <input type="checkbox" id="filterInProgress" @bind="showInProgressGames" @bind:after="SaveFiltersAsync" autocomplete="off" />
-                    <span class="filter-swatch filter-inprogress"></span>
-                    <span>@L["Filter_InProgress"]</span>
-                </label>
+                    <label class="filter-check" for="filterInProgress">
+                        <input type="checkbox" id="filterInProgress" @bind="showInProgressGames" @bind:after="OnFiltersChangedAsync" autocomplete="off" />
+                        <span class="filter-swatch filter-inprogress"></span>
+                        <span>@L["Filter_InProgress"]</span>
+                    </label>
 
-                <label class="filter-check" for="filterFinished">
-                    <input type="checkbox" id="filterFinished" @bind="showFinishedGames" @bind:after="SaveFiltersAsync" autocomplete="off" />
-                    <span class="filter-swatch filter-finished"></span>
-                    <span>@L["Filter_Finished"]</span>
-                </label>
+                    <label class="filter-check" for="filterFinished">
+                        <input type="checkbox" id="filterFinished" @bind="showFinishedGames" @bind:after="OnFiltersChangedAsync" autocomplete="off" />
+                        <span class="filter-swatch filter-finished"></span>
+                        <span>@L["Filter_Finished"]</span>
+                    </label>
 
-                <span class="filter-divider" aria-hidden="true"></span>
+                    <span class="filter-divider" aria-hidden="true"></span>
 
-                <label class="filter-check" for="filterMyGames">
-                    <input type="checkbox" id="filterMyGames" @bind="showOnlyMyGames" @bind:after="SaveFiltersAsync" autocomplete="off" />
-                    <span>@L["Filter_MyGames"]</span>
-                </label>
+                    <label class="filter-check" for="filterMyGames">
+                        <input type="checkbox" id="filterMyGames" @bind="showOnlyMyGames" @bind:after="OnFiltersChangedAsync" autocomplete="off" />
+                        <span>@L["Filter_MyGames"]</span>
+                    </label>
+                </div>
+
+                @if (games != null && totalCount > 0)
+                {
+                    <div class="d-flex align-items-center gap-2 text-white-50 small lobby-count">
+                        @if (isPageLoading)
+                        {
+                            <div class="spinner-border spinner-border-sm text-light" role="status">
+                                <span class="visually-hidden">@Shared["Common_Loading"]</span>
+                            </div>
+                        }
+                        <span>@L["Pagination_Showing", PageStartIndex, PageEndIndex, totalCount]</span>
+                    </div>
+                }
+                else if (isPageLoading && games != null)
+                {
+                    <div class="spinner-border spinner-border-sm text-light" role="status">
+                        <span class="visually-hidden">@Shared["Common_Loading"]</span>
+                    </div>
+                }
             </div>
         </div>
     </div>
@@ -96,17 +119,17 @@
     else if (!games.Any())
     {
         <div class="alert alert-info text-center" role="alert">
-            @L["NoGamesFound"]
+            @(HasActiveFiltersOrSearch ? L["NoMatchingGames"] : L["NoGamesFound"])
         </div>
     }
     else
     {
-        <div class="row row-cols-1 row-cols-md-2 row-cols-lg-3 g-4">
-            @foreach (var game in GetFilteredGames())
+        <div class="row row-cols-1 row-cols-md-2 row-cols-lg-3 g-4 @(isPageLoading ? "lobby-grid-loading" : "")">
+            @foreach (var game in games)
             {
                 bool amIInGame = game.IsCurrentUserInGame;
                 
-                <div class="col">
+                <div class="col" @key="game.Id">
                     <div class="card h-100 bg-dark text-white border-secondary shadow-sm">
                         <div class="card-body">
                             <h5 class="card-title text-warning">@game.Name</h5>
@@ -199,6 +222,42 @@
                 </div>
             }
         </div>
+
+        @if (totalPages > 1)
+        {
+            <nav class="mt-4 mb-4 d-flex justify-content-center" aria-label="@L["Pagination_AriaLabel"]">
+                <ul class="pagination lobby-pagination flex-wrap mb-0">
+                    <li class="page-item @(currentPage <= 1 ? "disabled" : "")">
+                        <button type="button" class="page-link" @onclick="@(() => GoToPageAsync(1))" disabled="@(currentPage <= 1 || isPageLoading)" aria-label="@L["Pagination_First"]">&laquo;</button>
+                    </li>
+                    <li class="page-item @(currentPage <= 1 ? "disabled" : "")">
+                        <button type="button" class="page-link" @onclick="@(() => GoToPageAsync(currentPage - 1))" disabled="@(currentPage <= 1 || isPageLoading)" aria-label="@L["Pagination_Previous"]">&lsaquo;</button>
+                    </li>
+
+                    @foreach (var pageNumber in GetVisiblePages())
+                    {
+                        if (pageNumber == null)
+                        {
+                            <li class="page-item disabled"><span class="page-link">&hellip;</span></li>
+                        }
+                        else
+                        {
+                            var targetPage = pageNumber.Value;
+                            <li class="page-item @(targetPage == currentPage ? "active" : "")">
+                                <button type="button" class="page-link" @onclick="@(() => GoToPageAsync(targetPage))" disabled="@isPageLoading">@targetPage</button>
+                            </li>
+                        }
+                    }
+
+                    <li class="page-item @(currentPage >= totalPages ? "disabled" : "")">
+                        <button type="button" class="page-link" @onclick="@(() => GoToPageAsync(currentPage + 1))" disabled="@(currentPage >= totalPages || isPageLoading)" aria-label="@L["Pagination_Next"]">&rsaquo;</button>
+                    </li>
+                    <li class="page-item @(currentPage >= totalPages ? "disabled" : "")">
+                        <button type="button" class="page-link" @onclick="@(() => GoToPageAsync(totalPages))" disabled="@(currentPage >= totalPages || isPageLoading)" aria-label="@L["Pagination_Last"]">&raquo;</button>
+                    </li>
+                </ul>
+            </nav>
+        }
     }
 </div>
 
@@ -384,6 +443,35 @@
             display: none;
         }
     }
+
+    .lobby-grid-loading {
+        opacity: 0.65;
+        transition: opacity 0.15s ease;
+    }
+
+    .lobby-pagination .page-link {
+        background-color: #212529;
+        border-color: #495057;
+        color: #dee2e6;
+    }
+
+    .lobby-pagination .page-link:hover:not(:disabled) {
+        background-color: #343a40;
+        border-color: #6c757d;
+        color: #fff;
+    }
+
+    .lobby-pagination .page-item.active .page-link {
+        background-color: #0d6efd;
+        border-color: #0d6efd;
+        color: #fff;
+    }
+
+    .lobby-pagination .page-item.disabled .page-link {
+        background-color: #1a1e21;
+        border-color: #343a40;
+        color: #6c757d;
+    }
 </style>
 
 @implements IAsyncDisposable
@@ -391,10 +479,29 @@
 
 
 @code {
+    private const int PageSize = GameConstants.DefaultLobbyPageSize;
+    private const int SearchDebounceMs = 300;
+    private const int SignalRRefreshDebounceMs = 500;
+    private const int PageWindowRadius = 2;
+
     private List<GameDto>? games;
-    private string newGameName = string.Empty; // used for the global text filter now
+    private int currentPage = 1;
+    private int totalCount = 0;
+    private int totalPages = 0;
+    private bool isPageLoading = false;
+    private string searchText = string.Empty;
     private HubConnection? hubConnection;
     private string? currentUserId;
+
+    private CancellationTokenSource? loadCts;
+    private CancellationTokenSource? searchDebounceCts;
+    private CancellationTokenSource? signalRDebounceCts;
+    private bool isDisposed = false;
+
+    private int PageStartIndex => totalCount == 0 ? 0 : ((currentPage - 1) * PageSize) + 1;
+    private int PageEndIndex => Math.Min(currentPage * PageSize, totalCount);
+    private bool HasActiveFiltersOrSearch =>
+        !showLobbyGames || !showInProgressGames || !showFinishedGames || showOnlyMyGames || !string.IsNullOrWhiteSpace(searchText);
 
     private bool showLobbyGames = true;
     private bool showInProgressGames = true;
@@ -488,32 +595,114 @@
     private string joinCodeInput = string.Empty;
     private string joinErrorMessage = string.Empty;
 
-    private IEnumerable<GameDto> GetFilteredGames()
+    private async Task OnFiltersChangedAsync()
     {
-        if (games == null) return Enumerable.Empty<GameDto>();
-        
-        var query = games.AsEnumerable();
+        await SaveFiltersAsync();
+        currentPage = 1;
+        await LoadGamesAsync();
+    }
 
-        // Apply My Games Filter
-        if (showOnlyMyGames && currentUserId != null)
+    private void OnSearchInput(ChangeEventArgs e)
+    {
+        searchText = e.Value?.ToString() ?? string.Empty;
+
+        searchDebounceCts?.Cancel();
+        searchDebounceCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        searchDebounceCts = cts;
+
+        _ = DebouncedSearchReloadAsync(cts.Token);
+    }
+
+    private async Task DebouncedSearchReloadAsync(CancellationToken token)
+    {
+        try
         {
-            query = query.Where(g => g.IsCurrentUserInGame);
+            await Task.Delay(SearchDebounceMs, token);
+            if (isDisposed || token.IsCancellationRequested) return;
+            currentPage = 1;
+            await InvokeAsync(async () =>
+            {
+                await LoadGamesAsync();
+                StateHasChanged();
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by a newer keystroke or component disposal.
+        }
+    }
+
+    private void ScheduleSignalRRefresh()
+    {
+        if (isDisposed) return;
+
+        signalRDebounceCts?.Cancel();
+        signalRDebounceCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        signalRDebounceCts = cts;
+
+        _ = DebouncedSignalRRefreshAsync(cts.Token);
+    }
+
+    private async Task DebouncedSignalRRefreshAsync(CancellationToken token)
+    {
+        try
+        {
+            await Task.Delay(SignalRRefreshDebounceMs, token);
+            if (isDisposed || token.IsCancellationRequested) return;
+            await InvokeAsync(async () =>
+            {
+                await LoadGamesAsync(showLoadingIndicator: false);
+                StateHasChanged();
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            // Coalesced with a newer event or component disposal.
+        }
+    }
+
+    private async Task GoToPageAsync(int targetPage)
+    {
+        if (targetPage < 1 || (totalPages > 0 && targetPage > totalPages) || targetPage == currentPage)
+        {
+            return;
         }
 
-        // Apply Status Filters
-        query = query.Where(g => 
-            (showLobbyGames && g.Status == GameStatus.Lobby) ||
-            (showInProgressGames && g.Status == GameStatus.InProgress) ||
-            (showFinishedGames && g.Status == GameStatus.Finished)
-        );
+        currentPage = targetPage;
+        await LoadGamesAsync();
 
-        // Apply Name text filter
-        if (!string.IsNullOrWhiteSpace(newGameName))
+        try
         {
-            query = query.Where(g => g.Name.Contains(newGameName, StringComparison.OrdinalIgnoreCase));
+            await JS.InvokeVoidAsync("window.scrollTo", 0, 0);
         }
-            
-        return query;
+        catch (Exception)
+        {
+            // Non-critical scroll helper.
+        }
+    }
+
+    private List<int?> GetVisiblePages()
+    {
+        var pages = new List<int?>();
+        if (totalPages <= 1) return pages;
+
+        int start = Math.Max(2, currentPage - PageWindowRadius);
+        int end = Math.Min(totalPages - 1, currentPage + PageWindowRadius);
+
+        pages.Add(1);
+        if (start > 2) pages.Add(null);
+
+        for (int p = start; p <= end; p++)
+        {
+            pages.Add(p);
+        }
+
+        if (end < totalPages - 1) pages.Add(null);
+        pages.Add(totalPages);
+
+        return pages;
     }
 
     protected override async Task OnInitializedAsync()
@@ -532,7 +721,7 @@
         StateHasChanged();
 
         await LoadFiltersAsync();
-        await LoadGames();
+        await LoadGamesAsync();
 
         var token = await JS.InvokeAsync<string>("localStorage.getItem", "authToken");
 
@@ -546,37 +735,86 @@
             })
             .Build();
 
-        hubConnection.On<GameDto>("GameCreated", (game) =>
-        {
-            games?.Insert(0, game);
-            StateHasChanged();
-        });
-
-        hubConnection.On<Guid>("GameUpdated", async (gameId) =>
-        {
-             await LoadGames();
-             StateHasChanged();
-        });
+        // Coalesce SignalR lobby events into a debounced current-page reload so bursts of updates
+        // stay cheap and always respect active filters, search terms, and server-computed caller flags.
+        hubConnection.On<GameDto>("GameCreated", _ => ScheduleSignalRRefresh());
+        hubConnection.On<Guid>("GameUpdated", _ => ScheduleSignalRRefresh());
+        hubConnection.On<Guid>("GameDeleted", _ => ScheduleSignalRRefresh());
 
         await hubConnection.StartAsync();
     }
 
-    private async Task LoadGames()
+    private string BuildPagedGamesUrl()
     {
+        var query = $"api/games/paged?page={currentPage}&pageSize={PageSize}" +
+                    $"&includeLobby={showLobbyGames}&includeInProgress={showInProgressGames}&includeFinished={showFinishedGames}" +
+                    $"&onlyMine={showOnlyMyGames}";
+
+        var trimmed = searchText.Trim();
+        if (!string.IsNullOrEmpty(trimmed))
+        {
+            query += $"&search={Uri.EscapeDataString(trimmed)}";
+        }
+
+        return query;
+    }
+
+    private async Task LoadGamesAsync(bool showLoadingIndicator = true)
+    {
+        if (isDisposed) return;
+
+        loadCts?.Cancel();
+        loadCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        loadCts = cts;
+        var ct = cts.Token;
+
+        if (!showLobbyGames && !showInProgressGames && !showFinishedGames)
+        {
+            games = new List<GameDto>();
+            totalCount = 0;
+            totalPages = 0;
+            isPageLoading = false;
+            return;
+        }
+
+        if (showLoadingIndicator && games != null)
+        {
+            isPageLoading = true;
+            StateHasChanged();
+        }
+
         try
         {
-            var rawGames = await Http.GetFromJsonAsync<List<GameDto>>("api/games");
-            if (rawGames != null)
+            var result = await Http.GetFromJsonAsync<PagedResult<GameDto>>(BuildPagedGamesUrl(), ct);
+            if (ct.IsCancellationRequested || isDisposed || result == null) return;
+
+            // If deletions shrunk TotalPages below the page we were viewing, clamp and fetch the last valid page.
+            if (result.TotalPages > 0 && currentPage > result.TotalPages)
             {
-                games = rawGames
-                    .OrderBy(g => g.Status)
-                    .ThenByDescending(g => g.CreatedAt)
-                    .ToList();
+                currentPage = result.TotalPages;
+                result = await Http.GetFromJsonAsync<PagedResult<GameDto>>(BuildPagedGamesUrl(), ct);
+                if (ct.IsCancellationRequested || isDisposed || result == null) return;
             }
+
+            games = result.Items;
+            totalCount = result.TotalCount;
+            totalPages = result.TotalPages;
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by a newer filter/search/page request.
         }
         catch (Exception ex)
         {
             Console.WriteLine($"Error loading games: {ex.Message}");
+        }
+        finally
+        {
+            if (!ct.IsCancellationRequested && !isDisposed)
+            {
+                isPageLoading = false;
+            }
         }
     }
 
@@ -755,7 +993,7 @@
         var response = await Http.PostAsync($"api/games/{gameId}/leave", null);
         if (response.IsSuccessStatusCode)
         {
-            await LoadGames(); // Refresh lobby
+            await LoadGamesAsync(); // Refresh lobby
         }
         else
         {
@@ -771,7 +1009,7 @@
         var response = await Http.DeleteAsync($"api/games/{gameId}");
         if (response.IsSuccessStatusCode)
         {
-            await LoadGames();
+            await LoadGamesAsync();
         }
         else
         {
@@ -789,6 +1027,15 @@
 
     public async ValueTask DisposeAsync()
     {
+        isDisposed = true;
+
+        loadCts?.Cancel();
+        loadCts?.Dispose();
+        searchDebounceCts?.Cancel();
+        searchDebounceCts?.Dispose();
+        signalRDebounceCts?.Cancel();
+        signalRDebounceCts?.Dispose();
+
         if (hubConnection is not null)
         {
             await hubConnection.DisposeAsync();

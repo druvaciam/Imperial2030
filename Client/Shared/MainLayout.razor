@@ -5,17 +5,29 @@
 @inject IJSRuntime JS
 
 <div class="page">
-    <div class="sidebar">
-        @* The sidebar itself stretches to the full page height so its gradient never stops short on
-           a long page; this inner wrapper is what stays pinned while scrolling. One element cannot
-           do both — stretching and sticking are mutually exclusive. *@
+    <div class="sidebar @(isSidebarOpen ? "sidebar-open" : "")">
+        @* On wide screens the sidebar is a slide-in drawer closed by default so the game board gets full
+           width; on narrow screens (<1400px) it stays the standard top navbar. *@
         <div class="sidebar-sticky">
-            <NavMenu />
+            <NavMenu OnClose="CloseSidebar" />
         </div>
     </div>
 
+    @if (isSidebarOpen)
+    {
+        <div class="sidebar-backdrop" @onclick="CloseSidebar"></div>
+    }
+
     <main>
-<div class="top-row px-4 auth">
+        <div class="top-row px-4 auth">
+            <button type="button"
+                    class="btn btn-sm btn-outline-light sidebar-toggle-btn me-3"
+                    @onclick="ToggleSidebar"
+                    title="@Shared["Nav_Menu"]"
+                    aria-label="@Shared["Nav_Menu"]"
+                    aria-expanded="@isSidebarOpen">
+                <span class="oi oi-menu" aria-hidden="true"></span>
+            </button>
             @* top-bar-info is the flexible half: it holds an arbitrarily long game name, so it is the
                one allowed to shrink and clip. Without this it kept its natural width and pushed the
                auth links off the right edge instead. *@
@@ -61,6 +73,12 @@
 </div>
 
 @code {
+    private bool isSidebarOpen;
+
+    private void ToggleSidebar() => isSidebarOpen = !isSidebarOpen;
+
+    private void CloseSidebar() => isSidebarOpen = false;
+
     /// <summary>
     /// Asks the server, once per app load, whether the stored token is still accepted.
     ///

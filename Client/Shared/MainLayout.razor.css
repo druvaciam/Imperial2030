@@ -6,10 +6,16 @@
 
 main {
     flex: 1;
+    min-width: 0;
 }
 
 .sidebar {
     background-image: linear-gradient(180deg, rgb(5, 39, 103) 0%, #3a0647 70%);
+}
+
+.sidebar-toggle-btn,
+.sidebar-backdrop {
+    display: none;
 }
 
 .top-row {
@@ -99,19 +105,41 @@ main {
     }
 
     .sidebar {
-        width: 180px;
-        /* min-height, not height: as a flex item in the row layout the sidebar stretches to the
-           full height of .page, so its gradient covers the whole column on pages taller than the
-           viewport. A fixed height: 100vh left everything below the first screenful with no
-           background at all. min-height keeps it full-bleed on short pages too. */
-        min-height: 100vh;
+        position: fixed;
+        top: 0;
+        left: 0;
+        bottom: 0;
+        width: 210px;
+        z-index: 1050;
+        transform: translateX(-100%);
+        transition: transform 0.2s ease-in-out;
+        box-shadow: none;
     }
 
-    /* Sticky lives on the inner wrapper rather than .sidebar, because an element cannot both
-       stretch to its container and stay pinned to the viewport. */
+    .sidebar.sidebar-open {
+        transform: translateX(0);
+        box-shadow: 4px 0 18px rgba(0, 0, 0, 0.45);
+    }
+
+    .sidebar-backdrop {
+        display: block;
+        position: fixed;
+        inset: 0;
+        background-color: rgba(0, 0, 0, 0.4);
+        z-index: 1040;
+    }
+
+    .sidebar-toggle-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0.3rem 0.55rem;
+        border-color: rgba(255, 255, 255, 0.35);
+    }
+
     .sidebar-sticky {
-        position: sticky;
-        top: 0;
+        height: 100%;
+        overflow-y: auto;
     }
 
     .top-row {
@@ -128,7 +156,7 @@ main {
 
     .top-row,
     article {
-        padding-left: 2rem !important;
+        padding-left: 1.5rem !important;
         padding-right: 1.5rem !important;
     }
 }

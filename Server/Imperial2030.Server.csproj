@@ -5,6 +5,9 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <PublishSingleFile>true</PublishSingleFile>
+    <!-- Match Client: skip Debug build pre-compression so localhost never serves a stale .gz over a
+         freshly built static asset (Release/Publish builds keep gzip and brotli enabled). -->
+    <DisableBuildCompression Condition="'$(Configuration)' == 'Debug'">true</DisableBuildCompression>
   </PropertyGroup>
 
   <ItemGroup>

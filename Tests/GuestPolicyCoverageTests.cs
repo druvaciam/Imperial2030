@@ -125,6 +125,7 @@ namespace Imperial2030.Tests
             var client = await GuestClientAsync();
 
             Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/games")).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/games/paged")).StatusCode);
             Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/games/available-bots")).StatusCode);
         }
     }

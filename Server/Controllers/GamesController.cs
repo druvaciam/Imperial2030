@@ -1,4 +1,4 @@
-﻿using Imperial2030.Server.Data;
+using Imperial2030.Server.Data;
 using Imperial2030.Server.Engine;
 using Imperial2030.Server.Models;
 using Imperial2030.Server.Helpers;
@@ -45,38 +45,168 @@ public class GamesController : ControllerBase
         _botTypeCatalog = botTypeCatalog ?? new Imperial2030.Server.Services.BotTypeCatalog();
     }
 
+    private static string EscapeLikePattern(string value) =>
+        value.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+
+    private static IQueryable<GameDto> ProjectToGameDto(IQueryable<Game> query, string? currentUserId) =>
+        query.Select(g => new GameDto
+        {
+            Id = g.Id,
+            Name = g.Name,
+            Status = g.Status,
+            CreatedAt = g.CreatedAt,
+            FinishedAt = g.FinishedAt,
+            PlayerCount = g.Players.Count,
+            MaxPlayers = g.MaxPlayers,
+            IsPrivate = g.IsPrivate,
+            VariantBonusOnlyForTaxIncreases = g.VariantBonusOnlyForTaxIncreases,
+            // Null-guarded: an anonymous caller has no id, and bots have a null UserId, so an
+            // unguarded comparison would match every bot player.
+            JoinCode = currentUserId != null && g.Players.Any(p => p.UserId == currentUserId && p.IsHost) ? g.JoinCode : null,
+            IsCurrentUserInGame = currentUserId != null && g.Players.Any(p => p.UserId == currentUserId),
+            IsCurrentUserHost = currentUserId != null && g.Players.Any(p => p.IsHost && p.UserId == currentUserId),
+            HostName = g.Players.Where(p => p.IsHost).Select(p => p.User != null ? p.User.UserName : null).FirstOrDefault(),
+            MaxPower = g.NationStates.Any() ? g.NationStates.Max(ns => ns.Power) : 0,
+            TurnCount = g.TurnCount,
+            WinnerName = g.WinnerName,
+            IsPaused = g.IsPaused,
+            IsAllBots = g.Players.Any() && g.Players.All(p => p.IsBot)
+        });
+
     [HttpGet]
     [AllowAnonymous]
     public async Task<ActionResult<IEnumerable<GameDto>>> GetGames()
     {
         var currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
 
-        return await _context.Games
-            .OrderByDescending(g => g.CreatedAt)
-            .Select(g => new GameDto
-            {
-                Id = g.Id,
-                Name = g.Name,
-                Status = g.Status,
-                CreatedAt = g.CreatedAt,
-                FinishedAt = g.FinishedAt,
-                PlayerCount = g.Players.Count,
-                MaxPlayers = g.MaxPlayers,
-                IsPrivate = g.IsPrivate,
-                VariantBonusOnlyForTaxIncreases = g.VariantBonusOnlyForTaxIncreases,
-                JoinCode = g.Players.Any(p => p.UserId == currentUserId && p.IsHost) ? g.JoinCode : null,
-                // Null-guarded: an anonymous caller has no id, and bots have a null UserId, so an
-                // unguarded comparison would match every bot player.
-                IsCurrentUserInGame = currentUserId != null && g.Players.Any(p => p.UserId == currentUserId),
-                IsCurrentUserHost = currentUserId != null && g.Players.Any(p => p.IsHost && p.UserId == currentUserId),
-                HostName = g.Players.Where(p => p.IsHost).Select(p => p.User.UserName).FirstOrDefault(),
-                MaxPower = g.NationStates.Any() ? g.NationStates.Max(ns => ns.Power) : 0,
-                TurnCount = g.TurnCount,
-                WinnerName = g.WinnerName,
-                IsPaused = g.IsPaused,
-                IsAllBots = g.Players.Any() && g.Players.All(p => p.IsBot)
-            })
+        return await ProjectToGameDto(
+                _context.Games.AsNoTracking().OrderByDescending(g => g.CreatedAt),
+                currentUserId)
             .ToListAsync();
+    }
+
+    [HttpGet("paged")]
+    [AllowAnonymous]
+    public async Task<ActionResult<PagedResult<GameDto>>> GetPagedGames(
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = GameConstants.DefaultLobbyPageSize,
+        [FromQuery] bool includeLobby = true,
+        [FromQuery] bool includeInProgress = true,
+        [FromQuery] bool includeFinished = true,
+        [FromQuery] bool onlyMine = false,
+        [FromQuery] string? search = null,
+        CancellationToken cancellationToken = default)
+    {
+        page = Math.Max(1, page);
+        pageSize = pageSize <= 0
+            ? GameConstants.DefaultLobbyPageSize
+            : Math.Min(pageSize, GameConstants.MaxLobbyPageSize);
+
+        var currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+
+        var allowedStatuses = new List<GameStatus>(3);
+        if (includeLobby) allowedStatuses.Add(GameStatus.Lobby);
+        if (includeInProgress) allowedStatuses.Add(GameStatus.InProgress);
+        if (includeFinished) allowedStatuses.Add(GameStatus.Finished);
+
+        if (allowedStatuses.Count == 0 || (onlyMine && currentUserId == null))
+        {
+            return new PagedResult<GameDto>
+            {
+                Items = new List<GameDto>(),
+                TotalCount = 0,
+                Page = page,
+                PageSize = pageSize
+            };
+        }
+
+        IQueryable<Game> baseQuery = _context.Games.AsNoTracking();
+
+        if (allowedStatuses.Count == 1)
+        {
+            var singleStatus = allowedStatuses[0];
+            baseQuery = baseQuery.Where(g => g.Status == singleStatus);
+        }
+        else if (allowedStatuses.Count < 3)
+        {
+            baseQuery = baseQuery.Where(g => allowedStatuses.Contains(g.Status));
+        }
+
+        if (onlyMine)
+        {
+            baseQuery = baseQuery.Where(g => g.Players.Any(p => p.UserId == currentUserId));
+        }
+
+        var trimmedSearch = search?.Trim();
+        if (!string.IsNullOrEmpty(trimmedSearch))
+        {
+            var likePattern = $"%{EscapeLikePattern(trimmedSearch)}%";
+            baseQuery = baseQuery.Where(g => EF.Functions.Like(g.Name, likePattern, "\\"));
+        }
+
+        var totalCount = await baseQuery.CountAsync(cancellationToken);
+        if (totalCount == 0)
+        {
+            return new PagedResult<GameDto>
+            {
+                Items = new List<GameDto>(),
+                TotalCount = 0,
+                Page = page,
+                PageSize = pageSize
+            };
+        }
+
+        // Game.Status is stored via enum-to-string conversion ("Finished" < "InProgress" < "Lobby"),
+        // which is the reverse of the intended lobby order (Lobby -> InProgress -> Finished). Order
+        // explicitly by status rank when multiple statuses are included; when filtered to a single
+        // status, sort directly by CreatedAt so the (Status, CreatedAt) index can satisfy the query.
+        IOrderedQueryable<Game> orderedQuery = allowedStatuses.Count == 1
+            ? baseQuery
+                .OrderByDescending(g => g.CreatedAt)
+                .ThenByDescending(g => g.Id)
+            : baseQuery
+                .OrderBy(g => g.Status == GameStatus.Lobby ? 0 : g.Status == GameStatus.InProgress ? 1 : 2)
+                .ThenByDescending(g => g.CreatedAt)
+                .ThenByDescending(g => g.Id);
+
+        // Two-stage query: fetch only the current page's IDs first so the correlated subqueries in
+        // ProjectToGameDto run for at most PageSize rows instead of every game in the database.
+        var pageIds = await orderedQuery
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .Select(g => g.Id)
+            .ToListAsync(cancellationToken);
+
+        if (pageIds.Count == 0)
+        {
+            return new PagedResult<GameDto>
+            {
+                Items = new List<GameDto>(),
+                TotalCount = totalCount,
+                Page = page,
+                PageSize = pageSize
+            };
+        }
+
+        var items = await ProjectToGameDto(
+                _context.Games.AsNoTracking().Where(g => pageIds.Contains(g.Id)),
+                currentUserId)
+            .ToListAsync(cancellationToken);
+
+        var orderById = new Dictionary<Guid, int>(pageIds.Count);
+        for (int i = 0; i < pageIds.Count; i++)
+        {
+            orderById[pageIds[i]] = i;
+        }
+        items.Sort((a, b) => orderById[a.Id].CompareTo(orderById[b.Id]));
+
+        return new PagedResult<GameDto>
+        {
+            Items = items,
+            TotalCount = totalCount,
+            Page = page,
+            PageSize = pageSize
+        };
     }
 
     [HttpPost]
@@ -128,7 +258,31 @@ public class GamesController : ControllerBase
             HostName = User.Identity?.Name
         };
 
-        await _hubContext.Clients.All.SendAsync("GameCreated", gameDto);
+        // Broadcast a caller-neutral copy to the lobby so other connected clients never receive the
+        // creator's private JoinCode or host/membership flags.
+        var broadcastDto = new GameDto
+        {
+            Id = gameDto.Id,
+            Name = gameDto.Name,
+            Status = gameDto.Status,
+            CreatedAt = gameDto.CreatedAt,
+            FinishedAt = gameDto.FinishedAt,
+            WinnerName = gameDto.WinnerName,
+            PlayerCount = gameDto.PlayerCount,
+            MaxPlayers = gameDto.MaxPlayers,
+            IsPrivate = gameDto.IsPrivate,
+            JoinCode = null,
+            MaxPower = gameDto.MaxPower,
+            TurnCount = gameDto.TurnCount,
+            VariantBonusOnlyForTaxIncreases = gameDto.VariantBonusOnlyForTaxIncreases,
+            IsPaused = gameDto.IsPaused,
+            IsCurrentUserInGame = false,
+            IsCurrentUserHost = false,
+            HostName = gameDto.HostName,
+            IsAllBots = gameDto.IsAllBots
+        };
+
+        await _hubContext.Clients.All.SendAsync("GameCreated", broadcastDto);
 
         return CreatedAtAction(nameof(GetGames), new { id = game.Id }, gameDto);
     }
@@ -880,7 +1034,7 @@ public class GamesController : ControllerBase
         ManeuverEngine.TryAutoAdvanceManeuver(_context, game, nation);
         await _context.SaveChangesAsync();
 
-        await _hubContext.Clients.All.SendAsync("GameUpdated", gameId);
+        await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
 
         // Trigger bot if Investor Phase was activated for a bot
         if (game.IsInvestorTurn)
@@ -912,7 +1066,7 @@ public class GamesController : ControllerBase
         if (!result.Ok) return BadRequest(result.Error);
 
         await _context.SaveChangesAsync();
-        await _hubContext.Clients.All.SendAsync("GameUpdated", gameId);
+        await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
 
         return result.ProducedCount > 0
             ? Ok($"Produced {result.ProducedCount} units.")
@@ -953,7 +1107,7 @@ public class GamesController : ControllerBase
         }
 
         await _context.SaveChangesAsync();
-        await _hubContext.Clients.All.SendAsync("GameUpdated", gameId);
+        await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
 
         // Trigger bot if next turn is bot-controlled
         _botService.TriggerBotTurn(gameId);
@@ -988,7 +1142,7 @@ public class GamesController : ControllerBase
         if (!result.Ok) return BadRequest(result.Error);
 
         await _context.SaveChangesAsync();
-        await _hubContext.Clients.All.SendAsync("GameUpdated", gameId);
+        await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
 
         return Ok();
     }
@@ -1014,7 +1168,7 @@ public class GamesController : ControllerBase
 
         await _context.SaveChangesAsync();
 
-        await _hubContext.Clients.All.SendAsync("GameUpdated", gameId);
+        await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
 
         // Trigger bot if next nation is bot-controlled
         _botService.TriggerBotTurn(gameId);
@@ -1094,7 +1248,7 @@ public class GamesController : ControllerBase
         if (!result.Ok) return BadRequest(result.Error);
 
         await _context.SaveChangesAsync();
-        await _hubContext.Clients.All.SendAsync("GameUpdated", gameId);
+        await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
 
         return Ok();
     }

@@ -1,4 +1,5 @@
 using Imperial2030.Server.Models;
+using Imperial2030.Shared.Constants;
 using Imperial2030.Shared.Models;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
@@ -31,6 +32,17 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser>
         base.OnModelCreating(builder);
         builder.Entity<GameAction>()
             .HasIndex(a => new { a.GameId, a.OrderIndex });
+
+        builder.Entity<Game>(entity =>
+        {
+            entity.Property(g => g.Status)
+                .HasMaxLength(GameConstants.MaxGameStatusLength);
+            entity.HasIndex(g => new { g.Status, g.CreatedAt });
+            entity.HasIndex(g => g.CreatedAt);
+        });
+
+        builder.Entity<Player>()
+            .HasIndex(p => new { p.UserId, p.GameId });
     }
 }
 
