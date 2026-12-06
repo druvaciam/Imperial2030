@@ -194,6 +194,7 @@ namespace Imperial2030.Server.Migrations.SqliteMigrations
 
                     b.Property<string>("Status")
                         .IsRequired()
+                        .HasMaxLength(32)
                         .HasColumnType("TEXT");
 
                     b.Property<int>("TurnCount")
@@ -207,6 +208,10 @@ namespace Imperial2030.Server.Migrations.SqliteMigrations
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("CreatedAt");
+
+                    b.HasIndex("Status", "CreatedAt");
 
                     b.ToTable("Games");
                 });
@@ -338,7 +343,7 @@ namespace Imperial2030.Server.Migrations.SqliteMigrations
 
                     b.HasIndex("GameId");
 
-                    b.HasIndex("UserId");
+                    b.HasIndex("UserId", "GameId");
 
                     b.ToTable("Players");
                 });

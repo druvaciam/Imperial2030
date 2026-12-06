@@ -28,6 +28,15 @@
        via MarkupString; the content is authored here, never interpolated from user input. -->
   <data name="GuestNotice" xml:space="preserve"><value>Вы ўвайшлі як &lt;strong&gt;госць&lt;/strong&gt;. Вы можаце глядзець гульні, але не можаце ствараць іх ці далучацца. &lt;a href="register"&gt;Зарэгіструйцеся&lt;/a&gt;, каб гуляць!</value></data>
   <data name="NoGamesFound" xml:space="preserve"><value>Актыўных гульняў не знойдзена. Станьце першым, хто створыць гульню!</value></data>
+  <data name="NoMatchingGames" xml:space="preserve"><value>Няма гульняў, якія адпавядаюць бягучым фільтрам.</value></data>
+
+  <!-- Pagination -->
+  <data name="Pagination_Showing" xml:space="preserve"><value>Паказана {0}–{1} з {2}</value></data>
+  <data name="Pagination_AriaLabel" xml:space="preserve"><value>Навігацыя па старонках гульняў</value></data>
+  <data name="Pagination_First" xml:space="preserve"><value>Першая старонка</value></data>
+  <data name="Pagination_Previous" xml:space="preserve"><value>Папярэдняя старонка</value></data>
+  <data name="Pagination_Next" xml:space="preserve"><value>Наступная старонка</value></data>
+  <data name="Pagination_Last" xml:space="preserve"><value>Апошняя старонка</value></data>
 
   <!-- Game cards -->
   <data name="Card_Host" xml:space="preserve"><value>Гаспадар: {0}</value></data>

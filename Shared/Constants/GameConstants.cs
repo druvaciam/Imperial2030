@@ -53,4 +53,13 @@ public static class GameConstants
     /// (browsing the lobby) are deliberately open to guests.
     /// </summary>
     public const string NotGuestPolicy = "NotGuest";
+
+    // Lobby pagination bounds. DefaultLobbyPageSize (24) divides evenly across the 1-, 2-, and 3-column
+    // Bootstrap card grids in Lobby.razor so full pages never leave a ragged trailing row.
+    public const int DefaultLobbyPageSize = 24;
+    public const int MaxLobbyPageSize = 100;
+
+    // Bounded length for Game.Status (stored via enum-to-string conversion). SQL Server refuses to index
+    // nvarchar(max) columns, so bounding the column enables the (Status, CreatedAt) composite index.
+    public const int MaxGameStatusLength = 32;
 }

@@ -200,7 +200,8 @@ namespace Imperial2030.Server.Migrations
 
                     b.Property<string>("Status")
                         .IsRequired()
-                        .HasColumnType("nvarchar(max)");
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
 
                     b.Property<int>("TurnCount")
                         .HasColumnType("int");
@@ -213,6 +214,10 @@ namespace Imperial2030.Server.Migrations
                         .HasColumnType("nvarchar(50)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("CreatedAt");
+
+                    b.HasIndex("Status", "CreatedAt");
 
                     b.ToTable("Games");
                 });
@@ -344,7 +349,7 @@ namespace Imperial2030.Server.Migrations
 
                     b.HasIndex("GameId");
 
-                    b.HasIndex("UserId");
+                    b.HasIndex("UserId", "GameId");
 
                     b.ToTable("Players");
                 });
