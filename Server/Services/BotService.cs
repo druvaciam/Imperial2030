@@ -523,7 +523,7 @@ public class BotService
         if (ns.HasBuiltThisTurn) return;
 
         var strategy = GetStrategy(controller);
-        if (strategy is RLBotStrategy && RLBotStrategy.TrainingActionOverride.Value.HasValue)
+        if (strategy is RLBotStrategy && RLBotStrategy.TrainingOverrideFor(controller).HasValue)
         {
             // During training, TcpTrainingServer handles Factory building directly step-by-step
             return;
@@ -603,7 +603,7 @@ public class BotService
     internal async Task BotManeuver(ApplicationDbContext? ctx, Game game, NationState ns, Player controller)
     {
         var strategy = GetStrategy(controller);
-        if (strategy is RLBotStrategy && RLBotStrategy.TrainingActionOverride.Value.HasValue)
+        if (strategy is RLBotStrategy && RLBotStrategy.TrainingOverrideFor(controller).HasValue)
         {
             // During training, TcpTrainingServer handles maneuver directly step-by-step
             return;
@@ -640,11 +640,11 @@ public class BotService
 
                 if (target == fleet.TerritoryId)
                 {
-                    if (await BotStayAndDecideHostility(ctx, game, fleet, friendlyNations, nation, controller)) return;
+                    if (await BotStayAndDecideHostility(ctx, game, fleet, nation, controller)) return;
                     continue;
                 }
 
-                bool isHostileMove = DecideHostility(game, strategy, fleet, target, friendlyNations, nation);
+                bool isHostileMove = DecideHostility(game, strategy, fleet, target, friendlyNations, nation, controller);
                 var move = ManeuverEngine.MoveFleet(ctx, game, fleet.Id, target, isHostileMove);
                 if (!move.Ok)
                 {
@@ -680,11 +680,11 @@ public class BotService
 
             if (best == army.TerritoryId)
             {
-                if (await BotStayAndDecideHostility(ctx, game, army, friendlyNations, nation, controller)) return;
+                if (await BotStayAndDecideHostility(ctx, game, army, nation, controller)) return;
                 continue;
             }
 
-            bool isHostileMove = DecideHostility(game, strategy, army, best, friendlyNations, nation);
+            bool isHostileMove = DecideHostility(game, strategy, army, best, friendlyNations, nation, controller);
             // The engine picks the way there - adjacent step, rail, or convoy over the nation's fleets -
             // by the same rule the endpoint uses, so the bot cannot play by different rules than a human.
             var move = ManeuverEngine.MoveArmy(ctx, game, army.Id, best, isHostileMove);
@@ -713,15 +713,17 @@ public class BotService
     /// Whether the bot enters <paramref name="target"/> standing upright. The strategy decides; a nation's
     /// last unoccupied factory province may only be entered peacefully (p.10), so that overrides it.
     /// </summary>
-    private static bool DecideHostility(Game game, IBotStrategy strategy, Unit unit, string target, HashSet<Nation> friendlyNations, Nation nation)
+    private static bool DecideHostility(Game game, IBotStrategy strategy, Unit unit, string target, HashSet<Nation> friendlyNations, Nation nation, Player controller)
     {
         bool hasEnemy = game.Units.Any(u => u.TerritoryId == target && !friendlyNations.Contains(u.Nation));
         var def = TerritoryData.AllTerritories.FirstOrDefault(t => t.Id == target);
         bool isForeignHome = def != null && def.Nation.HasValue && !friendlyNations.Contains(def.Nation.Value);
 
-        bool isHostileMove = strategy.DetermineHostility(hasEnemy, isForeignHome);
-        if (isHostileMove && ManeuverEngine.MustEnterPeacefully(game, nation, target, unit.Id)) isHostileMove = false;
-        return isHostileMove;
+        // p.10: a nation's last unoccupied factory province may only be entered peacefully - no choice to ask about.
+        if (ManeuverEngine.MustEnterPeacefully(game, nation, target, unit.Id)) return false;
+        // Foreign units in the nation's own home province are always fought (ManeuverEngine.MoveArmy).
+        if (def?.Nation == nation && hasEnemy) return true;
+        return strategy.DecideHostility(game, unit, target, controller, hasEnemy, isForeignHome);
     }
 
     /// <summary>
@@ -729,47 +731,17 @@ public class BotService
     /// province, or stand up in a foreign one - which, with foreign units present, is answered like an
     /// invasion (p.10). Returns true when the maneuver must pause for a battle negotiation.
     /// </summary>
-    private async Task<bool> BotStayAndDecideHostility(ApplicationDbContext? ctx, Game game, Unit unit, HashSet<Nation> friendlyNations, Nation nation, Player controller)
+    private async Task<bool> BotStayAndDecideHostility(ApplicationDbContext? ctx, Game game, Unit unit, Nation nation, Player controller)
     {
         var strategy = GetStrategy(controller);
         string botName = controller.BotName ?? "Bot";
 
-        // Posture first, then the stay. The order matters to replay: it identifies the unit a
-        // ToggleHostility entry refers to by "hostility differs from the logged result and not yet moved",
-        // and the stay entry that follows carries the unit's hostility AFTER the toggle - so each entry
-        // picks out the same unit again even when identical units share the territory.
-        bool battlePending = false;
-        var defT = TerritoryData.AllTerritories.FirstOrDefault(t => t.Id == unit.TerritoryId);
-        if (defT != null && defT.Nation.HasValue)
-        {
-            bool isFriendlyHome = friendlyNations.Contains(defT.Nation.Value);
-            if (isFriendlyHome && unit.IsHostile)
-            {
-                var toggled = ManeuverEngine.ToggleHostility(ctx, game, unit.Id);
-                if (!toggled.Ok) throw new InvalidOperationException($"Bot {botName} could not lay down a {unit.UnitType} of {nation}: {toggled.Error}");
-            }
-            else if (!isFriendlyHome && !unit.IsHostile)
-            {
-                bool isEnemyPresent = game.Units.Any(u => u.TerritoryId == unit.TerritoryId && u.Id != unit.Id && !friendlyNations.Contains(u.Nation));
-                bool wouldOccupyLastFactory = ManeuverEngine.MustEnterPeacefully(game, nation, unit.TerritoryId, unit.Id);
-                if (!wouldOccupyLastFactory && strategy.DetermineHostility(isEnemyPresent, true))
-                {
-                    var toggled = ManeuverEngine.ToggleHostility(ctx, game, unit.Id);
-                    if (!toggled.Ok) throw new InvalidOperationException($"Bot {botName} could not stand up a {unit.UnitType} of {nation}: {toggled.Error}");
-                }
-            }
-        }
-
-        var stay = ManeuverEngine.Stay(ctx, game, unit.Id);
-        if (!stay.Ok) throw new InvalidOperationException($"Bot {botName} could not keep a {unit.UnitType} of {nation} in place: {stay.Error}");
-
-        // Standing up where foreign units are is answered like an invasion (p.10).
-        if (unit.IsHostile && game.Units.Contains(unit))
-        {
-            var battle = ManeuverEngine.ResolveStationaryBattle(ctx, game, unit.Id);
-            if (!battle.Ok) throw new InvalidOperationException($"Bot {botName}: {battle.Error}");
-            battlePending = battle.BattlePending;
-        }
+        // The same posture-and-stay the training server uses (ManeuverEngine.StayInPosture), so a policy
+        // gets in play the stay it was trained on.
+        var stayed = ManeuverEngine.StayInPosture(ctx, game, unit.Id,
+            isEnemyPresent => strategy.DecideHostility(game, unit, unit.TerritoryId, controller, isEnemyPresent, true));
+        if (!stayed.Ok) throw new InvalidOperationException($"Bot {botName} could not keep a {unit.UnitType} of {nation} in place: {stayed.Error}");
+        bool battlePending = stayed.BattlePending;
 
         if (battlePending) return true;
         await BotUnitActionDelay(ctx, game);
@@ -841,7 +813,7 @@ public class BotService
         }
 
         var strategy = GetStrategy(controller);
-        if (strategy is RLBotStrategy && RLBotStrategy.TrainingActionOverride.Value.HasValue)
+        if (strategy is RLBotStrategy && RLBotStrategy.TrainingOverrideFor(controller).HasValue)
         {
             // During training, TcpTrainingServer handles Import directly step-by-step
             return;
@@ -882,15 +854,25 @@ public class BotService
         var controlledNations = game.NationStates.Where(ns => ns.ControllerId == actor.Id).Select(ns => ns.Nation).ToList();
         var availableBonds = game.Bonds.Where(b => b.HolderId == null).ToList();
 
-        var bondToBuy = GetStrategy(actor).ChooseBondToBuy(game, actor, controlledNations, availableBonds);
+        var strategy = GetStrategy(actor);
+        var bondToBuy = strategy.ChooseBondToBuy(game, actor, controlledNations, availableBonds);
 
         if (bondToBuy != null)
         {
-            // Bots never trade in a bond.
-            var bought = InvestorEngine.Buy(ctx, game, bondToBuy.Id, tradeInBondId: null);
+            // p.11: the investor may "increase one existing bond of the same nation" - return a lower bond
+            // and pay only the difference. Asked only when such a bond exists.
+            var candidates = InvestorEngine.TradeInCandidates(game, actor, bondToBuy);
+            var tradeIn = candidates.Count > 0 ? strategy.ChooseTradeIn(game, actor, bondToBuy, candidates) : null;
+            if (tradeIn != null && !candidates.Contains(tradeIn))
+            {
+                throw new InvalidOperationException($"Bot {actor.BotName} chose to trade in a bond that was not offered.");
+            }
+
+            var bought = InvestorEngine.Buy(ctx, game, bondToBuy.Id, tradeInBondId: tradeIn?.Id);
             if (!bought.Ok)
             {
-                // ChooseBondToBuy only offers unowned, affordable bonds; a refusal is a bug in the selection.
+                // The strategies only offer unowned bonds they can pay for (outright or with the trade-in
+                // chosen above); a refusal is a bug in the selection.
                 throw new InvalidOperationException($"Bot {actor.BotName} chose an illegal bond purchase: {bought.Error}");
             }
 
@@ -934,7 +916,8 @@ public class BotService
             {
                 TerritoryId = game.PendingBattleTerritoryId ?? "",
                 AggressorNation = game.PendingBattleAggressorNation ?? defNation,
-                DefenderNations = game.PendingBattleDefenders.ToList()
+                DefenderNations = game.PendingBattleDefenders.ToList(),
+                RespondingNation = defNation
             };
             // An ungoverned defender has nobody to call for a battle.
             bool retreat = defController == null || GetStrategy(defController).RetreatFromBattle(game, pendingBattle);
@@ -968,10 +951,9 @@ public class BotService
 
         foreach (var bot in botResponders.ToList())
         {
-            // A bot forces the stop when it holds a bond of the nation - the interest is its to collect.
-            bool hasBond = game.Bonds.Any(b => b.Nation == nation && b.HolderId == bot.Id);
+            bool force = GetStrategy(bot).ShouldForceSwissBankStop(game, bot, nation.Value);
 
-            var result = InvestorEngine.RespondToSwissBank(ctx, game, bot, forceStop: hasBond);
+            var result = InvestorEngine.RespondToSwissBank(ctx, game, bot, forceStop: force);
             if (!result.Ok)
             {
                 throw new InvalidOperationException($"Bot {bot.BotName} could not answer the Swiss Bank question for {nation}: {result.Error}");

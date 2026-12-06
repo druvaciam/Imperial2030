@@ -2,11 +2,29 @@ import numpy as np
 from sb3_contrib import MaskablePPO
 from stable_baselines3.common.env_checker import check_env
 from stable_baselines3.common.monitor import Monitor
-from imperial_env import DEFAULT_TRAINING_PORT, ImperialEnv
+from imperial_env import (
+    DEFAULT_GAMMA,
+    DEFAULT_PLAYER_COUNT_WEIGHTS,
+    DEFAULT_TRAINING_PORT,
+    SIX_PLAYERS,
+    ImperialEnv,
+)
+from residual_policy import DEFAULT_BLOCKS, DEFAULT_WIDTH, ResidualMaskablePolicy
 
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecNormalize
 from stable_baselines3.common.callbacks import BaseCallback, CallbackList
-from opponent_curriculum import OpponentCurriculum
+from opponent_curriculum import DEFAULT_HEURISTIC_TABLE_PROBABILITY, OpponentCurriculum
+from checkpoint_selection import (
+    checkpoint_paths,
+    combine,
+    evaluation_opponents,
+    is_better,
+    last_evaluation_mark,
+    load_eval_record,
+    save_eval_record,
+    save_game_export,
+    summarize,
+)
 from training_schedules import (
     MutableValueSchedule,
     SchedulePhase,
@@ -19,12 +37,21 @@ from training_schedules import (
 )
 
 
-def make_env(bot_type, opponents_list, port):
+# One discount for everything that needs it: PPO's returns, VecNormalize's return statistics (it
+# defaulted to 0.99 while PPO used 0.995), and the server's potential-based score shaping.
+GAMMA = DEFAULT_GAMMA
+
+
+def make_env(bot_type, opponents_list, port, player_count_weights,
+             heuristic_opponents=None, heuristic_table_prob=0.0):
     """Factory for a single (Monitor-wrapped) env instance, for use with Subproc/DummyVecEnv.
     Each instance opens its own TCP connection to the training server, which handles concurrent
     sessions independently, so these can run as genuinely parallel OS processes."""
     def _init():
-        return Monitor(ImperialEnv(port=port, bot_type=bot_type, opponents=opponents_list))
+        return Monitor(ImperialEnv(port=port, bot_type=bot_type, opponents=opponents_list,
+                                   gamma=GAMMA, player_count_weights=player_count_weights,
+                                   heuristic_opponents=heuristic_opponents,
+                                   heuristic_table_prob=heuristic_table_prob))
     return _init
 
 class CumulativeSchedule:
@@ -141,8 +168,8 @@ FACTORY_PENALTY_FULL_AT = 0.40
 # Shaping magnitude decays over the back half of the run so the terminal win/loss signal ends up dominant.
 # The shaping terms are dense, immediate and large (up to -80) while the terminal bonus is +/-100 arriving
 # once per ~61-step episode; an agent optimising the sum learns "never get penalised" ahead of "win".
-# Floored rather than driven to zero - the shaping still encodes genuinely correct play, it just should
-# not outweigh the objective by the end.
+# Kept at 30% after the curriculum, as RL-5 had it for all its 148M steps. RL-6 first drove it to zero
+# (hand-written terms are guesses about good play) and stopped improving once it got there.
 SHAPING_DECAY_START = 0.50
 SHAPING_SCALE_FINAL = 0.30
 
@@ -160,12 +187,14 @@ CURRICULUM_TIMESTEPS = 10_000_000
 class CurriculumCallback(BaseCallback):
     """Pushes reward and opponent curricula into each environment for its next episode."""
 
-    def __init__(self, total_timesteps, opponent_curriculum=None, fixed_opponents=None, verbose=1):
+    def __init__(self, total_timesteps, opponent_curriculum=None, fixed_opponents=None,
+                 heuristic_table_prob=DEFAULT_HEURISTIC_TABLE_PROBABILITY, verbose=1):
         super().__init__(verbose)
         # Cumulative, NOT run-relative - see CumulativeSchedule for why they differ.
         self.schedule = CumulativeSchedule(total_timesteps)
         self.opponent_curriculum = opponent_curriculum
         self.fixed_opponents = tuple(fixed_opponents) if fixed_opponents is not None else None
+        self.heuristic_table_prob = float(heuristic_table_prob)
         self._last_push = None
 
     def _scales(self, progress):
@@ -195,14 +224,22 @@ class CurriculumCallback(BaseCallback):
         else:
             opponent_stage, opponents = self.opponent_curriculum.stage_at(progress)
 
-        self.training_env.env_method("set_curriculum", shaping, factory, list(opponents))
+        # Weighted seats (OpponentCurriculum.seats_at); a fixed --opponents list stays as given.
+        seats = opponents if self.fixed_opponents is not None else self.opponent_curriculum.seats_at(progress)
+        heuristic_seats = () if self.fixed_opponents is not None else self.opponent_curriculum.heuristic_seats_at(progress)
+        heuristic_prob = self.heuristic_table_prob if heuristic_seats else 0.0
+        self.training_env.env_method(
+            "set_curriculum", shaping, factory, list(seats), list(heuristic_seats), heuristic_prob
+        )
         self.logger.record("curriculum/shaping_scale", shaping)
         self.logger.record("curriculum/factory_penalty_scale", factory)
         self.logger.record("curriculum/opponent_stage", opponent_stage)
         self.logger.record("curriculum/opponent_count", len(opponents))
+        self.logger.record("curriculum/heuristic_table_prob", heuristic_prob)
         if self.verbose > 0:
             print(f"[curriculum] step {self.num_timesteps:,}: "
                   f"shaping_scale={shaping:.2f} factory_penalty_scale={factory:.2f} "
+                  f"heuristic_table_prob={heuristic_prob:.0%} "
                   f"opponents={','.join(opponents)}")
 
     def _on_training_start(self) -> None:
@@ -238,19 +275,45 @@ if __name__ == "__main__":
     )
     parser.add_argument("--port", type=int, default=DEFAULT_TRAINING_PORT,
                         help=f"Port of the C# training server (default {DEFAULT_TRAINING_PORT}). Match the server's Training__Port when running a second one alongside a real run.")
+    # Measured on RL-6: 20 evaluation games cost ~15 s against ~70 min per 1M training steps, so
+    # evaluating often is nearly free (40 games every 100k is a few percent of training time).
+    parser.add_argument("--eval-every", type=int, default=100_000,
+                        help="Training steps between evaluation runs that decide the best checkpoint (0 disables).")
+    parser.add_argument("--eval-episodes", type=int, default=40,
+                        help="Evaluation games per run: shaping off, fixed opponents, real final score.")
+    # mlp by default: the network every generation so far has been trained with. resmlp is untested on
+    # this game; try it in a generation where it is the only change, so its effect can be measured.
+    parser.add_argument("--arch", choices=("mlp", "resmlp"), default=None,
+                        help="Network for a NEW model (default mlp): mlp = the [1024, 1024] MLP RL-2..RL-5 use; "
+                             "resmlp = actor and critic each Linear + 2 residual blocks (residual_policy.py), "
+                             "untested on this game. A resumed model keeps the network it was created with.")
+    parser.add_argument("--six-players-only", action="store_true",
+                        help="Train on six-player games only (default: 3-6 players, six most often).")
+    parser.add_argument(
+        "--heuristic-table-prob",
+        type=float,
+        default=DEFAULT_HEURISTIC_TABLE_PROBABILITY,
+        help="Fraction of episodes drawn as an all-heuristic table once RL opponents have joined "
+             f"(default {DEFAULT_HEURISTIC_TABLE_PROBABILITY:.2f}; 0 disables; ignored with --opponents).",
+    )
     parser.add_argument("--n-envs", type=int, default=4, help="Number of parallel training environments (separate OS processes, each with its own TCP session to the C# server). 1 falls back to a single in-process env.")
     args = parser.parse_args()
+
+    if not 0.0 <= args.heuristic_table_prob <= 1.0:
+        parser.error("--heuristic-table-prob must be between 0.0 and 1.0")
 
     fixed_opponents = (tuple(opponent.strip() for opponent in args.opponents.split(",") if opponent.strip())
                        if args.opponents else None)
 
     MODEL_BASENAME = args.bot_type
     MODEL_PATH = f"{MODEL_BASENAME}.zip"
-    VEC_NORM_PATH = "vec_normalize.pkl"
-    BEST_VEC_NORM_PATH = "vec_normalize_best.pkl"
-    BEST_REWARD_PATH = "best_reward.txt"
+    # Every file named after the bot (checkpoint_selection.py): these used to be shared by every
+    # --bot-type, so training one bot overwrote another's statistics and best-reward record.
+    PATHS = checkpoint_paths(MODEL_BASENAME)
+    VEC_NORM_PATH = PATHS.vec_normalize
+    VEC_NORM_TO_LOAD = PATHS.vec_normalize_to_load()
     SCHEDULE_STATE_PATH = f"{MODEL_BASENAME}_schedule_state.json"
-    is_resume = not args.reset and os.path.exists(MODEL_PATH) and os.path.exists(VEC_NORM_PATH)
+    is_resume = not args.reset and os.path.exists(MODEL_PATH) and VEC_NORM_TO_LOAD is not None
 
     if args.restart_schedules and not is_resume:
         parser.error("--restart-schedules requires an existing model and VecNormalize checkpoint, without --reset")
@@ -277,7 +340,7 @@ if __name__ == "__main__":
     # build/destroy) that occur far less often per game than Rondel moves, so they need sustained exploration
     # pressure for longer to collect enough samples, rather than collapsing onto the well-understood actions.
     INITIAL_ENT_COEF = 0.05
-    FINAL_ENT_COEF = 0.015
+    FINAL_ENT_COEF = 0.005
     INITIAL_LEARNING_RATE = 6e-5
     FINAL_LEARNING_RATE = 2e-5
     TOTAL_TIMESTEPS = 10_000_000
@@ -367,13 +430,30 @@ if __name__ == "__main__":
     curriculum_progress = CumulativeSchedule(CURRICULUM_TIMESTEPS).progress(saved_model_timesteps)
     if fixed_opponents is not None:
         initial_opponents = fixed_opponents
+        initial_heuristic_opponents = ()
+        initial_heuristic_prob = 0.0
         print(f"Using fixed --opponents override: {','.join(initial_opponents)}")
     else:
-        opponent_stage, initial_opponents = opponent_curriculum.stage_at(curriculum_progress)
+        opponent_stage, initial_pool = opponent_curriculum.stage_at(curriculum_progress)
+        initial_opponents = opponent_curriculum.seats_at(curriculum_progress)
+        initial_heuristic_opponents = opponent_curriculum.heuristic_seats_at(curriculum_progress)
+        initial_heuristic_prob = args.heuristic_table_prob if initial_heuristic_opponents else 0.0
         print(f"[curriculum] initial opponent stage {opponent_stage} at {curriculum_progress:.0%}: "
-              f"{','.join(initial_opponents)}")
+              f"{','.join(initial_pool)} (heuristic table prob {initial_heuristic_prob:.0%})")
 
-    env_fns = [make_env(args.bot_type, list(initial_opponents), args.port) for _ in range(args.n_envs)]
+    player_count_weights = SIX_PLAYERS if args.six_players_only else DEFAULT_PLAYER_COUNT_WEIGHTS
+    print(f"Players per game (weights): {player_count_weights}")
+    env_fns = [
+        make_env(
+            args.bot_type,
+            list(initial_opponents),
+            args.port,
+            player_count_weights,
+            heuristic_opponents=list(initial_heuristic_opponents),
+            heuristic_table_prob=initial_heuristic_prob,
+        )
+        for _ in range(args.n_envs)
+    ]
     # SubprocVecEnv runs each env in its own OS process for genuine parallelism (Python's GIL means
     # DummyVecEnv would just interleave them on one core). Each worker opens its own socket to the training
     # server, which handles concurrent sessions independently (see the ConcurrentDictionary session store).
@@ -381,9 +461,15 @@ if __name__ == "__main__":
 
     if is_resume:
         print("Found existing model, resuming training...")
-        vec_env = VecNormalize.load(VEC_NORM_PATH, vec_env)
+        if VEC_NORM_TO_LOAD != VEC_NORM_PATH:
+            print(f"Loading VecNormalize statistics from the shared pre-rename file {VEC_NORM_TO_LOAD}; "
+                  f"they are saved as {VEC_NORM_PATH} from now on.")
+        vec_env = VecNormalize.load(VEC_NORM_TO_LOAD, vec_env)
         # We must disable training mode when not training, but here we ARE training
         vec_env.training = True
+        vec_env.gamma = GAMMA  # older statistics were saved with VecNormalize's default 0.99
+        if args.arch is not None:
+            print("--arch only applies to a new model; resuming with the network the checkpoint has.")
         # A brief experiment at linear_schedule(1.5e-4, 2e-5) (~3.6x this) caused a sustained ep_rew_mean
         # regression starting right at the resume step (tb_logs: -73 plateau -> steady decline to -141 over
         # the next 1.2M steps, with approx_kl/clip_fraction both jumping ~2-3x at the same point) — too large
@@ -400,7 +486,7 @@ if __name__ == "__main__":
             # terminal win/loss reward still arrives with 73% of its value intact. The horizon is NOT
             # shorter than the game, and annealing gamma upward (0.999 would take that 73% to 94%) is not
             # the lever - the shaping-vs-terminal imbalance handled by CurriculumCallback is.
-            "gamma": 0.995,
+            "gamma": GAMMA,
             "n_epochs": 6,
             "max_grad_norm": 0.5,
             "tensorboard_log": TENSORBOARD_LOG_DIR,
@@ -412,17 +498,24 @@ if __name__ == "__main__":
     else:
         print("No existing model found. Initializing new MaskablePPO Model...")
         # CRITICAL: norm_obs=False because state is now manually normalized in C#
-        vec_env = VecNormalize(vec_env, norm_obs=False, norm_reward=True, clip_obs=10.0)
+        vec_env = VecNormalize(vec_env, norm_obs=False, norm_reward=True, clip_obs=10.0, gamma=GAMMA)
 
-        policy_kwargs = dict(
-            net_arch=dict(
-                pi=[1024, 1024],
-                vf=[1024, 1024],
+        arch = args.arch or "mlp"
+        if arch == "resmlp":
+            policy_class = ResidualMaskablePolicy
+            policy_kwargs = dict(width=DEFAULT_WIDTH, blocks=DEFAULT_BLOCKS)
+        else:
+            policy_class = "MlpPolicy"
+            policy_kwargs = dict(
+                net_arch=dict(
+                    pi=[1024, 1024],
+                    vf=[1024, 1024],
+                )
             )
-        )
+        print(f"Network: {arch} {policy_kwargs}")
 
         model = MaskablePPO(
-            "MlpPolicy",
+            policy_class,
             vec_env,
             policy_kwargs=policy_kwargs,
             learning_rate=current_learning_rate,
@@ -435,7 +528,7 @@ if __name__ == "__main__":
             # terminal win/loss reward still arrives with 73% of its value intact. The horizon is NOT
             # shorter than the game, and annealing gamma upward (0.999 would take that 73% to 94%) is not
             # the lever - the shaping-vs-terminal imbalance handled by CurriculumCallback is.
-            gamma=0.995,
+            gamma=GAMMA,
             n_epochs=6,
             max_grad_norm=0.5,
             tensorboard_log=TENSORBOARD_LOG_DIR,
@@ -443,57 +536,139 @@ if __name__ == "__main__":
         )
 
     class SaveOnStepCallback(BaseCallback):
-        def __init__(self, save_freq, save_path, schedule_state, schedule_state_path, reset=False, verbose=1):
+        """Saves the latest checkpoint for resuming. Which checkpoint is the best is EvaluationCallback's job."""
+
+        def __init__(self, save_freq, save_path, schedule_state, schedule_state_path, verbose=1):
             super().__init__(verbose)
             self.save_freq = save_freq
             self.save_path = save_path
             self.schedule_state = schedule_state
             self.schedule_state_path = schedule_state_path
-            self.best_mean_reward = -np.inf
-            self.best_reward_file = os.path.join(save_path, BEST_REWARD_PATH)
-            
-            if reset and os.path.exists(self.best_reward_file):
-                os.remove(self.best_reward_file)
-                print("Resetting best reward tracking...")
-            elif os.path.exists(self.best_reward_file):
-                try:
-                    with open(self.best_reward_file, "r") as f:
-                        self.best_mean_reward = float(f.read().strip())
-                    if self.verbose > 0:
-                        print(f"Loaded previous best mean reward: {self.best_mean_reward:.2f}")
-                except Exception as e:
-                    print(f"Could not load best reward file: {e}")
 
         def _init_callback(self):
             os.makedirs(self.save_path, exist_ok=True)
 
         def _on_step(self):
             if self.n_calls % self.save_freq == 0:
-                # Save the latest model (for resuming training)
                 self.model.save(os.path.join(self.save_path, MODEL_BASENAME))
-                self.training_env.save(os.path.join(self.save_path, VEC_NORM_PATH))
+                self.training_env.save(VEC_NORM_PATH)
                 save_schedule_state(
                     os.path.join(self.save_path, self.schedule_state_path),
                     self.schedule_state,
                     self.num_timesteps,
                 )
-                mean_reward = (np.mean([ep_info["r"] for ep_info in self.model.ep_info_buffer])
-                               if len(self.model.ep_info_buffer) > 0 else float("nan"))
                 if self.verbose > 0:
-                    print(f"Saved latest checkpoint at step {self.num_timesteps}, mean reward {mean_reward:.2f}")
-
-                # Check if we have a new best model
-                if len(self.model.ep_info_buffer) > 0:
-                    if mean_reward > self.best_mean_reward:
-                        self.best_mean_reward = mean_reward
-                        if self.verbose > 0:
-                            print(f"*** New best mean reward: {mean_reward:.2f}! Saving best model... ***")
-                        self.model.save(os.path.join(self.save_path, f"{MODEL_BASENAME}_best"))
-                        self.training_env.save(os.path.join(self.save_path, BEST_VEC_NORM_PATH))
-                        with open(self.best_reward_file, "w") as f:
-                            f.write(str(mean_reward))
-
+                    mean_reward = (np.mean([ep_info["r"] for ep_info in self.model.ep_info_buffer])
+                                   if len(self.model.ep_info_buffer) > 0 else float("nan"))
+                    print(f"Saved latest checkpoint at step {self.num_timesteps}, mean training reward {mean_reward:.2f}")
             return True
+
+    class EvaluationCallback(BaseCallback):
+        """Decides the best checkpoint by playing it.
+
+        Every eval_every steps the current policy plays eval_episodes games in its own session - shaping
+        off, the same fixed opponents every time (evaluation_opponents), deterministic masked actions -
+        and is judged by its real final score against the best other player. It becomes {bot}_best.zip
+        only if that beats the recorded best. The raw training reward used to decide this, and it is not
+        comparable across curriculum stages: an early easy-curriculum peak could hold the slot for good.
+        """
+
+        def __init__(self, eval_every, episodes, port, verbose=1):
+            super().__init__(verbose)
+            self.eval_every = eval_every
+            self.episodes = episodes
+            self.port = port
+            self.opponents = evaluation_opponents(MODEL_BASENAME)
+            self.record = load_eval_record(PATHS.best_eval)
+            self._env = None
+            self._last_eval = None
+
+        def _env_for_evaluation(self):
+            if self._env is None:
+                # Six players, always: the suite stays comparable from one evaluation to the next.
+                self._env = ImperialEnv(port=self.port, bot_type=MODEL_BASENAME, opponents=list(self.opponents),
+                                        gamma=GAMMA, player_count_weights=SIX_PLAYERS)
+                self._env.set_curriculum(0.0, 0.0, list(self.opponents))
+            return self._env
+
+        def _play(self, policy, timesteps, save_game=True):
+            env = self._env_for_evaluation()
+            results = []
+            for episode in range(self.episodes):
+                # The last game comes back whole and replaces {bot}_eval_game.json: import it in the game
+                # (Import) to watch how the model plays.
+                last = save_game and episode == self.episodes - 1
+                obs, info = env.reset(options={"record_game": last})
+                done = False
+                while not done:
+                    action, _ = policy.predict(obs, action_masks=env.action_masks(), deterministic=True)
+                    obs, _, done, _, info = env.step(int(action))
+                if "final_margin" in info:
+                    results.append((info["final_margin"], info["won"]))
+                if last:
+                    if "game_export" in info:
+                        save_game_export(PATHS.eval_game, info["game_export"])
+                        print(f"[eval] saved the last game to {PATHS.eval_game} "
+                              f"(margin {info.get('final_margin', float('nan')):+.0f})")
+                    else:
+                        print("[eval] the training server sent no game to save - restart it to get "
+                              f"{PATHS.eval_game}")
+            if not results:
+                raise RuntimeError("Evaluation games finished without a final result - is the training server "
+                                   "older than the finalMargin field in StepResponse?")
+            return summarize(results, timesteps, self.opponents)
+
+        def _on_training_start(self) -> None:
+            # On the interval, not counted from the restart: restarting used to push the next evaluation
+            # a whole interval away.
+            self._last_eval = last_evaluation_mark(self.num_timesteps, self.eval_every)
+            # The best checkpoint plays a fresh set of games on every start. Never measured (saved under
+            # the old raw-reward rule, or against other opponents), that is its record; otherwise it is
+            # pooled with the record, so a lucky score is diluted rather than the bar for good.
+            if self.eval_every > 0 and os.path.exists(PATHS.best_model + ".zip"):
+                print(f"[eval] re-measuring {PATHS.best_model}.zip against {', '.join(self.opponents)}...")
+                existing = MaskablePPO.load(PATHS.best_model)
+                fresh = self._play(existing, existing.num_timesteps, save_game=False)
+                comparable = self.record is not None and list(self.record.opponents) == list(self.opponents)
+                if comparable:
+                    print(f"[eval] fresh games: mean margin {fresh.mean_margin:+.2f}, won {fresh.win_rate:.0%}")
+                self.record = combine(self.record, fresh) if comparable else fresh
+                save_eval_record(PATHS.best_eval, self.record)
+                print(f"[eval] existing best: mean margin {self.record.mean_margin:+.2f}, "
+                      f"won {self.record.win_rate:.0%} of {self.record.episodes}")
+
+        def _on_step(self) -> bool:
+            if self.eval_every <= 0 or self.num_timesteps - self._last_eval < self.eval_every:
+                return True
+            self._last_eval = self.num_timesteps
+
+            result = self._play(self.model, self.num_timesteps)
+            self.logger.record("eval/mean_margin", result.mean_margin)
+            self.logger.record("eval/win_rate", result.win_rate)
+            if is_better(result, self.record) and self.record is not None:
+                # Confirm before crowning: a fluke 40 games usually falls back once 40 more are added.
+                print(f"[eval] step {self.num_timesteps:,}: mean margin {result.mean_margin:+.2f} beats "
+                      f"{self.record.mean_margin:+.2f} - playing {self.episodes} more games to confirm...")
+                result = combine(result, self._play(self.model, self.num_timesteps, save_game=False))
+                if not is_better(result, self.record):
+                    print(f"[eval] did not hold up: mean margin {result.mean_margin:+.2f} over "
+                          f"{result.episodes} games (best {self.record.mean_margin:+.2f})")
+                    return True
+            if is_better(result, self.record):
+                self.record = result
+                self.model.save(PATHS.best_model)
+                self.training_env.save(PATHS.best_vec_normalize)
+                save_eval_record(PATHS.best_eval, result)
+                print(f"*** [eval] new best at step {self.num_timesteps:,}: mean margin {result.mean_margin:+.2f}, "
+                      f"won {result.win_rate:.0%} of {result.episodes} against {', '.join(self.opponents)} ***")
+            else:
+                print(f"[eval] step {self.num_timesteps:,}: mean margin {result.mean_margin:+.2f} "
+                      f"(best {self.record.mean_margin:+.2f}), won {result.win_rate:.0%}")
+            return True
+
+        def _on_training_end(self) -> None:
+            if self._env is not None:
+                self._env.close()
 
     print("Starting Training...")
     # Train for a larger number of timesteps.
@@ -512,16 +687,24 @@ if __name__ == "__main__":
         save_path="./",
         schedule_state=schedule_state,
         schedule_state_path=SCHEDULE_STATE_PATH,
-        reset=args.reset,
+    )
+    if args.reset and os.path.exists(PATHS.best_eval):
+        os.remove(PATHS.best_eval)
+        print("Resetting the best-checkpoint record...")
+    evaluation_callback = EvaluationCallback(
+        eval_every=args.eval_every,
+        episodes=args.eval_episodes,
+        port=args.port,
     )
     curriculum_callback = CurriculumCallback(
         total_timesteps=CURRICULUM_TIMESTEPS,
         opponent_curriculum=opponent_curriculum,
         fixed_opponents=fixed_opponents,
+        heuristic_table_prob=args.heuristic_table_prob,
     )
 
     # Apply the schedule before checkpointing so the model value and sidecar describe the same step.
-    callback = CallbackList([schedule_callback, curriculum_callback, save_callback])
+    callback = CallbackList([schedule_callback, curriculum_callback, save_callback, evaluation_callback])
     
     model.learn(total_timesteps=TOTAL_TIMESTEPS, reset_num_timesteps=False, callback=callback, tb_log_name=args.bot_type)
 

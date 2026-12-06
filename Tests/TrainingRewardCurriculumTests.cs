@@ -38,11 +38,41 @@ public class TrainingRewardCurriculumTests
     {
         var shaping = new ShapingReward();
         shaping.Add(50f);
-        float reward = shaping.Fold(0f) + TcpTrainingServer.TerminalReward(rlScore: 60, maxOfOthersScore: 45);
+        float reward = shaping.Fold(0f) + TcpTrainingServer.TerminalReward(margin: 15, won: true);
 
         Assert.Equal(115f, reward); // margin 15 + 100 for the win, none of the 50 shaping
-        Assert.Equal(-110f, TcpTrainingServer.TerminalReward(rlScore: 45, maxOfOthersScore: 55));
-        Assert.Equal(0f, TcpTrainingServer.TerminalReward(rlScore: 50, maxOfOthersScore: 50)); // a tie is neither
+        Assert.Equal(-110f, TcpTrainingServer.TerminalReward(margin: -10, won: false));
+    }
+
+    /// <summary>
+    /// A tied score is still a win or a loss: the rulebook breaks ties by credit in the strongest nations
+    /// (p.6, Game.GetRankedPlayers). It used to earn neither bonus, so the agent was paid nothing for
+    /// winning a tie-break and lost nothing for losing one.
+    /// </summary>
+    [Fact]
+    public void ATiedScoreIsDecidedByTheRulebookTieBreak()
+    {
+        Assert.Equal(100f, TcpTrainingServer.TerminalReward(margin: 0, won: true));
+        Assert.Equal(-100f, TcpTrainingServer.TerminalReward(margin: 0, won: false));
+    }
+
+    /// <summary>
+    /// The score estimate is potential-based shaping: gamma * Phi(next) - Phi(now), and Phi is 0 once the
+    /// game is over. Over an episode the estimate's terms cancel to -Phi(start) (plus discounting), so a
+    /// position the estimate overrates is not worth more at the end - only the real result is. Paid as
+    /// the plain difference, the estimate's final value stayed in the return.
+    /// </summary>
+    [Fact]
+    public void TheScoreEstimateCancelsOutOverAnEpisode()
+    {
+        const float gamma = 1f;
+        float[] phi = { 3f, 10f, 25f, 40f }; // the estimate keeps climbing - say, bonds it overrates
+        float total = 0f;
+        for (int t = 0; t < phi.Length - 1; t++) total += TcpTrainingServer.PotentialShaping(phi[t], phi[t + 1], gamma, finished: false);
+        total += TcpTrainingServer.PotentialShaping(phi[^1], 999f, gamma, finished: true);
+
+        Assert.Equal(-phi[0], total); // nothing of the final estimate is left
+        Assert.Equal(0.995f * 10f - 3f, TcpTrainingServer.PotentialShaping(3f, 10f, 0.995f, finished: false), 4);
     }
 
     /// <summary>

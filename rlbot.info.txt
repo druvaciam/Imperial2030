@@ -30,7 +30,7 @@ The training pipeline consists of two components:
    ```bash
    python train.py --bot-type RL-2 --reset
    ```
-   *`train.py` will periodically save checkpoints (`RL.zip`) and normalization statistics (`vec_normalize.pkl`). The best model is saved as `RL_best.zip`.*
+   *`train.py` will periodically save checkpoints (`RL.zip`) and normalization statistics (`RL_vec_normalize.pkl` - every file is named after the bot, so training one bot never overwrites another's; a run started before the rename still loads its old shared `vec_normalize.pkl`). The best model is saved as `RL_best.zip`, chosen by evaluation games rather than by training reward: every `--eval-every` steps (default 100k) the policy plays `--eval-episodes` games (default 40) with shaping off against a fixed suite - every earlier RL generation plus Default - and replaces `RL_best.zip` only if its mean real final score margin beats the record in `RL_best_eval.json`. The shaped training reward is not comparable across curriculum stages, so an early easy-curriculum peak could otherwise hold the best slot for good. Forty games swing the margin about +-8 by luck, so: a policy that beats the record plays 40 more games and is kept only if the average of all 80 still beats it; and every start of `train.py` re-measures `RL_best.zip` on 40 fresh games and pools them into its record (a never-measured one simply gets measured), so a lucky score does not stay the bar for good. The last game of every evaluation is saved to `RL_eval_game.json` (replacing the previous one), in the format the game's Import reads, so you can import it and watch the replay.*
 
 ## 2. Converting the Model for C# (ONNX Export)
 
@@ -75,4 +75,18 @@ Because the C# server requires native execution for low latency and zero depende
 
 ## 3. Native C# Execution
 
-Once the files are present, the `RLBotStrategy.cs` class will automatically load the ONNX session using `Microsoft.ML.OnnxRuntime`. When the RL bot is selected in a game, it will format the game state into a manually-normalized `(1, 561)` tensor, evaluate the ONNX graph, and apply an action mask to prevent invalid choices.
+Once the files are present, the `RLBotStrategy.cs` class will automatically load the ONNX session using `Microsoft.ML.OnnxRuntime`. When the RL bot is selected in a game, it builds the observation with `RLStateEncoder` (the same code training uses), evaluates the ONNX graph, and applies an action mask to prevent invalid choices. An older model gets the prefix of the observation it was trained on and is only asked questions its output width covers.
+
+## 4. RL-6 changes (start RL-6 fresh: `python train.py --bot-type RL-6`)
+
+State 3450 floats, actions 220. RL-5 and older still play at full strength but cannot be trained on this server.
+- Reward: the score estimate is potential-based shaping (gamma * Phi(next) - Phi(now), Phi = 0 at the end), so only the real final result decides what is best. No investor buy/pass bonus. Hand-written shaping fades from 100% at 5M to 30% at 10M and stays there (SHAPING_SCALE_FINAL = 0.30, as RL-5 had it; RL-6 first faded it to 0 and plateaued from about 10M). Win/loss uses the rulebook ranking, so ties are won or lost. VecNormalize uses PPO's gamma 0.995.
+- Episodes start at the agent's first decision (they used to start on an opponent's turn with no legal action).
+- New moves: first placement on Taxation/Maneuver 2 (205/206), hostile/friendly when entering or staying (207/208), Swiss Bank force/pass (209/210), bond trade-in (211 = none, 212-219 = return the bond costing 2/4/6/9/12/16/20/25). Heuristic bots get the same decisions through `IBotStrategy` with today's behavior.
+- New inputs (appended): battle location and the defender being asked (the old battle input read a Russian defender as "no battle"), the kind of decision, the question's subject, units still to move, seat order and player count.
+- Games have 3-6 players (weights 1/1/2/4; `--six-players-only` to turn off). Evaluation stays six-player.
+- Network for new bots: `--arch mlp` (default, the [1024, 1024] every generation has used) or `--arch resmlp` (`residual_policy.py`, untested on this game - try it in a generation where it is the only change).
+- The trainee's answer is only read by the trainee's strategy (an older RL opponent asked first used to answer with it).
+- Battle and Swiss Bank answers go in queue order: the agent is asked only when it is its turn to answer, and each of its defending nations separately.
+- Opponent seats are weighted once earlier RL generations join (`opponent_curriculum.py`, `seats_at`): with the full pool RL-5 32%, RL-4 21%, RL-3 11%, everything else 5% each. Evaluation opponents stay unweighted.
+

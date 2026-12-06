@@ -4,7 +4,6 @@ using Imperial2030.Server.Services;
 using Imperial2030.Server.Services.Bots.Strategies;
 using Imperial2030.Shared.Constants;
 using Imperial2030.Shared.Models;
-using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace Imperial2030.Tests;
@@ -61,20 +60,16 @@ public class RLStateVectorParityTests
             Actions = new List<GameAction>()
         };
 
+        // Live: the question the strategy asks on a rondel turn (RLBotStrategy.ScoreRondelSlot).
         var inferenceStrategy = new RLBotStrategy("StateVectorParity-NoModel");
-        var inferenceMethod = typeof(RLBotStrategy).GetMethod(
-            "GetStateVector", BindingFlags.Instance | BindingFlags.NonPublic);
-        Assert.NotNull(inferenceMethod);
-        var inferenceState = Assert.IsType<float[]>(inferenceMethod!.Invoke(
-            inferenceStrategy, new object?[] { game, rlPlayer, null }));
+        var inferenceState = inferenceStrategy.GetStateVector(game, rlPlayer, new RLDecisionContext(RLDecision.Rondel));
 
-        var trainingServer = new TcpTrainingServer(
-            null!, NullLogger<TcpTrainingServer>.Instance);
+        // Training: what the server sends Python for the same position, with its own reading of the question.
+        var session = new TcpTrainingServer.TrainingSession { Game = game, RLPlayerId = rlPlayer.Id };
         var trainingMethod = typeof(TcpTrainingServer).GetMethod(
-            "GetStateVector", BindingFlags.Instance | BindingFlags.NonPublic);
+            "GetStateVector", BindingFlags.Static | BindingFlags.NonPublic);
         Assert.NotNull(trainingMethod);
-        var trainingState = Assert.IsType<float[]>(trainingMethod!.Invoke(
-            trainingServer, new object?[] { game, rlPlayer.Id, null }));
+        var trainingState = Assert.IsType<float[]>(trainingMethod!.Invoke(null, new object?[] { game, session }));
 
         Assert.Equal(RLBotStrategy.StateSize, inferenceState.Length);
         Assert.Equal(RLBotStrategy.StateSize, trainingState.Length);

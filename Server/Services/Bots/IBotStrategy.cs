@@ -9,6 +9,12 @@ public class PendingBattle
     public string TerritoryId { get; set; } = "";
     public Imperial2030.Shared.Models.Nation AggressorNation { get; set; }
     public List<Imperial2030.Shared.Models.Nation> DefenderNations { get; set; } = new();
+
+    /// <summary>
+    /// The defender this question is put to. Several nations can be offered the same battle, and they
+    /// answer one at a time; null means the first still waiting.
+    /// </summary>
+    public Imperial2030.Shared.Models.Nation? RespondingNation { get; set; }
 }
 
 public interface IBotStrategy
@@ -47,6 +53,27 @@ public interface IBotStrategy
     bool RetreatFromBattle(Game game, PendingBattle battle);
     
     bool DetermineHostility(bool hasEnemy, bool isForeignHome);
+
+    /// <summary>
+    /// Whether <paramref name="unit"/> enters <paramref name="targetId"/> - or, when the target is where it
+    /// already stands, stays there - hostile (standing upright) rather than friendly (p.10). Asked only
+    /// where the rules leave the choice: foreign units present, or a foreign home province. The base
+    /// answer is <see cref="DetermineHostility"/>.
+    /// </summary>
+    bool DecideHostility(Game game, Unit unit, string targetId, Player controller, bool hasEnemy, bool isForeignHome);
+
+    /// <summary>
+    /// A Swiss Bank's answer when <paramref name="nation"/> would pass over Investor: force it to stop
+    /// there (p.12) or let it pass.
+    /// </summary>
+    bool ShouldForceSwissBankStop(Game game, Player responder, Nation nation);
+
+    /// <summary>
+    /// Which of <paramref name="candidates"/> - the actor's own lower bonds of the same nation, each one
+    /// it can afford the difference for - to return when buying <paramref name="bond"/> (p.11: "increase
+    /// one existing bond"), or null to pay in full. Null is only valid when the actor can pay in full.
+    /// </summary>
+    Bond? ChooseTradeIn(Game game, Player actor, Bond bond, List<Bond> candidates);
 
     /// <summary>
     /// Decides whether the bot should destroy an enemy factory when it has >= 3 armies on a foreign factory territory.

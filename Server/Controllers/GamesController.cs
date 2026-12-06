@@ -364,26 +364,7 @@ public class GamesController : ControllerBase
         if (game == null) return NotFound();
         if (game.Status != GameStatus.Finished) return BadRequest("Only finished games can be exported.");
 
-        var export = new GameExportDto
-        {
-            FormatVersion = 1,
-            OriginalGameId = game.Id,
-            OriginalGameName = game.Name,
-            ExportedAt = DateTime.UtcNow,
-            Actions = game.Actions.OrderBy(a => a.OrderIndex).ThenBy(a => a.Timestamp).Select(a => new GameActionDto
-            {
-                Id = a.Id,
-                OrderIndex = a.OrderIndex,
-                Timestamp = a.Timestamp,
-                PlayerName = a.PlayerName,
-                Nation = a.Nation,
-                ActionType = a.ActionType,
-                Message = a.Message,
-                Metadata = a.Metadata ?? string.Empty
-            }).ToList()
-        };
-
-        var json = JsonSerializer.Serialize(export, new JsonSerializerOptions { WriteIndented = true });
+        var json = GameExportBuilder.ToJson(game);
         var bytes = System.Text.Encoding.UTF8.GetBytes(json);
         var safeName = string.Join("_", game.Name.Split(Path.GetInvalidFileNameChars()));
         return File(bytes, "application/json", $"{safeName}_{game.Id}.json");

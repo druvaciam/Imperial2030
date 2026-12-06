@@ -148,7 +148,10 @@ public class RLManeuverParityTests
         var sessions = (ConcurrentDictionary<string, TcpTrainingServer.TrainingSession>)typeof(TcpTrainingServer)
             .GetField("_sessions", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
         var sessionId = Guid.NewGuid().ToString();
-        sessions[sessionId] = new TcpTrainingServer.TrainingSession { Game = game, RLPlayerId = bot.Id, ManeuverSelectedTerritoryId = "Vladivostok" };
+        // Gamma 1: the score estimate is potential-based shaping, gamma * Phi(next) - Phi(now). With gamma
+        // below 1 a lead is worth slightly less each step (it cancels over the episode), which would blur
+        // the one thing this checks - that the step earns its flag.
+        sessions[sessionId] = new TcpTrainingServer.TrainingSession { Game = game, RLPlayerId = bot.Id, ManeuverSelectedTerritoryId = "Vladivostok", Gamma = 1f };
         var oldTraining = RLBotStrategy.IsTraining;
         RLBotStrategy.IsTraining = true;
         TcpTrainingServer.StepResponse? response;
