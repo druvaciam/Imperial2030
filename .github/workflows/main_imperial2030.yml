@@ -29,6 +29,21 @@ jobs:
       - name: dotnet publish
         run: dotnet publish Server/Imperial2030.Server.csproj -c Release -o "${{env.DOTNET_ROOT}}/myapp" /p:PublishSingleFile=false
 
+      # Framework-dependent publish bundles native runtimes for every OS/arch (iOS, Android, macOS,
+      # Linux, ARM64 - ~260 MB mostly from Microsoft.ML.OnnxRuntime), which pushed the zip past 300 MB
+      # and overflowed Azure App Service F1's C:\local temp volume during OneDeploy upload buffering.
+      # Keep Windows x86/x64 and browser-wasm only (covers both 32-bit and 64-bit Windows plans).
+      - name: Prune non-Windows native runtimes
+        shell: pwsh
+        run: |
+          $runtimesDir = Join-Path $env:DOTNET_ROOT "myapp/runtimes"
+          $keep = @('win', 'win-x64', 'win-x86', 'browser-wasm')
+          if (Test-Path $runtimesDir) {
+            Get-ChildItem -Path $runtimesDir -Directory |
+              Where-Object { $keep -notcontains $_.Name } |
+              Remove-Item -Recurse -Force
+          }
+
       - name: Upload artifact for deployment job
         uses: actions/upload-artifact@v4
         with:
