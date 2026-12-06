@@ -1,15 +1,15 @@
-﻿@inject IStringLocalizer<SharedResource> Shared
+@inject IStringLocalizer<SharedResource> Shared
 
 <div class="top-row ps-3 navbar navbar-dark">
     <div class="container-fluid">
-        <a class="navbar-brand" href="">Imperial2030</a>
+        <a class="navbar-brand" href="" @onclick="HandleNavigate">Imperial2030</a>
         <button title="@Shared["Nav_Menu"]" class="navbar-toggler" @onclick="ToggleNavMenu">
             <span class="navbar-toggler-icon"></span>
         </button>
     </div>
 </div>
 
-<div class="@NavMenuCssClass" @onclick="ToggleNavMenu">
+<div class="@NavMenuCssClass" @onclick="HandleNavigate">
     <nav class="flex-column">
         <div class="nav-item px-3">
             <NavLink class="nav-link" href="" Match="NavLinkMatch.All">
@@ -20,6 +20,8 @@
 </div>
 
 @code {
+    [Parameter] public EventCallback OnClose { get; set; }
+
     private bool collapseNavMenu = true;
 
     private string? NavMenuCssClass => collapseNavMenu ? "collapse" : null;
@@ -27,5 +29,14 @@
     private void ToggleNavMenu()
     {
         collapseNavMenu = !collapseNavMenu;
+    }
+
+    private async Task HandleNavigate()
+    {
+        collapseNavMenu = true;
+        if (OnClose.HasDelegate)
+        {
+            await OnClose.InvokeAsync();
+        }
     }
 }

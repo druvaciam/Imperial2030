@@ -1,4 +1,4 @@
-﻿@page "/game/{GameId:guid}"
+@page "/game/{GameId:guid}"
 @using Imperial2030.Shared.Models
 @using Imperial2030.Shared.Constants
 @using System.Globalization
@@ -166,7 +166,7 @@ else
                     {
                                 <li class="list-group-item bg-transparent text-white d-flex flex-column @(IsPlayerActive(player) ? "active-player-highlight" : (game.InvestorCardHolderId == player.Id ? "" : "px-0")) @(game.InvestorCardHolderId == player.Id ? "border border-info rounded my-2 p-2" : "")" style="@(game.InvestorCardHolderId == player.Id ? "border-width: 2px !important;" : "")">
                                     <div class="d-flex justify-content-between align-items-center w-100">
-                                        <span class="d-flex align-items-center gap-2 flex-grow-1" style="min-width: 0; padding-right: 8px;">
+                                        <span class="d-flex align-items-center gap-1 flex-grow-1" style="min-width: 0; padding-right: 4px;">
                                 @if (player.IsBot)
                                 {
                                                 <span class="flex-shrink-0" title="@L["Players_BotPlayer"]">🤖</span>
@@ -900,12 +900,12 @@ else
 <style>
     .game-container {
         display: grid;
-        grid-template-columns: 320px 1fr 320px;
+        grid-template-columns: 380px 1fr 320px;
         height: calc(100vh - 60px);
         /* Adjust for header */
         gap: 0.5rem;
         padding: 0.5rem;
-        margin-left: -2rem;
+        margin-left: -1.5rem;
         margin-right: -1.5rem;
         min-height: 0;
     }
@@ -1006,6 +1006,10 @@ else
         display: flex; 
         flex-direction: column;
         flex-shrink: 0;
+    }
+
+    .sidebar-left .panel {
+        padding: 0.75rem;
     }
 
     /* Custom Scrollbar */
