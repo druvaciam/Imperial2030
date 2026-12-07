@@ -120,7 +120,8 @@ public static class GameLogger
     }
 
     /// <summary>
-    /// Landed on Factory with the money, but every home city already has one.
+    /// Landed on Factory when every home city already has one (checked before treasury, since no amount
+    /// of money could allow building another factory).
     ///
     /// The ceiling is four - one factory per home city (Imperial-2030-Rules.pdf p.7, "Only one factory
     /// may be built in each city"), two of which are on the board at setup (p.4).

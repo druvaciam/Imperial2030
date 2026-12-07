@@ -551,7 +551,14 @@ public class TcpTrainingServer : BackgroundService
         // What Taxation would pay the acting nation right now. Taken here, not at the end of the step:
         // by then the move, its action and every opponent's turn have happened, and flags, factories and
         // blockades - all of which the figure is derived from - may have moved on.
-        int preTaxPowerGain = preNs == null ? 0 : Helpers.TaxationHelper.PreviewTaxation(game, preNs).ExpectedPowerGain;
+        var preTaxPreview = preNs == null ? default : Helpers.TaxationHelper.PreviewTaxation(game, preNs);
+        int preTaxPowerGain = preNs == null
+            ? 0
+            : Math.Min(preTaxPreview.ExpectedPowerGain, Math.Max(0, GameConstants.MaxPowerPoints - preNs.Power));
+        int preTaxBonus = preNs == null ? 0 : preTaxPreview.ExpectedBonus;
+        bool preTaxPowerBenefitsController = preNs != null && PowerBenefitsController(game, preNs.Nation, session.RLPlayerId);
+        int preInvestorNetCashDelta = preNs == null ? 0 : Helpers.InvestorHelper.PreviewInterestPayment(game, preNs, player).NetControllerCashDelta;
+        bool preWinningGameEndingTaxation = preNs != null && Helpers.TaxationHelper.IsProjectedWinningGameEndingTaxation(game, preNs, player);
         bool wasRondelTurn = !game.IsInvestorTurn && !game.PendingBattleDefenders.Any()
                              && preNs != null && preNs.ControllerId == session.RLPlayerId;
 
@@ -567,8 +574,6 @@ public class TcpTrainingServer : BackgroundService
         bool preFactoryWasted = false;
         bool preAllFactoriesBuilt = false;
         int expectedTaxBonus = 0;
-        int expectedTaxRevenue = 0;
-        int expectedTaxCosts = 0;
         int expectedTaxTreasuryGain = 0;
         int expectedTaxPowerGain = 0;
         bool isTaxationAction = false;
@@ -590,15 +595,9 @@ public class TcpTrainingServer : BackgroundService
                 if (taxTargetSlot == RondelData.TaxationSlot)
                 {
                     isTaxationAction = true;
-                    var taxPreview = Imperial2030.Server.Helpers.TaxationHelper.PreviewTaxation(game, preNs);
-                    expectedTaxBonus = taxPreview.ExpectedBonus;
-                    expectedTaxTreasuryGain = taxPreview.ExpectedTreasuryGain;
-                    expectedTaxPowerGain = taxPreview.ExpectedPowerGain;
-
-                    int unblockedFactories = Helpers.TaxationHelper.CountUnblockedFactories(game, preNs.Nation);
-                    int flagCount = game.TerritoryStates.Count(ts => ts.Controller == preNs.Nation);
-                    expectedTaxRevenue = TaxationRules.ComputeRevenue(unblockedFactories, flagCount);
-                    expectedTaxCosts = game.Units.Count(u => u.Nation == preNs.Nation);
+                    expectedTaxBonus = preTaxBonus;
+                    expectedTaxTreasuryGain = preTaxPreview.ExpectedTreasuryGain;
+                    expectedTaxPowerGain = preTaxPowerGain;
                 }
             }
         }
@@ -1136,23 +1135,11 @@ public class TcpTrainingServer : BackgroundService
 
             if (isTaxationAction)
             {
-                if (expectedTaxBonus > 0)
-                {
-                    shaping.Add(2.0f); // Reward if personal bonus > 0
-                }
-                if (expectedTaxRevenue > expectedTaxCosts)
-                {
-                    shaping.Add(2.0f); // Reward if revenue > costs
-                }
-                if (expectedTaxPowerGain > 5)
-                {
-                    shaping.Add(5.0f); // Reward if power gain > 5
-                }
-
-                if (expectedTaxTreasuryGain <= 0 && expectedTaxPowerGain == 0)
-                {
-                    shaping.Add(-5.0f); // Penalty for a fully wasted Taxation turn: no treasury gain, no power gain
-                }
+                shaping.Add(ComputeTaxationReward(
+                    expectedTaxPowerGain,
+                    expectedTaxBonus,
+                    expectedTaxTreasuryGain,
+                    preTaxPowerBenefitsController));
             }
         }
 
@@ -1193,12 +1180,14 @@ public class TcpTrainingServer : BackgroundService
             int fromSlot = preRondelPos ?? 0;
             int dist = RondelData.GetMoveDistance(fromSlot, targetSlot);
             int moveCost = preNs == null ? 0 : RondelData.GetMoveCost(preRondelPos, targetSlot, preNs.Power);
+            bool moveCostAlreadyPenalized = false;
 
             // Heavy penalty for paying to reach the farther of the two identical spaces.
             if (preRondelPos.HasValue && PaidForTheFartherTwinSlot(preRondelPos.Value, targetSlot, preNs?.Power ?? 0))
             {
                 _logger.LogWarning($"[RL PENALTY] {preNs?.Nation} paid for a long move ({dist} steps) to {RondelData.GetSlotName(targetSlot)}, skipping the closer one of the pair. Cost: {moveCost}M");
                 shaping.Add(-FartherTwinSlotPenalty);
+                moveCostAlreadyPenalized = true;
             }
 
             // Factory (slot 1) wasted: not enough treasury OR no valid cities to build in
@@ -1222,18 +1211,23 @@ public class TcpTrainingServer : BackgroundService
                     shaping.Add(-(WastedFactoryActionPenalty + (allBuilt ? AllFactoriesBuiltPenalty : 0f))
                                 * session.FactoryPenaltyScale);
                     shaping.Add(-(moveCost * 10.0f)); // Extra penalty for wasting money on useless move
+                    moveCostAlreadyPenalized = true;
                 }
             }
-            if (preRondelPos.HasValue && SkippedValuableTaxation(preRondelPos.Value, targetSlot, preTaxPowerGain))
+            if (preRondelPos.HasValue
+                && preTaxPowerBenefitsController
+                && SkippedValuableTaxation(preRondelPos.Value, targetSlot, preTaxPowerGain))
             {
-                _logger.LogWarning($"[RL PENALTY] {preNs?.Nation} walked past a Taxation worth {preTaxPowerGain} power to reach {RondelData.GetSlotName(targetSlot)}. Penalty: -{SkippedTaxationPenalty}");
-                shaping.Add(-SkippedTaxationPenalty);
+                float skipPenalty = ComputeSkippedTaxationPenalty(preTaxPowerGain, preTaxBonus);
+                _logger.LogWarning($"[RL PENALTY] {preNs?.Nation} walked past a Taxation worth {preTaxPowerGain} power (+{preTaxBonus}M bonus) to reach {RondelData.GetSlotName(targetSlot)}. Penalty: -{skipPenalty}");
+                shaping.Add(-skipPenalty);
             }
             if (targetSlot == RondelData.ImportSlot && preTreasury.HasValue && preTreasury < 1)
             {
                 _logger.LogWarning($"[RL PENALTY] Wasted Import action by {preNs?.Nation}. Treasury < 1, Cost: {moveCost}M");
                 shaping.Add(-7.0f);
                 shaping.Add(-(moveCost * 10.0f));
+                moveCostAlreadyPenalized = true;
             }
             // Production (slot 2 or 6) wasted: no existing factory can currently produce. Note that
             // blockade alone can NEVER fully explain this: the game engine forbids hostile entry into a
@@ -1251,6 +1245,7 @@ public class TcpTrainingServer : BackgroundService
                     _logger.LogWarning($"[RL PENALTY] Wasted Production action by {preNs.Nation}. No factory can produce (blockaded or at max unit cap). Cost: {moveCost}M");
                     shaping.Add(-10.0f);
                     shaping.Add(-(moveCost * 10.0f));
+                    moveCostAlreadyPenalized = true;
                 }
             }
             // Maneuver (slot 3 or 7) with 0 units = wasted turn
@@ -1270,6 +1265,27 @@ public class TcpTrainingServer : BackgroundService
                         shaping.Add(-10.0f);
                     }
                     shaping.Add(-(moveCost * 10.0f));
+                    moveCostAlreadyPenalized = true;
+                }
+            }
+
+            if (moveCost > 0)
+            {
+                int directCashReturn = targetSlot switch
+                {
+                    RondelData.TaxationSlot => preTaxBonus,
+                    RondelData.InvestorSlot => preInvestorNetCashDelta,
+                    _ => 0
+                };
+                float paidMovePenalty = ComputePaidRondelMovePenalty(
+                    moveCost,
+                    directCashReturn,
+                    targetSlot == RondelData.TaxationSlot && preWinningGameEndingTaxation,
+                    moveCostAlreadyPenalized);
+                if (paidMovePenalty > 0f)
+                {
+                    _logger.LogWarning($"[RL PENALTY] {preNs?.Nation} paid {moveCost}M (direct cash return {directCashReturn}M) to move {dist} steps to {RondelData.GetSlotName(targetSlot)}. Penalty: -{paidMovePenalty}");
+                    shaping.Add(-paidMovePenalty);
                 }
             }
         }
@@ -1844,11 +1860,117 @@ public class TcpTrainingServer : BackgroundService
     /// <summary>Unchanged from when this was checked for one of each pair only.</summary>
     public const float FartherTwinSlotPenalty = 40.0f;
 
-    /// <summary>The power gain that makes a Taxation worth stopping for. Mirrors the +5 already paid for taxing above it.</summary>
+    /// <summary>The power gain that makes a Taxation worth stopping for.</summary>
     public const int SkippedTaxationPowerThreshold = 5;
 
-    /// <summary>Sized with the other wasted-move penalties (Production and Maneuver are -10).</summary>
+    /// <summary>Base penalty at the 5-power threshold; scales upward for larger power gains and personal bonuses.</summary>
     public const float SkippedTaxationPenalty = 10.0f;
+    public const float SkippedTaxationExtraPowerPenaltyPerPoint = 2.5f;
+    public const float SkippedTaxationBonusPenaltyPerMillion = 1.5f;
+
+    public const float TaxationPowerRewardPerPoint = 1.5f;
+    public const float TaxationBonusRewardPerMillion = 1.0f;
+    public const float TaxationPositiveTreasuryReward = 2.0f;
+    public const float WastedTaxationPenalty = -5.0f;
+
+    // General penalty for burning personal cash on 4–6 space rondel jumps whose target slot is not
+    // already penalized as wasted/farther-twin. Measured against net unrecovered cash spend (after
+    // Taxation bonus or Investor interest received) so self-funding Tax/Investor hops and winning
+    // game-ending Taxation stay unpenalized, while paying 3M-6M for Production/Maneuver/Import/Factory
+    // stops draining the agent's cash to $0 before Investor turns.
+    public const float PaidRondelMovePenaltyPerNetMillion = 4.0f;
+    public const float MaxPaidRondelMovePenalty = 30.0f;
+
+    /// <summary>
+    /// Whether raising <paramref name="nation"/>'s power helps <paramref name="controllerId"/> at least as
+    /// much as the strongest opposing bondholder. A controller normally holds the most interest too,
+    /// except when an opponent stacked several smaller bonds with higher combined interest than one large
+    /// bond; in that case pumping power favors the opponent and skipping Taxation should not be penalized.
+    /// </summary>
+    public static bool PowerBenefitsController(Game game, Nation nation, Guid controllerId)
+    {
+        int rlInterest = game.Bonds
+            .Where(b => b.Nation == nation && b.HolderId == controllerId)
+            .Sum(b => b.Interest);
+        int bestOpponentInterest = game.Players
+            .Where(p => p.Id != controllerId)
+            .Select(p => game.Bonds.Where(b => b.Nation == nation && b.HolderId == p.Id).Sum(b => b.Interest))
+            .DefaultIfEmpty(0)
+            .Max();
+        return rlInterest >= bestOpponentInterest;
+    }
+
+    /// <summary>
+    /// Proportional shaping reward for executing Taxation. Scales smoothly with actual power gained (when
+    /// the controller benefits from that nation's power) and personal cash bonus so a +9 power / +5M bonus
+    /// Taxation is rewarded far more strongly than a bare threshold tax — even when high unit upkeep makes
+    /// net treasury negative.
+    /// </summary>
+    public static float ComputeTaxationReward(
+        int actualPowerGain,
+        int expectedTaxBonus,
+        int expectedTaxTreasuryGain,
+        bool powerBenefitsController)
+    {
+        if (actualPowerGain <= 0 && expectedTaxTreasuryGain <= 0)
+        {
+            return WastedTaxationPenalty;
+        }
+
+        float reward = 0f;
+        if (powerBenefitsController && actualPowerGain > 0)
+        {
+            reward += actualPowerGain * TaxationPowerRewardPerPoint;
+        }
+        if (expectedTaxBonus > 0)
+        {
+            reward += expectedTaxBonus * TaxationBonusRewardPerMillion;
+        }
+        if (expectedTaxTreasuryGain > 0)
+        {
+            reward += TaxationPositiveTreasuryReward;
+        }
+        return reward;
+    }
+
+    /// <summary>
+    /// Magnitude (positive) of the penalty for walking past a valuable Taxation space. Equals
+    /// <see cref="SkippedTaxationPenalty"/> at the 5-power / 0-bonus floor and scales with each additional
+    /// power point and million of skipped personal bonus.
+    /// </summary>
+    public static float ComputeSkippedTaxationPenalty(int expectedTaxPowerGain, int expectedTaxBonus)
+    {
+        int extraPower = Math.Max(0, expectedTaxPowerGain - SkippedTaxationPowerThreshold);
+        int bonus = Math.Max(0, expectedTaxBonus);
+        return SkippedTaxationPenalty
+            + extraPower * SkippedTaxationExtraPowerPenaltyPerPoint
+            + bonus * SkippedTaxationBonusPenaltyPerMillion;
+    }
+
+    /// <summary>
+    /// Magnitude (positive) of the shaping penalty for spending personal cash on a 4–6 space rondel move
+    /// that was not already penalized as wasted or a farther-twin jump. Returns 0 for free moves,
+    /// winning game-ending Taxation, or Tax/Investor moves that immediately return at least their cost.
+    /// </summary>
+    public static float ComputePaidRondelMovePenalty(
+        int moveCost,
+        int directCashReturn,
+        bool isWinningGameEndingTaxation,
+        bool alreadyPenalized)
+    {
+        if (moveCost <= 0 || isWinningGameEndingTaxation || alreadyPenalized)
+        {
+            return 0f;
+        }
+
+        int netCashSpent = Math.Max(0, moveCost - Math.Max(0, directCashReturn));
+        if (netCashSpent <= 0)
+        {
+            return 0f;
+        }
+
+        return MathF.Min(MaxPaidRondelMovePenalty, netCashSpent * PaidRondelMovePenaltyPerNetMillion);
+    }
 
     public const float FlagPlacementReward = 1.0f;
     public const float EnemyUnitDestroyedReward = 1.0f;

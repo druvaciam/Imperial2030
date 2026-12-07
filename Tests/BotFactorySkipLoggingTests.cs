@@ -117,6 +117,23 @@ public class BotFactorySkipLoggingTests
     }
 
     /// <summary>
+    /// When every home city already has a factory AND treasury is below 5M, the structural ceiling
+    /// (all cities built) is the real reason no factory can be built — logging "could not afford a
+    /// factory" is misleading when no factory could be built at any price.
+    /// </summary>
+    [Fact]
+    public async Task ReachingTheFactoryLimitWithLowTreasury_LogsAllBuiltNotNoFunds()
+    {
+        var (game, india, bot) = BuildBoard(treasury: GameConstants.FactoryCost - 1, everyCityBuilt: true);
+
+        await BuildBotService().BotBuildFactory(null, game, india, bot);
+
+        Assert.Contains(game.Actions, a => a.ActionType == "FactoryAllBuilt");
+        Assert.DoesNotContain(game.Actions, a => a.ActionType == "FactoryNoFunds");
+        Assert.True(india.HasBuiltThisTurn);
+    }
+
+    /// <summary>
     /// Cities are free but every one of them has a hostile army standing in it, so p.7 forbids building.
     /// Distinguished from the limit case because the two call for completely different responses - one is
     /// permanent, the other is someone to fight.

@@ -25,6 +25,9 @@ public interface IBotStrategy
     double ScoreRondelSlot(int slot, Game game, NationState ns, Player controller, int factories, int units);
 
     double GetRondelSelectionWeight(double candidateScore, double highestCandidateScore);
+
+    /// <summary>Score subtracted per 1M of personal cash spent on a 4–6 space rondel move.</summary>
+    double RondelMoveCostPenalty { get; }
     
     // Specific actions
     Bond? ChooseBondToBuy(Game game, Player actor, List<Nation> controlledNations, List<Bond> availableBonds);
