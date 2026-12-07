@@ -321,6 +321,41 @@ public class DefaultBotRondelScoringTests
             $"Expected 6M Taxation->Import move to be rejected (score <= 0), but got {adjustedImport}.");
     }
 
+    [Fact]
+    public void DefaultBotDoesNotMoveFromManeuverToUnaffordableImportWhenNextProductionCanProduce()
+    {
+        var controller = new Player { Cash = 0, IsBot = true, BotType = "Default" };
+        var opponent = new Player();
+        var nationState = new NationState
+        {
+            Nation = Nation.USA,
+            ControllerId = controller.Id,
+            RondelPosition = RondelData.ManeuverSlot1, // slot 3 -> free slots: Investor (4), Import (5), Production2 (6)
+            Treasury = 0,
+            Power = 6
+        };
+        var game = NewGame(controller, opponent, nationState);
+        game.TerritoryStates.Add(new TerritoryState { TerritoryId = "NewYork", HasFactory = true });
+        game.TerritoryStates.Add(new TerritoryState { TerritoryId = "Chicago", HasFactory = true });
+        // 5 units with 2 factories hits Default's `factories + 3` cap (so Production scores 0), yet
+        // Chicago/NewYork can still produce units. Fallback must choose Production2 (6), not $0 Import (5).
+        for (int i = 0; i < 5; i++)
+        {
+            game.Units.Add(Army(Nation.USA, "Chicago"));
+        }
+
+        var hub = new Moq.Mock<Microsoft.AspNetCore.SignalR.IHubContext<Imperial2030.Server.Hubs.GameHub>>();
+        var botService = new BotService(
+            new Moq.Mock<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>().Object,
+            hub.Object,
+            new Imperial2030.Server.Services.Bots.IBotStrategy[] { new DefaultBotStrategy() },
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<BotService>.Instance);
+
+        int chosenSlot = botService.ChooseRondelSlot(game, nationState, controller);
+
+        Assert.Equal(RondelData.ProductionSlot2, chosenSlot);
+    }
+
     private static Game NewMaximumTaxGame(Player controller, NationState nationState)
     {
         var homeTerritories = TerritoryData.AllTerritories

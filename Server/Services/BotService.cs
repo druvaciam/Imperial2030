@@ -384,7 +384,7 @@ public class BotService
         }
     }
 
-    private int ChooseRondelSlot(Game game, NationState ns, Player controller)
+    internal int ChooseRondelSlot(Game game, NationState ns, Player controller)
     {
         var nation = ns.Nation;
         int factoryCount = CountFactories(game, nation);
@@ -411,9 +411,16 @@ public class BotService
 
             if (moveCost > controller.Cash) continue;
 
-            // Prevent useless Investor pass-through if treasury is 0 (heuristic bots only —
-            // the RL bot's own trained policy should be free to judge this trade-off itself)
-            if (slot == RondelData.InvestorSlot && ns.Treasury == 0 && !(strategy is RLBotStrategy)) continue;
+            // Prevent heuristic bots from landing on dead slots when free alternatives exist (the RL
+            // bot's own trained policy judges these itself). Every rondel position has 3 free spaces
+            // ahead and no 3 consecutive slots are all in {Factory, Investor, Import}, so at least one
+            // free move always remains.
+            if (!(strategy is RLBotStrategy))
+            {
+                if (slot == RondelData.InvestorSlot && ns.Treasury == 0) continue;
+                if (slot == RondelData.ImportSlot && ns.Treasury < ImportUnitCost) continue;
+                if (slot == RondelData.FactorySlot && (ns.Treasury < FactoryCost || !FactoryEngine.BuildableCities(game, nation).Any())) continue;
+            }
 
             double score = GetAdjustedRondelCandidateScore(
                 strategy,
