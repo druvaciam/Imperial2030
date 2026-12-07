@@ -1,4 +1,4 @@
-﻿using Imperial2030.Server.Data;
+using Imperial2030.Server.Data;
 using Imperial2030.Server.Engine;
 using Imperial2030.Server.Models;
 using Imperial2030.Shared.Constants;
@@ -14,8 +14,6 @@ namespace Imperial2030.Server.Services;
 
 public class BotService
 {
-    private const int RondelMoveCostScorePenalty = 2;
-
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IHubContext<Imperial2030.Server.Hubs.GameHub> _hubContext;
     private readonly IEnumerable<Bots.IBotStrategy> _botStrategies;
@@ -503,7 +501,7 @@ public class BotService
             && slot == RondelData.TaxationSlot
             && TaxationHelper.IsProjectedWinningGameEndingTaxation(game, nationState, controller);
 
-        return ignoreCost ? score : score - moveCost * RondelMoveCostScorePenalty;
+        return ignoreCost ? score : score - moveCost * strategy.RondelMoveCostPenalty;
     }
 
     private int CountFactories(Game game, Nation nation)
@@ -529,14 +527,25 @@ public class BotService
             return;
         }
 
-        if (ns.Treasury < FactoryCost)
+        string botName = controller.BotName ?? "Bot";
+        var homeCities = TerritoryData.AllTerritories.Where(t => t.IsHomeCity(ns.Nation)).ToList();
+
+        // Check the structural four-city ceiling before treasury: if every home city already has a
+        // factory (p.7), no amount of money could allow another build, so logging "could not afford"
+        // when treasury also happens to be below 5M is misleading.
+        if (homeCities.All(city => game.TerritoryStates.FirstOrDefault(t => t.TerritoryId == city.Id)?.HasFactory == true))
         {
-            GameLogger.LogFactoryNotAfforded(ctx, game, ns.Nation, controller.BotName ?? "Bot");
-            ns.HasBuiltThisTurn = true; // Nothing to build; nothing left to decide
+            GameLogger.LogFactoryAllCitiesBuilt(ctx, game, ns.Nation, botName);
+            ns.HasBuiltThisTurn = true;
             return;
         }
 
-        var homeCities = TerritoryData.AllTerritories.Where(t => t.IsHomeCity(ns.Nation)).ToList();
+        if (ns.Treasury < FactoryCost)
+        {
+            GameLogger.LogFactoryNotAfforded(ctx, game, ns.Nation, botName);
+            ns.HasBuiltThisTurn = true; // Nothing to build; nothing left to decide
+            return;
+        }
 
         // Same legality the endpoint and the RL action mask use - one definition of "buildable".
         var validCities = FactoryEngine.BuildableCities(game, ns.Nation);
@@ -546,19 +555,14 @@ public class BotService
         {
             // Same three-way split TcpTrainingServer's wasted-Factory penalty already makes (NoMoney /
             // AllBuilt / Blocked), so the game log and the RL log describe a turn the same way.
-            string botName = controller.BotName ?? "Bot";
             if (validCities.Any())
             {
                 GameLogger.LogFactoryDeclined(ctx, game, ns.Nation, botName);
             }
-            else if (homeCities.All(city => game.TerritoryStates.FirstOrDefault(t => t.TerritoryId == city.Id)?.HasFactory == true))
-            {
-                GameLogger.LogFactoryAllCitiesBuilt(ctx, game, ns.Nation, botName);
-            }
             else
             {
-                // Something buildable remains, so the only thing stopping it is a hostile army standing
-                // in it - which is what the validCities filter just rejected.
+                // At least one home city still lacks a factory (checked above), so the only thing
+                // stopping a build is a hostile army standing in every free city.
                 GameLogger.LogFactoryCitiesBlockaded(ctx, game, ns.Nation, botName);
             }
         }

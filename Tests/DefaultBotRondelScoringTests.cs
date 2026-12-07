@@ -81,12 +81,10 @@ public class DefaultBotRondelScoringTests
         Assert.True(taxationWeight >= importWeight * 20,
             $"Expected maximum Taxation weight ({taxationWeight}) to be at least 20x emergency Import ({importWeight}).");
 
-        double maneuverScoreAfterCost = strategy.ScoreRondelSlot(
-            RondelData.ManeuverSlot1, game, nationState, controller, factories: 4, units: 6)
-            - RondelData.GetMoveCost(nationState.RondelPosition, RondelData.ManeuverSlot1, nationState.Power) * 2;
-        double importScoreAfterCost = strategy.ScoreRondelSlot(
-            RondelData.ImportSlot, game, nationState, controller, factories: 4, units: 6)
-            - RondelData.GetMoveCost(nationState.RondelPosition, RondelData.ImportSlot, nationState.Power) * 2;
+        double maneuverScoreAfterCost = BotService.GetAdjustedRondelCandidateScore(
+            strategy, RondelData.ManeuverSlot1, game, nationState, controller, factoryCount: 4, unitCount: 6);
+        double importScoreAfterCost = BotService.GetAdjustedRondelCandidateScore(
+            strategy, RondelData.ImportSlot, game, nationState, controller, factoryCount: 4, unitCount: 6);
         double taxationProbability = taxationWeight / new[]
         {
             taxationWeight,
@@ -210,7 +208,7 @@ public class DefaultBotRondelScoringTests
         double adjusted = BotService.GetAdjustedRondelCandidateScore(
             strategy, RondelData.TaxationSlot, game, nationState, controller, 0, 0);
 
-        Assert.Equal(raw - RondelData.GetMoveCost(nationState.RondelPosition, RondelData.TaxationSlot, nationState.Power) * 2, adjusted);
+        Assert.Equal(raw - RondelData.GetMoveCost(nationState.RondelPosition, RondelData.TaxationSlot, nationState.Power) * strategy.RondelMoveCostPenalty, adjusted);
         Assert.True(adjusted < raw);
         Assert.True(
             BotService.GetRondelSelectionWeight(strategy, adjusted, raw)
@@ -246,7 +244,7 @@ public class DefaultBotRondelScoringTests
         if (controllerWillWin)
             Assert.Equal(raw, adjusted);
         else
-            Assert.Equal(raw - RondelData.GetMoveCost(nationState.RondelPosition, RondelData.TaxationSlot, nationState.Power) * 2, adjusted);
+            Assert.Equal(raw - RondelData.GetMoveCost(nationState.RondelPosition, RondelData.TaxationSlot, nationState.Power) * strategy.RondelMoveCostPenalty, adjusted);
     }
 
     [Fact]
@@ -275,7 +273,52 @@ public class DefaultBotRondelScoringTests
 
         int moveCost = RondelData.GetMoveCost(nationState.RondelPosition, RondelData.TaxationSlot, nationState.Power);
         Assert.Equal(5, moveCost);
-        Assert.Equal(raw - moveCost * 2, adjusted);
+        Assert.Equal(raw - moveCost * strategy.RondelMoveCostPenalty, adjusted);
+    }
+
+    [Fact]
+    public void DefaultBotDoesNotPaySixMillionToJumpFromTaxationToImport()
+    {
+        var controller = new Player { Cash = 20, IsBot = true, BotType = "Default" };
+        var opponent = new Player();
+        var nationState = new NationState
+        {
+            Nation = Nation.USA,
+            ControllerId = controller.Id,
+            RondelPosition = RondelData.TaxationSlot,
+            Treasury = 10,
+            Power = 10 // Power Factor 2 -> Taxation (0) to Import (5) is 5 steps = 2 * (1 + 2) = 6M
+        };
+        var game = NewGame(controller, opponent, nationState);
+        game.NationStates.Add(new NationState { Nation = Nation.Brazil, ControllerId = opponent.Id });
+        game.TerritoryStates.Add(new TerritoryState { TerritoryId = "NewYork", HasFactory = true });
+        game.TerritoryStates.Add(new TerritoryState { TerritoryId = "SanFrancisco", HasFactory = true });
+        // Even under severe homeland occupation (max emergency Import score of 150), paying 6M
+        // personal cash to jump 5 spaces to Import must not remain a positive candidate.
+        game.Units.Add(new Unit
+        {
+            Nation = Nation.Brazil,
+            UnitType = UnitType.Army,
+            TerritoryId = "NewYork",
+            IsHostile = true
+        });
+        game.Units.Add(new Unit
+        {
+            Nation = Nation.Brazil,
+            UnitType = UnitType.Army,
+            TerritoryId = "Chicago",
+            IsHostile = true
+        });
+
+        var strategy = new DefaultBotStrategy();
+        int moveCost = RondelData.GetMoveCost(nationState.RondelPosition, RondelData.ImportSlot, nationState.Power);
+        Assert.Equal(6, moveCost);
+
+        double adjustedImport = BotService.GetAdjustedRondelCandidateScore(
+            strategy, RondelData.ImportSlot, game, nationState, controller, factoryCount: 2, unitCount: 0);
+
+        Assert.True(adjustedImport <= 0,
+            $"Expected 6M Taxation->Import move to be rejected (score <= 0), but got {adjustedImport}.");
     }
 
     private static Game NewMaximumTaxGame(Player controller, NationState nationState)

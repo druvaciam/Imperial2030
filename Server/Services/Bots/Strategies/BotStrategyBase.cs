@@ -8,6 +8,7 @@ namespace Imperial2030.Server.Services.Bots.Strategies;
 public abstract class BotStrategyBase : IBotStrategy
 {
     private const int RedundantNeutralStackScorePenalty = 20;
+    private const double DefaultBaseRondelMoveCostPenalty = 2.0;
 
     public abstract string Name { get; }
 
@@ -15,6 +16,8 @@ public abstract class BotStrategyBase : IBotStrategy
 
     public virtual double GetRondelSelectionWeight(double candidateScore, double highestCandidateScore) =>
         candidateScore;
+
+    public virtual double RondelMoveCostPenalty => DefaultBaseRondelMoveCostPenalty;
 
     public virtual Bond? ChooseBondToBuy(Game game, Player actor, List<Nation> controlledNations, List<Bond> availableBonds)
     {

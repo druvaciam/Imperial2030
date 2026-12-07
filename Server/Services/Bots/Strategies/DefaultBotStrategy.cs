@@ -26,9 +26,16 @@ public class DefaultBotStrategy : BotStrategyBase
     private const int MaximumEmergencyRondelScore = 150;
     private const int MaximumUnitsAboveFactoryCount = 3;
     private const double RondelSelectionTemperature = 10.0;
+    // Calibrated to DefaultBotStrategy's 0..200 score scale (other heuristics use 0..30 with a penalty
+    // of 2/M). At 30/M, paying 5M+ for any non-exceptional slot (including max 150 emergency Import or
+    // Production) drops to <= 0, while 1M-2M emergency hops and Exceptional Taxation (which pays +5M
+    // personal bonus back) remain viable; winning game-ending Taxation still ignores cost in BotService.
+    private const double RondelMoveCostScorePenalty = 30.0;
     private const string LondonTerritoryId = "London";
 
     public override string Name => "Default";
+
+    public override double RondelMoveCostPenalty => RondelMoveCostScorePenalty;
 
     public override double GetRondelSelectionWeight(double candidateScore, double highestCandidateScore) =>
         Math.Exp((candidateScore - highestCandidateScore) / RondelSelectionTemperature);
