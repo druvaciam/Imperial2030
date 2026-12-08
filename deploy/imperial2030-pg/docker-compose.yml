@@ -1,0 +1,56 @@
+# The game on PostgreSQL, entirely in Docker: nginx -> game -> PostgreSQL.
+# Designed for small 2 GB instances (e.g. AWS t4g.small / t3a.small) as well as local Docker testing.
+# Started by start.sh, which creates .env (secrets and PORT) on first run.
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: imperial2030
+      POSTGRES_USER: imperial
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?run start.sh, it creates .env}"
+    volumes:
+      # The database. Kept across restarts and updates - removed only by `docker compose down -v`.
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U imperial -d imperial2030"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  app:
+    image: imperial2030-pg-app:latest
+    # Built on the PC and loaded from imperial2030-pg-app.tar (or built locally), never pulled from a registry.
+    pull_policy: never
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_ENVIRONMENT: "Production"
+      Database__Provider: "Postgres"
+      ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=imperial2030;Username=imperial;Password=${POSTGRES_PASSWORD}"
+      Jwt__Key: "${JWT_KEY:?run start.sh, it creates .env}"
+      AzureFunctionNotificationKey: "${AZURE_FUNCTION_NOTIFICATION_KEY:-}"
+      TypeSafe__ApiKey: "${TYPESAFE_API_KEY:-}"
+    volumes:
+      - app-logs:/app/logs
+      - app-keys:/home/app/.aspnet/DataProtection-Keys
+
+  nginx:
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      # The one port this instance is reached on. Set by start.sh (sudo sh start.sh 80).
+      - "${PORT:-8080}:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+
+volumes:
+  pg-data:
+  app-logs:
+  app-keys:

@@ -81,11 +81,16 @@ if (isTrainingMode)
     builder.Services.AddHostedService<Imperial2030.Server.Services.TcpTrainingServer>();
 }
 
-    if (isTrainingMode)
+    var dbProvider = DatabaseProviderSelector.Resolve(
+        isTrainingMode,
+        connectionString,
+        builder.Configuration[DatabaseProviderSelector.ProviderConfigKey]);
+
+    if (dbProvider == DatabaseProviderKind.InMemory)
     {
         builder.Services.AddDbContext<Imperial2030.Server.Data.ApplicationDbContext>(opt => opt.UseInMemoryDatabase("TrainingDB"));
     }
-    else if (string.IsNullOrEmpty(connectionString) || connectionString.Contains(".db"))
+    else if (dbProvider == DatabaseProviderKind.Sqlite)
     {
         // Use SQLite if no connection string is provided, or if it points to a .db file
         var dbPath = string.IsNullOrEmpty(connectionString) 
@@ -96,6 +101,13 @@ if (isTrainingMode)
             opt.UseSqlite(dbPath, b => b.MigrationsAssembly(typeof(Imperial2030.Server.Data.SqliteApplicationDbContext).Assembly.FullName))
                .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.RelationalEventId.PendingModelChangesWarning)));
         builder.Services.AddScoped<Imperial2030.Server.Data.ApplicationDbContext>(sp => sp.GetRequiredService<Imperial2030.Server.Data.SqliteApplicationDbContext>());
+    }
+    else if (dbProvider == DatabaseProviderKind.Postgres)
+    {
+        builder.Services.AddDbContext<Imperial2030.Server.Data.PostgresApplicationDbContext>(opt =>
+            opt.UseNpgsql(connectionString, b => b.MigrationsAssembly(typeof(Imperial2030.Server.Data.PostgresApplicationDbContext).Assembly.FullName))
+               .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.RelationalEventId.PendingModelChangesWarning)));
+        builder.Services.AddScoped<Imperial2030.Server.Data.ApplicationDbContext>(sp => sp.GetRequiredService<Imperial2030.Server.Data.PostgresApplicationDbContext>());
     }
     else
     {

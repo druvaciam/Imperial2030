@@ -800,30 +800,108 @@ public class RLBotStrategy : BotStrategyBase
         var ns = game.NationStates.FirstOrDefault(n => n.Nation == game.CurrentTurnNation);
         if (ns == null || ns.ControllerId != rlPlayerId) return mask;
 
+        FillRondelMask(game, ns, rlPlayer, mask, outputs);
+        return mask;
+    }
+
+    internal static void FillRondelMask(Game game, NationState ns, Player rlPlayer, bool[] mask, int outputs)
+    {
         int currentPos = ns.RondelPosition ?? 0;
+        bool anyUnmasked = false;
 
         for (int dist = 1; dist <= RondelData.MaxMoveDistance; dist++)
         {
             int targetSlot = (currentPos + dist) % RondelData.SlotCount;
-            mask[dist - 1] = IsSlotValid(ns, rlPlayer, targetSlot);
+            int moveCost = RondelData.GetMoveCost(ns.RondelPosition, targetSlot, ns.Power);
+            bool legal = IsSlotValid(ns, rlPlayer, targetSlot);
+            if (legal && !ShouldMaskRondelSlot(game, ns, targetSlot, moveCost))
+            {
+                mask[dist - 1] = true;
+                anyUnmasked = true;
+            }
+        }
+
+        // First placement may be on any space (p.6), and costs nothing.
+        if (ns.RondelPosition == null && outputs >= FirstPlacementActionsEnd)
+        {
+            if (!ShouldMaskRondelSlot(game, ns, RondelData.TaxationSlot, 0))
+            {
+                mask[PlaceOnTaxationAction] = true;
+                anyUnmasked = true;
+            }
+            if (!ShouldMaskRondelSlot(game, ns, RondelData.ManeuverSlot2, 0))
+            {
+                mask[PlaceOnManeuver2Action] = true;
+                anyUnmasked = true;
+            }
+        }
+
+        // Fallback: if every affordable slot was filtered out, re-enable all affordable legal slots.
+        if (!anyUnmasked)
+        {
+            for (int dist = 1; dist <= RondelData.MaxMoveDistance; dist++)
+            {
+                int targetSlot = (currentPos + dist) % RondelData.SlotCount;
+                mask[dist - 1] = IsSlotValid(ns, rlPlayer, targetSlot);
+            }
+            if (ns.RondelPosition == null && outputs >= FirstPlacementActionsEnd)
+            {
+                mask[PlaceOnTaxationAction] = true;
+                mask[PlaceOnManeuver2Action] = true;
+            }
         }
 
         mask[RondelData.MaxMoveDistance] = false; // Action 6 is unused for Rondel (moving 7 spaces is illegal in Imperial 2030)
 
         // Failsafe: if no actions are somehow valid, just force action 0 (move 1 space)
-        if (!mask.Take(RondelData.MaxMoveDistance).Any(m => m)) mask[0] = true;
-
-        // First placement may be on any space (p.6), and costs nothing.
-        if (ns.RondelPosition == null && outputs >= FirstPlacementActionsEnd)
+        bool anyFirstPlacement = outputs >= FirstPlacementActionsEnd
+            && (mask[PlaceOnTaxationAction] || mask[PlaceOnManeuver2Action]);
+        if (!mask.Take(RondelData.MaxMoveDistance).Any(m => m) && !anyFirstPlacement)
         {
-            mask[PlaceOnTaxationAction] = true;
-            mask[PlaceOnManeuver2Action] = true;
+            mask[0] = true;
         }
-
-        return mask;
     }
 
-    private bool IsSlotValid(NationState ns, Player rlPlayer, int targetSlot)
+    internal static bool ShouldMaskRondelSlot(Game game, NationState ns, int targetSlot, int moveCost)
+    {
+        if (ns.RondelPosition is int fromSlot)
+        {
+            // Never pay extra to reach the farther of two identical spaces (Prod1/Prod2 or Man1/Man2)
+            // when the nearer twin is reachable and cheaper (e.g. Factory -> Prod2 for 4M when Prod1 is free).
+            if (TcpTrainingServer.PaidForTheFartherTwinSlot(fromSlot, targetSlot, ns.Power))
+                return true;
+
+            bool crossesInvestor = CrossesInvestorSlot(fromSlot, targetSlot);
+            if (!crossesInvestor && RLStateEncoder.IsWastedRondelSpace(game, ns, targetSlot))
+            {
+                // Never pay personal cash to land on a dead slot that doesn't even cross Investor,
+                // and never land on a dead Factory/Import slot without crossing Investor.
+                if (moveCost > 0 || targetSlot == RondelData.FactorySlot || targetSlot == RondelData.ImportSlot)
+                    return true;
+            }
+        }
+        else if (RLStateEncoder.IsWastedRondelSpace(game, ns, targetSlot)
+            && (targetSlot == RondelData.FactorySlot || targetSlot == RondelData.ImportSlot))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool CrossesInvestorSlot(int fromSlot, int targetSlot)
+    {
+        if (targetSlot == RondelData.InvestorSlot) return false;
+        int dist = RondelData.GetMoveDistance(fromSlot, targetSlot);
+        for (int i = 1; i < dist; i++)
+        {
+            if ((fromSlot + i) % RondelData.SlotCount == RondelData.InvestorSlot)
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsSlotValid(NationState ns, Player rlPlayer, int targetSlot)
     {
         if (ns.RondelPosition.HasValue && ns.RondelPosition.Value == targetSlot) return false;
 

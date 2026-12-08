@@ -137,6 +137,61 @@ public class DefaultBotMovementScoringTests
             $"Expected Berlin reinforcement ({reinforceBerlinScore}) to beat staying in Paris ({stayInParisScore}).");
     }
 
+    [Fact]
+    public void BotDoesNotPenalizeMovingThroughAlliedHomeProvince()
+    {
+        var controller = new Player();
+        var game = NewGame(controller, Nation.Russia);
+        game.NationStates.Add(new NationState { Nation = Nation.Europe, ControllerId = controller.Id });
+        var mover = Army(Nation.Russia, "Ukraine");
+        game.Units.Add(mover);
+
+        var strategy = new FriendlyBotStrategy();
+        double enterAlliedBerlin = strategy.ScoreManeuverDestination(game, mover, "Berlin", controller);
+
+        Assert.True(enterAlliedBerlin >= 0,
+            $"Transiting allied Europe's Berlin from Ukraine should not suffer the -50 own-home idle penalty (got {enterAlliedBerlin}).");
+    }
+
+    [Fact]
+    public void BotDoesNotPenalizeSteppingIntoOwnHomeFromOutside()
+    {
+        var controller = new Player();
+        var game = NewGame(controller, Nation.Russia);
+        var mover = Army(Nation.Russia, "Mongolia");
+        game.Units.Add(mover);
+        game.TerritoryStates.Add(new TerritoryState { TerritoryId = "Mongolia", Controller = Nation.Russia });
+
+        var strategy = new FriendlyBotStrategy();
+        double stepHomeToNovosibirsk = strategy.ScoreManeuverDestination(game, mover, "Novosibirsk", controller);
+
+        Assert.True(stepHomeToNovosibirsk >= 0,
+            $"Stepping from Mongolia back into own home Novosibirsk for rail should not suffer -50 (got {stepHomeToNovosibirsk}).");
+    }
+
+    [Fact]
+    public void BaseBotDoesNotPenalizeDefendingHomeProvinceInPotentialDanger()
+    {
+        var controller = new Player();
+        var opponent = new Player();
+        var game = NewGame(controller, Nation.Europe);
+        game.Players.Add(opponent);
+        game.NationStates.Add(new NationState { Nation = Nation.Russia, ControllerId = opponent.Id });
+
+        var mover = Army(Nation.Europe, "Paris");
+        game.Units.Add(mover);
+        game.Units.Add(Army(Nation.Russia, "Murmansk")); // Can reach Berlin on next maneuver
+
+        var strategy = new FriendlyBotStrategy();
+        double reinforceBerlin = strategy.ScoreManeuverDestination(game, mover, "Berlin", controller);
+        double stayInSafeParis = strategy.ScoreManeuverDestination(game, mover, "Paris", controller);
+
+        Assert.True(reinforceBerlin >= 0,
+            $"Reinforcing threatened Berlin should not suffer -50 (got {reinforceBerlin}).");
+        Assert.True(reinforceBerlin > stayInSafeParis,
+            $"Reinforcing threatened Berlin ({reinforceBerlin}) should beat idling in safe Paris ({stayInSafeParis}).");
+    }
+
     private static Game NewGame(Player controller, Nation controlledNation) => new()
     {
         Status = GameStatus.InProgress,

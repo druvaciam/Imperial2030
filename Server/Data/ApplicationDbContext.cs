@@ -3,6 +3,7 @@ using Imperial2030.Shared.Constants;
 using Imperial2030.Shared.Models;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Design;
 
 namespace Imperial2030.Server.Data;
 
@@ -57,5 +58,31 @@ public class SqlServerApplicationDbContext : ApplicationDbContext
 {
     public SqlServerApplicationDbContext(DbContextOptions<SqlServerApplicationDbContext> options) : base(options)
     {
+    }
+}
+
+public class PostgresApplicationDbContext : ApplicationDbContext
+{
+    public PostgresApplicationDbContext(DbContextOptions<PostgresApplicationDbContext> options) : base(options)
+    {
+    }
+}
+
+/// <summary>
+/// Allows <c>dotnet ef migrations add ... --context PostgresApplicationDbContext</c> to run without a
+/// live PostgreSQL instance or overriding <c>DefaultConnection</c>.
+/// </summary>
+public sealed class PostgresDesignTimeDbContextFactory : IDesignTimeDbContextFactory<PostgresApplicationDbContext>
+{
+    private const string DesignTimeConnectionString =
+        "Host=localhost;Port=5432;Database=imperial2030_design;Username=postgres;Password=postgres";
+
+    public PostgresApplicationDbContext CreateDbContext(string[] args)
+    {
+        var optionsBuilder = new DbContextOptionsBuilder<PostgresApplicationDbContext>();
+        optionsBuilder.UseNpgsql(
+            DesignTimeConnectionString,
+            b => b.MigrationsAssembly(typeof(PostgresApplicationDbContext).Assembly.FullName));
+        return new PostgresApplicationDbContext(optionsBuilder.Options);
     }
 }
