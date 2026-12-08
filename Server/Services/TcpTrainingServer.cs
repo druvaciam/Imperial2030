@@ -1987,6 +1987,7 @@ public class TcpTrainingServer : BackgroundService
     private const float HomeDefenseDeficitPenalty = 2.0f;
     private const float FactoryDefenseDeficitPenalty = 2.0f;
     private const float SurplusHomeUnitPenalty = 1.0f;
+    private const float StrandedNeutralArmyPenalty = 1.5f;
     private const float ForwardStagingArmyReward = 1.0f;
     private const float UsefulReachObjectiveReward = 0.25f;
     private const int MaxUsefulReachObjectives = 12;
@@ -2168,7 +2169,18 @@ public class TcpTrainingServer : BackgroundService
                         destination.TerritoryId,
                         nation,
                         friendlyNations));
-                if (!reachesObjective) continue;
+                if (!reachesObjective)
+                {
+                    // Armies parked in a controlled neutral dead-end (e.g. Argentina) that reaches no
+                    // useful objectives are only justified up to the enemy armies that can reach it.
+                    // Penalizing excess stranded armies more than SurplusHomeUnitPenalty ensures stepping
+                    // back home for rail redeployment (or out toward an objective-reaching neighbor) beats
+                    // rotting in a safe dead-end.
+                    int enemyThreat = ManeuverDefenseHelper.CountEnemyArmiesAbleToReach(game, group.Key, friendlyNations);
+                    int strandedArmies = Math.Max(0, group.Count() - enemyThreat);
+                    potential -= strandedArmies * StrandedNeutralArmyPenalty;
+                    continue;
+                }
 
                 potential += Math.Min(group.Count(), ManeuverRules.DestroyFactoryArmyCost)
                     * ForwardStagingArmyReward;

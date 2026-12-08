@@ -64,7 +64,7 @@ public class GreedyBotStrategy : BotStrategyBase
 
         bool notFriendlyHome = def?.Nation == null || !friendlyNations.Contains(def.Nation.Value);
         if (notFriendlyHome) score += 10;
-        else if (!hasEnemy) score -= 50; // Penalize moving within friendly home territories if there is no enemy
+        else if (ShouldPenalizeIdleOwnHome(game, unit, destinationId, controller, hasEnemy)) score -= OwnHomeIdlePenalty;
 
         return score;
     }

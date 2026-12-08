@@ -8,6 +8,9 @@ namespace Imperial2030.Server.Services.Bots.Strategies;
 public abstract class BotStrategyBase : IBotStrategy
 {
     private const int RedundantNeutralStackScorePenalty = 20;
+    private const int StrandedNeutralStayPenalty = 75;
+    private const int StrandedExitToObjectiveStagingBonus = 20;
+    protected const int OwnHomeIdlePenalty = 50;
     private const double DefaultBaseRondelMoveCostPenalty = 2.0;
 
     public abstract string Name { get; }
@@ -191,15 +194,23 @@ public abstract class BotStrategyBase : IBotStrategy
             }
         }
 
+        var currentDef = TerritoryData.AllTerritories.FirstOrDefault(t => t.Id == unit.TerritoryId);
+        bool strandedInDeadEnd = ManeuverDefenseHelper.IsStrandedInSafeNeutralDeadEnd(game, unit, friendlyNations);
+
         if (destinationId == unit.TerritoryId)
         {
             score += 15; // Small bias to stay put to avoid useless wander
+            if (strandedInDeadEnd)
+            {
+                // Avoid parking excess armies in safe dead-end neutrals (e.g. Argentina) that reach
+                // no objectives; prefer stepping toward an objective-reaching neighbor or back home to rail.
+                score -= StrandedNeutralStayPenalty;
+            }
 
             // Strongly prefer maintaining a blockade on enemy home territory,
             // but keep it slightly below the +100 bonus for acquiring a tax flag
             if (unit.IsHostile)
             {
-                var currentDef = TerritoryData.AllTerritories.FirstOrDefault(t => t.Id == unit.TerritoryId);
                 if (currentDef != null && currentDef.Nation.HasValue && !friendlyNations.Contains(currentDef.Nation.Value))
                 {
                     score += 80;
@@ -212,8 +223,22 @@ public abstract class BotStrategyBase : IBotStrategy
         if (uncontrolled && !hasEnemy) score += 100;
 
         bool notFriendlyHome = def?.Nation == null || !friendlyNations.Contains(def.Nation.Value);
-        if (notFriendlyHome) score += 10;
-        else if (!hasEnemy) score -= 50; // Penalize moving within friendly home territories if there is no enemy
+        if (notFriendlyHome)
+        {
+            score += 10;
+            if (strandedInDeadEnd && destinationId != unit.TerritoryId
+                && ManeuverDefenseHelper.ReachesUsefulArmyObjective(game, destinationId, nation, friendlyNations))
+            {
+                score += StrandedExitToObjectiveStagingBonus;
+            }
+        }
+        else if (ShouldPenalizeIdleOwnHome(game, unit, destinationId, controller, hasEnemy))
+        {
+            // Only penalize idling within own safe home provinces (armies at home can rail straight
+            // out on the same turn). Never penalize stepping back into own home from outside, transiting
+            // an allied nation's home province, or defending a home province under potential threat.
+            score -= OwnHomeIdlePenalty;
+        }
 
         // A neutral region only needs enough armies to match the enemy armies that can reach it. Prefer
         // an open or contested destination once it has that defence, but keep forward staging better than
@@ -225,6 +250,37 @@ public abstract class BotStrategyBase : IBotStrategy
 
         return score;
     }
+
+    protected static bool ShouldPenalizeIdleOwnHome(Game game, Unit unit, string destinationId, Player controller, bool hasEnemy)
+    {
+        if (hasEnemy) return false;
+        var destDef = TerritoryData.AllTerritories.FirstOrDefault(t => t.Id == destinationId);
+        var currentDef = TerritoryData.AllTerritories.FirstOrDefault(t => t.Id == unit.TerritoryId);
+        if (destDef?.Nation != unit.Nation || currentDef?.Nation != unit.Nation) return false;
+        return !IsOwnHomeInPotentialDanger(game, unit, destinationId, controller);
+    }
+
+    private static bool IsOwnHomeInPotentialDanger(Game game, Unit unit, string destinationId, Player controller)
+    {
+        if (unit.UnitType != UnitType.Army) return false;
+
+        var homeDefense = HomeDefenseHelper.Assess(game, unit.Nation, controller.Id)
+            .FirstOrDefault(province => string.Equals(
+                province.Territory.Id,
+                destinationId,
+                StringComparison.OrdinalIgnoreCase));
+        if (homeDefense == null) return false;
+
+        bool moverAlreadyDefendsDestination = string.Equals(
+            unit.TerritoryId,
+            destinationId,
+            StringComparison.OrdinalIgnoreCase);
+        int defendersAfterMove = homeDefense.FriendlyArmyDefenders + (moverAlreadyDefendsDestination ? 0 : 1);
+
+        return (homeDefense.LandThreat > 0 && defendersAfterMove <= homeDefense.LandThreat)
+            || (homeDefense.AdjacentEnemyFleets > 0 && defendersAfterMove <= 1);
+    }
+
     public abstract bool RetreatFromBattle(Game game, PendingBattle battle);
 
     public virtual bool DetermineHostility(bool hasEnemy, bool isForeignHome)
