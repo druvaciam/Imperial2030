@@ -906,6 +906,7 @@ public class BotService
 
     public async Task HandleBotBattleResponse(ApplicationDbContext? ctx, Game game)
     {
+        BattleResponseOutcome? closedOutcome = null;
         foreach (var defNation in game.PendingBattleDefenders.ToList())
         {
             if (string.IsNullOrEmpty(game.PendingBattleTerritoryId) || !game.PendingBattleAggressorNation.HasValue ||
@@ -938,12 +939,27 @@ public class BotService
             {
                 throw new InvalidOperationException($"Bot {defController?.BotName ?? GameConstants.SystemPlayerName} could not answer the battle for {defNation}: {result.Error}");
             }
-            if (result.BattleClosed) break;
+            if (result.BattleClosed)
+            {
+                closedOutcome = result;
+                break;
+            }
         }
 
-        // No flag placement here: resolving these responses doesn't end the aggressor's maneuver, so
-        // its flags aren't settled yet (Imperial-2030-Rules.pdf p.8/p.10). The maneuver resumes
-        // afterwards and places them at its phase boundary.
+        // Only auto-advance a human aggressor's phase when the battle closes: bot aggressors resume
+        // BotManeuver (or TcpTrainingServer for the RL trainee), which places flags, runs factory
+        // destruction, and ends the phase itself. For a human aggressor nothing else runs after this
+        // broadcast, matching ManeuverController.BattleResponse. While movable units remain,
+        // TryAutoAdvanceManeuver is a no-op (no premature flags before the phase boundary, p.8/p.10).
+        if (closedOutcome != null)
+        {
+            var aggControllerId = game.NationStates.FirstOrDefault(ns => ns.Nation == closedOutcome.AggressorNation)?.ControllerId;
+            var aggController = aggControllerId.HasValue ? game.Players.FirstOrDefault(p => p.Id == aggControllerId.Value) : null;
+            if (aggController == null || !aggController.IsBot)
+            {
+                ManeuverEngine.TryAutoAdvanceManeuver(ctx, game, closedOutcome.AggressorNation);
+            }
+        }
 
         await SaveChangesAsync(ctx);
         await _hubContext.Clients.Group(game.Id.ToString()).SendAsync("GameUpdated", game.Id);

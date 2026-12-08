@@ -10,12 +10,25 @@
     --imperial-accent: #16a085;
 }
 
+html {
+    /* Reserve scrollbar width permanently so switching between short (loading/filtered) and tall
+       pages never shifts centered content or top-bar links horizontally. */
+    scrollbar-gutter: stable;
+    overflow-x: clip;
+}
+
 html,
 body {
     font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
     background-color: var(--imperial-bg);
     color: var(--imperial-text);
-    overflow-x: hidden;
+}
+
+body {
+    /* Use clip rather than hidden so body never promotes overflow-y to auto (which turned body
+       into a second scroll container and made rotating spinners flicker a vertical scrollbar). */
+    overflow-x: clip;
+    min-height: 100vh;
 }
 
 a {
