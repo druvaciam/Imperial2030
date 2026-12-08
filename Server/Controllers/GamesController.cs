@@ -141,7 +141,10 @@ public class GamesController : ControllerBase
         if (!string.IsNullOrEmpty(trimmedSearch))
         {
             var likePattern = $"%{EscapeLikePattern(trimmedSearch)}%";
-            baseQuery = baseQuery.Where(g => EF.Functions.Like(g.Name, likePattern, "\\"));
+            // PostgreSQL LIKE is case-sensitive, whereas SQLite and SQL Server are case-insensitive.
+            baseQuery = _context.Database.IsNpgsql()
+                ? baseQuery.Where(g => EF.Functions.ILike(g.Name, likePattern, "\\"))
+                : baseQuery.Where(g => EF.Functions.Like(g.Name, likePattern, "\\"));
         }
 
         var totalCount = await baseQuery.CountAsync(cancellationToken);

@@ -1,0 +1,13 @@
+# Allowlist for BuildKit: only the three projects needed to publish Imperial2030.Server.
+*
+!Shared/
+!Client/
+!Server/
+
+**/bin/
+**/obj/
+
+**/*.db
+**/*.db-shm
+**/*.db-wal
+**/logs/
