@@ -10,6 +10,8 @@
 # EC2 Public DNS:  ec2-54-93-68-118.eu-central-1.compute.amazonaws.com
 # Security Group:  sg-0ad181cd44325969c
 # SSH Key:         ~/.ssh/imperial2030-aws.pem
+# Email Lambda:    imperial2030-notifications (python3.13, arm64)
+# Lambda URL:      https://gdi7i7ciq25w5d3skpcatlhcze0vmcrn.lambda-url.eu-central-1.on.aws
 
 
 # --- 1. Local test on your Windows/Linux PC (linux/amd64) ---
@@ -73,3 +75,17 @@ subprocess.check_call(["aws","cloudfront","update-distribution","--id","E148S90Z
 print("Updated CloudFront origin to:", dns)
 '
 aws cloudfront wait distribution-deployed --id E148S90ZL42MXW
+
+
+# --- 6. Python Email Lambda (aws_lambda/notifications/) ---
+# Deploy code updates (preserves existing NOTIFICATION_API_KEY and SMTP env vars):
+python aws_lambda/notifications/deploy.py --region eu-central-1
+
+# Copy SMTP_* and ADMIN_EMAIL from your local gitignored Imperial2030.Functions/local.settings.json:
+python aws_lambda/notifications/deploy.py --region eu-central-1 --from-local-settings Imperial2030.Functions/local.settings.json
+
+# Run unit tests:
+python -m unittest discover -s aws_lambda/notifications -v
+
+# Tail Lambda CloudWatch logs:
+aws logs tail /aws/lambda/imperial2030-notifications --region eu-central-1 --follow

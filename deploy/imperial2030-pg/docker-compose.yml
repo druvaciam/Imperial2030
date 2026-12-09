@@ -33,6 +33,7 @@ services:
       Database__Provider: "Postgres"
       ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=imperial2030;Username=imperial;Password=${POSTGRES_PASSWORD}"
       Jwt__Key: "${JWT_KEY:?run start.sh, it creates .env}"
+      AzureFunctionNotificationUrl: "${AZURE_FUNCTION_NOTIFICATION_URL:-}"
       AzureFunctionNotificationKey: "${AZURE_FUNCTION_NOTIFICATION_KEY:-}"
       TypeSafe__ApiKey: "${TYPESAFE_API_KEY:-}"
     volumes:
