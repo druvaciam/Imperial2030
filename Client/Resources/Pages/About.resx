@@ -61,6 +61,7 @@
   <data name="Source_Heading" xml:space="preserve"><value>About these rules</value></data>
   <data name="Source_Body" xml:space="preserve"><value>This is a summary of the mechanics as this server implements them, written from the official Imperial 2030 rulebook by Mac Gerdts. It is not a replacement for the rulebook and skips many details and edge cases.</value></data>
   <data name="Source_Distinction" xml:space="preserve"><value>Imperial 2030 is a separate, rebalanced game from the earlier "Imperial" — it has these six nations, not the original's European powers. Rules found for "Imperial" will not all apply here.</value></data>
+  <data name="Source_Disclaimer" xml:space="preserve"><value>Unofficial, non-commercial fan project. Not affiliated with or endorsed by Mac Gerdts or the publishers of Imperial 2030. All rights to the Imperial 2030 board game belong to their respective owners.</value></data>
 
   <data name="BackToLobby" xml:space="preserve"><value>Back to the lobby</value></data>
 </root>

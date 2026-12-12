@@ -1,9 +1,12 @@
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 
 import gymnasium as gym
 import numpy as np
+import onnx
 import torch
 from gymnasium import spaces
 from sb3_contrib import MaskablePPO
@@ -17,7 +20,17 @@ from imperial_env import (
 )
 from opponent_curriculum import DEFAULT_HEURISTIC_TABLE_PROBABILITY, OpponentCurriculum
 from residual_policy import ResidualMaskablePolicy
-from train import SHAPING_SCALE_FINAL, CurriculumCallback
+from train import (
+    MLP_FINAL_LEARNING_RATE,
+    MLP_INITIAL_LEARNING_RATE,
+    RESMLP_FINAL_LEARNING_RATE,
+    RESMLP_INITIAL_LEARNING_RATE,
+    SHAPING_SCALE_FINAL,
+    TARGET_KL,
+    CurriculumCallback,
+    learning_rate_bounds_for_arch,
+)
+from training_schedules import read_checkpoint_schedule_metadata
 
 
 class _NoServerEnv(gym.Env):
@@ -70,6 +83,48 @@ class ResidualPolicyTests(unittest.TestCase):
             before = model.policy.action_net(model.policy.mlp_extractor.forward_actor(model.policy.extract_features(obs)))
             after = loaded.policy.action_net(loaded.policy.mlp_extractor.forward_actor(loaded.policy.extract_features(obs)))
         self.assertTrue(torch.allclose(before, after))
+
+    def test_saved_checkpoints_report_matching_arch_and_lr_bounds(self):
+        with tempfile.TemporaryDirectory() as folder:
+            res_path = os.path.join(folder, "res")
+            mlp_path = os.path.join(folder, "mlp")
+            MaskablePPO(ResidualMaskablePolicy, _NoServerEnv(), policy_kwargs=dict(width=64, blocks=1), n_steps=8, batch_size=8).save(res_path)
+            MaskablePPO("MlpPolicy", _NoServerEnv(), policy_kwargs=dict(net_arch=dict(pi=[64], vf=[64])), n_steps=8, batch_size=8).save(mlp_path)
+
+            self.assertEqual("resmlp", read_checkpoint_schedule_metadata(res_path + ".zip").arch)
+            self.assertEqual("mlp", read_checkpoint_schedule_metadata(mlp_path + ".zip").arch)
+
+        self.assertEqual((MLP_INITIAL_LEARNING_RATE, MLP_FINAL_LEARNING_RATE), learning_rate_bounds_for_arch("mlp"))
+        self.assertEqual((RESMLP_INITIAL_LEARNING_RATE, RESMLP_FINAL_LEARNING_RATE), learning_rate_bounds_for_arch("resmlp"))
+        self.assertLess(RESMLP_INITIAL_LEARNING_RATE, MLP_INITIAL_LEARNING_RATE)
+        self.assertGreater(TARGET_KL, 0.0)
+        self.assertLessEqual(TARGET_KL, 0.02)
+
+    def test_export_onnx_handles_both_mlp_and_resmlp_with_layernorm(self):
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "export_onnx.py")
+        with tempfile.TemporaryDirectory() as folder:
+            for bot_type, policy_cls, kwargs in (
+                ("RL-test-mlp", "MlpPolicy", dict(net_arch=dict(pi=[64], vf=[64]))),
+                ("RL-test-resmlp", ResidualMaskablePolicy, dict(width=64, blocks=1)),
+            ):
+                model = MaskablePPO(policy_cls, _NoServerEnv(), policy_kwargs=kwargs, n_steps=8, batch_size=8)
+                model.save(os.path.join(folder, f"{bot_type}_best"))
+
+                proc = subprocess.run(
+                    [sys.executable, script, "--bot-type", bot_type],
+                    cwd=folder,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(0, proc.returncode, msg=f"{bot_type} export failed:\n{proc.stdout}\n{proc.stderr}")
+                self.assertNotIn("Failed to convert the model", proc.stderr + proc.stdout)
+
+                onnx_path = os.path.join(folder, f"{bot_type}.onnx")
+                self.assertTrue(os.path.isfile(onnx_path))
+                exported = onnx.load(onnx_path)
+                onnx.checker.check_model(exported)
+                opsets = {imp.domain: imp.version for imp in exported.opset_import}
+                self.assertGreaterEqual(opsets.get("", 0), 17)
 
 
 class PlayerCountTests(unittest.TestCase):

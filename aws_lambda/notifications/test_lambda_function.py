@@ -126,6 +126,60 @@ class TestNotificationsLambda(unittest.TestCase):
         self.assertEqual(res["statusCode"], 200)
         self.assertEqual(mock_send.call_count, 1)
 
+    @patch.object(fn, "send_email", return_value=True)
+    def test_new_best_model_sends_metrics_delta_and_escapes_html(self, mock_send) -> None:
+        payload = {
+            "BotType": "RL-8",
+            "Timesteps": 1_200_000,
+            "MeanMargin": 12.5,
+            "PreviousMeanMargin": -3.25,
+            "WinRate": 0.425,
+            "Episodes": 80,
+            "Opponents": ["RL-6", "Default"],
+            "S3Prefix": "s3://imperial2030-rl-training/models/RL-8/best/",
+            "OnnxExported": True,
+            "InstanceType": "c7g.4xlarge <spot>",
+            "ElapsedMinutes": 47.3,
+        }
+        res = fn.lambda_handler(_make_event("/api/NewBestModel", payload), None)
+
+        self.assertEqual(res["statusCode"], 200)
+        mock_send.assert_called_once()
+        to_addr, subject, html_body = mock_send.call_args.args
+        self.assertEqual(to_addr, "admin@example.com")
+        self.assertIn("RL-8", subject)
+        self.assertIn("+12.50", subject)
+        self.assertIn("42.5%", subject)
+        self.assertIn("1,200,000", subject)
+        self.assertIn("delta +15.75", html_body)
+        self.assertIn("s3://imperial2030-rl-training/models/RL-8/best/", html_body)
+        self.assertIn("c7g.4xlarge &lt;spot&gt;", html_body)
+        self.assertIn("Yes", html_body)
+
+    @patch.object(fn, "send_email", return_value=True)
+    def test_training_status_sends_escaped_log_tail(self, mock_send) -> None:
+        payload = {
+            "BotType": "RL-8",
+            "Status": "Interrupted",
+            "Reason": "Spot 2-minute notice",
+            "Timesteps": 5_400_000,
+            "BestMeanMargin": 18.25,
+            "S3Prefix": "s3://bucket/models/RL-8/",
+            "InstanceType": "c7g.4xlarge",
+            "ElapsedMinutes": 182.5,
+            "LogTail": "line1\n<script>bad</script>",
+        }
+        res = fn.lambda_handler(_make_event("/api/TrainingStatus", payload), None)
+
+        self.assertEqual(res["statusCode"], 200)
+        mock_send.assert_called_once()
+        to_addr, subject, html_body = mock_send.call_args.args
+        self.assertEqual(to_addr, "admin@example.com")
+        self.assertIn("RL-8 training Interrupted", subject)
+        self.assertIn("Spot 2-minute notice", html_body)
+        self.assertIn("&lt;script&gt;bad&lt;/script&gt;", html_body)
+        self.assertNotIn("<script>", html_body)
+
 
 if __name__ == "__main__":
     unittest.main()

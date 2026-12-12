@@ -61,6 +61,7 @@
   <data name="Source_Heading" xml:space="preserve"><value>Пра гэтыя правілы</value></data>
   <data name="Source_Body" xml:space="preserve"><value>Гэта кароткі выклад механік у тым выглядзе, у якім іх рэалізуе гэты сервер, напісаны паводле афіцыйнай кнігі правілаў Imperial 2030 Мака Гердтса. Ён не замяняе кнігу правілаў і абмінае шмат дэталяў і асаблівых выпадкаў.</value></data>
   <data name="Source_Distinction" xml:space="preserve"><value>Imperial 2030 — асобная, перабалансаваная гульня ў параўнанні з ранейшай «Imperial»: тут гэтыя шэсць нацыяў, а не еўрапейскія дзяржавы арыгінала. Не ўсе правілы «Imperial» тут дзейнічаюць.</value></data>
+  <data name="Source_Disclaimer" xml:space="preserve"><value>Неафіцыйны некамерцыйны фан-праект. Не звязаны з Макам Гердтсам ці выдаўцамі Imperial 2030 і не падтрымліваецца імі. Усе правы на настольную гульню Imperial 2030 належаць іх праваўладальнікам.</value></data>
 
   <data name="BackToLobby" xml:space="preserve"><value>Вярнуцца ў лобі</value></data>
 </root>

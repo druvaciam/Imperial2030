@@ -177,6 +177,31 @@ class TrainingScheduleTests(unittest.TestCase):
         schedule.value = 2e-5
         self.assertEqual(2e-5, schedule(0.1))
 
+    def test_checkpoint_metadata_detects_resmlp_and_mlp_architectures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            resmlp_path = Path(directory) / "RL-7.zip"
+            with ZipFile(resmlp_path, "w") as checkpoint:
+                checkpoint.writestr("data", json.dumps({
+                    "num_timesteps": 200_000,
+                    "policy_class": {
+                        "__module__": "residual_policy",
+                        "__init__": "<function ResidualMaskablePolicy.__init__ at 0x0>",
+                    },
+                }))
+
+            mlp_path = Path(directory) / "RL-6.zip"
+            with ZipFile(mlp_path, "w") as checkpoint:
+                checkpoint.writestr("data", json.dumps({
+                    "num_timesteps": 200_000,
+                    "policy_class": {
+                        "__module__": "sb3_contrib.common.maskable.policies",
+                        "__init__": "<function MaskableActorCriticPolicy.__init__ at 0x0>",
+                    },
+                }))
+
+            self.assertEqual("resmlp", read_checkpoint_schedule_metadata(resmlp_path).arch)
+            self.assertEqual("mlp", read_checkpoint_schedule_metadata(mlp_path).arch)
+
 
 if __name__ == "__main__":
     unittest.main()

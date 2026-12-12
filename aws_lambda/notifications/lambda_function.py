@@ -1,8 +1,10 @@
 """AWS Lambda email notification handler for Imperial 2030.
 
-Drop-in replacement for Imperial2030.Functions (Azure Functions):
+Drop-in replacement for Imperial2030.Functions (Azure Functions), plus RL training alerts:
   - POST /api/GameStarted
   - POST /api/GameFinished
+  - POST /api/NewBestModel
+  - POST /api/TrainingStatus
 Authenticated via the `x-functions-key` header (constant-time compare against
 `NOTIFICATION_API_KEY` environment variable).
 """
@@ -31,6 +33,8 @@ SMTP_TIMEOUT_SECONDS = 15
 
 ROUTE_GAME_STARTED = "/api/gamestarted"
 ROUTE_GAME_FINISHED = "/api/gamefinished"
+ROUTE_NEW_BEST_MODEL = "/api/newbestmodel"
+ROUTE_TRAINING_STATUS = "/api/trainingstatus"
 API_KEY_HEADER = "x-functions-key"
 
 
@@ -224,6 +228,120 @@ def _handle_game_finished(data: dict[str, Any]) -> dict[str, Any]:
     return _json_response(200, "GameFinished processed.")
 
 
+def _format_float(value: Any, fmt: str = "+.2f") -> str:
+    if value is None:
+        return "n/a"
+    try:
+        return format(float(value), fmt)
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _format_int(value: Any) -> str:
+    if value is None:
+        return "0"
+    try:
+        return f"{int(value):,}"
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _handle_new_best_model(data: dict[str, Any]) -> dict[str, Any]:
+    bot_type = str(_get_field(data, "BotType", "RL") or "RL")
+    timesteps = _get_field(data, "Timesteps", 0)
+    mean_margin = _get_field(data, "MeanMargin")
+    previous_margin = _get_field(data, "PreviousMeanMargin")
+    win_rate = _get_field(data, "WinRate")
+    episodes = _get_field(data, "Episodes", 0)
+    opponents = _get_field(data, "Opponents", [])
+    s3_prefix = str(_get_field(data, "S3Prefix", "") or "")
+    onnx_exported = bool(_get_field(data, "OnnxExported", False))
+    instance_type = str(_get_field(data, "InstanceType", "") or "")
+    elapsed_minutes = _get_field(data, "ElapsedMinutes")
+
+    margin_str = _format_float(mean_margin, "+.2f")
+    win_pct = (
+        f"{float(win_rate) * 100:.1f}%"
+        if win_rate is not None
+        else "n/a"
+    )
+    delta_str = ""
+    if mean_margin is not None and previous_margin is not None:
+        try:
+            delta = float(mean_margin) - float(previous_margin)
+            delta_str = f" (prev {_format_float(previous_margin, '+.2f')}, delta {delta:+.2f})"
+        except (TypeError, ValueError):
+            delta_str = ""
+
+    subject = (
+        f"Imperial 2030 RL: New best {bot_type} "
+        f"(margin {margin_str}, win {win_pct} @ {_format_int(timesteps)} steps)"
+    )
+    rows = [
+        f"<h1>New Best Model: {_esc(bot_type)}</h1>",
+        f"<p><strong>Timesteps:</strong> {_esc(_format_int(timesteps))}</p>",
+        f"<p><strong>Mean Margin:</strong> {_esc(margin_str)}{_esc(delta_str)}</p>",
+        f"<p><strong>Win Rate:</strong> {_esc(win_pct)} ({_esc(episodes)} eval games)</p>",
+        f"<p><strong>Opponents:</strong> {_esc_join(opponents)}</p>",
+        f"<p><strong>ONNX Exported:</strong> {'Yes' if onnx_exported else 'No'}</p>",
+    ]
+    if s3_prefix:
+        rows.append(f"<p><strong>S3 Location:</strong> <code>{_esc(s3_prefix)}</code></p>")
+    if instance_type:
+        rows.append(f"<p><strong>Host:</strong> {_esc(instance_type)}</p>")
+    if elapsed_minutes is not None:
+        rows.append(f"<p><strong>Elapsed:</strong> {_esc(_format_float(elapsed_minutes, '.1f'))} min</p>")
+
+    html_content = "".join(rows)
+    admin_email = os.environ.get("ADMIN_EMAIL", "").strip()
+    if admin_email:
+        send_email(admin_email, subject, html_content)
+    else:
+        logger.warning("ADMIN_EMAIL is not configured; skipping NewBestModel notification.")
+
+    return _json_response(200, "NewBestModel processed.")
+
+
+def _handle_training_status(data: dict[str, Any]) -> dict[str, Any]:
+    bot_type = str(_get_field(data, "BotType", "RL") or "RL")
+    status = str(_get_field(data, "Status", "Finished") or "Finished")
+    reason = str(_get_field(data, "Reason", "") or "")
+    timesteps = _get_field(data, "Timesteps")
+    best_margin = _get_field(data, "BestMeanMargin")
+    s3_prefix = str(_get_field(data, "S3Prefix", "") or "")
+    instance_type = str(_get_field(data, "InstanceType", "") or "")
+    elapsed_minutes = _get_field(data, "ElapsedMinutes")
+    log_tail = str(_get_field(data, "LogTail", "") or "")
+
+    subject = f"Imperial 2030 RL: {bot_type} training {status}"
+    rows = [
+        f"<h1>Training {_esc(status)}: {_esc(bot_type)}</h1>",
+    ]
+    if reason:
+        rows.append(f"<p><strong>Reason:</strong> {_esc(reason)}</p>")
+    if timesteps is not None:
+        rows.append(f"<p><strong>Timesteps:</strong> {_esc(_format_int(timesteps))}</p>")
+    if best_margin is not None:
+        rows.append(f"<p><strong>Best Mean Margin:</strong> {_esc(_format_float(best_margin, '+.2f'))}</p>")
+    if instance_type:
+        rows.append(f"<p><strong>Host:</strong> {_esc(instance_type)}</p>")
+    if elapsed_minutes is not None:
+        rows.append(f"<p><strong>Elapsed:</strong> {_esc(_format_float(elapsed_minutes, '.1f'))} min</p>")
+    if s3_prefix:
+        rows.append(f"<p><strong>S3 Location:</strong> <code>{_esc(s3_prefix)}</code></p>")
+    if log_tail:
+        rows.append(f"<p><strong>Log Tail:</strong></p><pre>{_esc(log_tail)}</pre>")
+
+    html_content = "".join(rows)
+    admin_email = os.environ.get("ADMIN_EMAIL", "").strip()
+    if admin_email:
+        send_email(admin_email, subject, html_content)
+    else:
+        logger.warning("ADMIN_EMAIL is not configured; skipping TrainingStatus notification.")
+
+    return _json_response(200, "TrainingStatus processed.")
+
+
 def lambda_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     """AWS Lambda Function URL (payload v2.0) entrypoint."""
     expected_key = os.environ.get("NOTIFICATION_API_KEY", "")
@@ -237,7 +355,12 @@ def lambda_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         return _json_response(405, "Method Not Allowed.")
 
     raw_path = (event.get("rawPath") or http_info.get("path") or "").rstrip("/").lower()
-    if raw_path not in (ROUTE_GAME_STARTED, ROUTE_GAME_FINISHED):
+    if raw_path not in (
+        ROUTE_GAME_STARTED,
+        ROUTE_GAME_FINISHED,
+        ROUTE_NEW_BEST_MODEL,
+        ROUTE_TRAINING_STATUS,
+    ):
         return _json_response(404, "Not Found.")
 
     try:
@@ -252,8 +375,14 @@ def lambda_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         if raw_path == ROUTE_GAME_STARTED:
             logger.info("GameStarted Lambda handler processing request.")
             return _handle_game_started(data)
-        logger.info("GameFinished Lambda handler processing request.")
-        return _handle_game_finished(data)
+        if raw_path == ROUTE_GAME_FINISHED:
+            logger.info("GameFinished Lambda handler processing request.")
+            return _handle_game_finished(data)
+        if raw_path == ROUTE_NEW_BEST_MODEL:
+            logger.info("NewBestModel Lambda handler processing request.")
+            return _handle_new_best_model(data)
+        logger.info("TrainingStatus Lambda handler processing request.")
+        return _handle_training_status(data)
     except Exception:
         logger.exception("Unhandled error in notifications Lambda.")
         return _json_response(500, "Internal Server Error.")

@@ -73,9 +73,9 @@ class EvalRecord:
     opponents: list         # the suite it was measured against
 
 
-def evaluation_opponents(bot_type: str) -> tuple[str, ...]:
+def evaluation_opponents(bot_type: str, exclude: tuple[str, ...] | list[str] = ()) -> tuple[str, ...]:
     """The fixed suite a bot is measured against: every earlier RL generation and the Default bot."""
-    earlier = previous_rl_opponents(bot_type)
+    earlier = previous_rl_opponents(bot_type, exclude=exclude)
     return earlier + (_HEURISTIC_ANCHOR,) if earlier else _FIRST_GENERATION_SUITE
 
 

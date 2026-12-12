@@ -55,6 +55,7 @@ class CheckpointScheduleMetadata:
     learn_start_timesteps: int | None
     saved_entropy: float | None
     saved_learning_rate: float | None
+    arch: str = "mlp"
 
 
 @dataclass
@@ -81,6 +82,19 @@ def _optional_float(payload: dict, key: str) -> float | None:
     return float(value)
 
 
+def _detect_checkpoint_arch(payload: dict) -> str:
+    """Infer whether an SB3 checkpoint uses the residual MLP or default MLP policy."""
+    policy_class = payload.get("policy_class")
+    if isinstance(policy_class, dict):
+        if policy_class.get("__module__") == "residual_policy":
+            return "resmlp"
+        if "ResidualMaskablePolicy" in str(policy_class.get("__init__", "")):
+            return "resmlp"
+    elif isinstance(policy_class, str) and "ResidualMaskablePolicy" in policy_class:
+        return "resmlp"
+    return "mlp"
+
+
 def read_checkpoint_schedule_metadata(path: str | Path) -> CheckpointScheduleMetadata:
     """Read schedule inputs from an SB3 checkpoint without importing Stable-Baselines3."""
 
@@ -93,6 +107,7 @@ def read_checkpoint_schedule_metadata(path: str | Path) -> CheckpointScheduleMet
         learn_start_timesteps=_optional_int(payload, "_num_timesteps_at_start"),
         saved_entropy=_optional_float(payload, "ent_coef"),
         saved_learning_rate=_optional_float(payload, "learning_rate"),
+        arch=_detect_checkpoint_arch(payload),
     )
 
 

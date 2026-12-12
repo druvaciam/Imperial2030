@@ -47,13 +47,18 @@ onnx_policy = OnnxablePolicy(model.policy)
 obs_dim = model.observation_space.shape[0]
 dummy_input = torch.randn(1, obs_dim)
 
+# Opset 18 matches PyTorch's dynamo ONNX exporter default and supports LayerNormalization
+# (introduced in opset 17, required by ResidualMaskablePolicy / --arch resmlp).
+# Server uses Microsoft.ML.OnnxRuntime 1.28.0, which natively supports opset 18+.
+ONNX_OPSET_VERSION = 18
+
 onnx_path = f"{args.bot_type}.onnx"
 print(f"Exporting ONNX model to {onnx_path}...")
 torch.onnx.export(
     onnx_policy,
     dummy_input,
     onnx_path,
-    opset_version=14,
+    opset_version=ONNX_OPSET_VERSION,
     input_names=["input"],
     output_names=["output"],
     dynamic_axes={"input": {0: "batch_size"}, "output": {0: "batch_size"}}

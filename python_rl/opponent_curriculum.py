@@ -54,11 +54,12 @@ def choose_episode_opponents(
     return list(primary_seats)
 
 
-def previous_rl_opponents(bot_type: str) -> tuple[str, ...]:
+def previous_rl_opponents(bot_type: str, exclude: tuple[str, ...] | list[str] = ()) -> tuple[str, ...]:
     """Return canonical earlier RL generations, never the target or a future model.
 
     ``RL`` is the original generation. Consequently RL-4 may train against RL, RL-2 and RL-3,
-    while the original RL model has no earlier learned opponent.
+    while the original RL model has no earlier learned opponent. Any names in ``exclude``
+    (case-insensitive) are omitted so a generation can skip an unexported predecessor.
     """
 
     normalized = bot_type.strip().upper()
@@ -73,16 +74,18 @@ def previous_rl_opponents(bot_type: str) -> tuple[str, ...]:
     if target_generation < 2:
         return ()
 
-    return ("RL",) + tuple(f"RL-{generation}" for generation in range(2, target_generation))
+    excluded = {name.strip().upper() for name in exclude if name and name.strip()}
+    candidates = ("RL",) + tuple(f"RL-{generation}" for generation in range(2, target_generation))
+    return tuple(bot for bot in candidates if bot.upper() not in excluded)
 
 
 class OpponentCurriculum:
     """Selects an opponent pool from normalized cumulative training progress."""
 
-    def __init__(self, bot_type: str):
+    def __init__(self, bot_type: str, exclude: tuple[str, ...] | list[str] = ()):
         stages = list(_HEURISTIC_STAGES)
         pool = list(stages[-1][1])
-        earlier_rl = previous_rl_opponents(bot_type)
+        earlier_rl = previous_rl_opponents(bot_type, exclude=exclude)
 
         if len(earlier_rl) == 1:
             rl_thresholds = (_RL_START_PROGRESS,)

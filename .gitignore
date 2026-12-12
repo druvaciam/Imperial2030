@@ -119,3 +119,7 @@ Tests/TestArtifacts/
 # The SQL Server deployment: its secrets (created on the server) and the built game image
 deploy/**/.env
 deploy/**/*.tar
+
+# Load tester cached JWT tokens and generated reports
+tools/LoadTester/.tokens.json
+tools/LoadTester/reports/
