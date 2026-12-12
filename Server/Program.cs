@@ -149,6 +149,9 @@ builder.Services.AddSingleton<Imperial2030.Server.Services.UserExistenceCache>()
 // AddBot and every anonymous hit on the available-bots endpoint.
 builder.Services.AddSingleton<Imperial2030.Server.Services.BotTypeCatalog>();
 
+// Serializes concurrent mutating requests targeting the same gameId (lobby joins, battle responses, bot turns).
+builder.Services.AddSingleton<Imperial2030.Server.Services.GameLockManager>();
+
 builder.Services.AddAuthentication(options =>
 {
     options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;

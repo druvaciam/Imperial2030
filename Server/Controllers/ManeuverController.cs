@@ -23,15 +23,17 @@ public class ManeuverController : ControllerBase
     private readonly IHubContext<Imperial2030.Server.Hubs.GameHub> _hubContext;
     private readonly Imperial2030.Server.Services.BotService _botService;
     private readonly ILogger<ManeuverController> _logger;
+    private readonly Imperial2030.Server.Services.GameLockManager _gameLocks;
 
-    // logger is optional so the many direct `new ManeuverController(...)` constructions in Tests/ keep
-    // working; DI supplies the real one in production.
-    public ManeuverController(ApplicationDbContext context, IHubContext<Imperial2030.Server.Hubs.GameHub> hubContext, Imperial2030.Server.Services.BotService botService, ILogger<ManeuverController>? logger = null)
+    // logger and gameLocks are optional so the many direct `new ManeuverController(...)` constructions in
+    // Tests/ keep working; DI supplies the real ones in production.
+    public ManeuverController(ApplicationDbContext context, IHubContext<Imperial2030.Server.Hubs.GameHub> hubContext, Imperial2030.Server.Services.BotService botService, ILogger<ManeuverController>? logger = null, Imperial2030.Server.Services.GameLockManager? gameLocks = null)
     {
         _context = context;
         _hubContext = hubContext;
         _botService = botService;
         _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<ManeuverController>.Instance;
+        _gameLocks = gameLocks ?? Imperial2030.Server.Services.GameLockManager.Shared;
     }
 
     private Task<Game?> LoadGame(Guid gameId) => _context.LoadGameGraphAsync(gameId);
@@ -59,6 +61,8 @@ public class ManeuverController : ControllerBase
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (userId == null) return Unauthorized();
 
+        using var gameLock = await _gameLocks.AcquireAsync(gameId);
+
         var game = await LoadGame(gameId);
         if (game == null) return NotFound();
         if (ForbidUnlessActiveGovernment(game, userId) is { } forbidden) return forbidden;
@@ -83,6 +87,8 @@ public class ManeuverController : ControllerBase
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (userId == null) return Unauthorized();
 
+        using var gameLock = await _gameLocks.AcquireAsync(gameId);
+
         var game = await LoadGame(gameId);
         if (game == null) return NotFound();
         if (ForbidUnlessActiveGovernment(game, userId) is { } forbidden) return forbidden;
@@ -105,6 +111,8 @@ public class ManeuverController : ControllerBase
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (userId == null) return Unauthorized();
 
+        using var gameLock = await _gameLocks.AcquireAsync(gameId);
+
         var game = await LoadGame(gameId);
         if (game == null) return NotFound();
         if (ForbidUnlessActiveGovernment(game, userId) is { } forbidden) return forbidden;
@@ -126,6 +134,8 @@ public class ManeuverController : ControllerBase
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (userId == null) return Unauthorized();
 
+        using var gameLock = await _gameLocks.AcquireAsync(gameId);
+
         var game = await LoadGame(gameId);
         if (game == null) return NotFound();
         if (ForbidUnlessActiveGovernment(game, userId) is { } forbidden) return forbidden;
@@ -143,6 +153,8 @@ public class ManeuverController : ControllerBase
     {
         var userId = HttpContext?.User?.FindFirstValue(ClaimTypes.NameIdentifier);
         if (userId == null) return Unauthorized();
+
+        using var gameLock = await _gameLocks.AcquireAsync(gameId);
 
         var game = await LoadGame(gameId);
         if (game == null) return NotFound();
@@ -164,6 +176,7 @@ public class ManeuverController : ControllerBase
         try
         {
             var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            using var gameLock = await _gameLocks.AcquireAsync(gameId);
             var game = await LoadGame(gameId);
             if (game == null) return NotFound();
             if (userId == null || ForbidUnlessActiveGovernment(game, userId) is { }) return Forbid();
@@ -187,6 +200,8 @@ public class ManeuverController : ControllerBase
     {
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (userId == null) return Unauthorized();
+
+        using var gameLock = await _gameLocks.AcquireAsync(gameId);
 
         var game = await LoadGame(gameId);
         if (game == null) return NotFound();
@@ -218,7 +233,16 @@ public class ManeuverController : ControllerBase
         // The aggressor's maneuver resumes once the battle is closed; flags are settled at its phase end.
         if (result.BattleClosed) ManeuverEngine.TryAutoAdvanceManeuver(_context, game, result.AggressorNation);
 
-        await _context.SaveChangesAsync();
+        try
+        {
+            await _context.SaveChangesAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // Defense-in-depth if another process updated the same battle row concurrently.
+            return Conflict("Battle state changed concurrently. Please refresh and try again.");
+        }
+
         await Broadcast(gameId);
         if (game.PendingBattleDefenders.Any()) _botService.TriggerBotTurn(gameId);
         return Ok();

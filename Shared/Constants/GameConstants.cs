@@ -13,6 +13,10 @@ public static class GameConstants
     // has to truncate to fit) can't drift out of sync with the column and start failing inserts.
     public const int MaxGameNameLength = 50;
 
+    // Imperial-2030-Rules.pdf p.4: "2 to 6 players" (6 nation flag cards).
+    public const int MinPlayers = 2;
+    public const int MaxPlayers = 6;
+
     // A nation reaching this many power points ends the game immediately (Imperial 2030 rules, "Object of
     // the Game / End of the Game"), and it is also the top of the scoring track, so power is clamped here.
     public const int MaxPowerPoints = 25;

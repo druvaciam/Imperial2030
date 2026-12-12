@@ -30,10 +30,11 @@ public class GamesController : ControllerBase
     private readonly Imperial2030.Server.Services.INotificationService _notificationService;
     private readonly ILogger<GamesController> _logger;
     private readonly Imperial2030.Server.Services.BotTypeCatalog _botTypeCatalog;
+    private readonly Imperial2030.Server.Services.GameLockManager _gameLocks;
 
-    // logger is optional so the many direct `new GamesController(...)` constructions in Tests/ keep
-    // working; DI supplies the real one in production.
-    public GamesController(ApplicationDbContext context, UserManager<ApplicationUser> userManager, IHubContext<Imperial2030.Server.Hubs.GameHub> hubContext, Imperial2030.Server.Services.PresenceTracker presenceTracker, Imperial2030.Server.Services.BotService botService, Imperial2030.Server.Services.INotificationService notificationService, ILogger<GamesController>? logger = null, Imperial2030.Server.Services.BotTypeCatalog? botTypeCatalog = null)
+    // logger, botTypeCatalog, and gameLocks are optional so the many direct `new GamesController(...)`
+    // constructions in Tests/ keep working; DI supplies the real ones in production.
+    public GamesController(ApplicationDbContext context, UserManager<ApplicationUser> userManager, IHubContext<Imperial2030.Server.Hubs.GameHub> hubContext, Imperial2030.Server.Services.PresenceTracker presenceTracker, Imperial2030.Server.Services.BotService botService, Imperial2030.Server.Services.INotificationService notificationService, ILogger<GamesController>? logger = null, Imperial2030.Server.Services.BotTypeCatalog? botTypeCatalog = null, Imperial2030.Server.Services.GameLockManager? gameLocks = null)
     {
         _context = context;
         _userManager = userManager;
@@ -43,6 +44,7 @@ public class GamesController : ControllerBase
         _notificationService = notificationService;
         _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<GamesController>.Instance;
         _botTypeCatalog = botTypeCatalog ?? new Imperial2030.Server.Services.BotTypeCatalog();
+        _gameLocks = gameLocks ?? Imperial2030.Server.Services.GameLockManager.Shared;
     }
 
     private static string EscapeLikePattern(string value) =>
@@ -297,6 +299,8 @@ public class GamesController : ControllerBase
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (userId == null) return Unauthorized();
 
+        using var gameLock = await _gameLocks.AcquireAsync(gameId);
+
         var game = await _context.Games.Include(g => g.Players).FirstOrDefaultAsync(g => g.Id == gameId);
         if (game == null) return NotFound();
 
@@ -338,6 +342,8 @@ public class GamesController : ControllerBase
     {
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (userId == null) return Unauthorized();
+
+        using var gameLock = await _gameLocks.AcquireAsync(gameId);
 
         var game = await _context.LoadGameGraphAsync(gameId);
 
@@ -415,6 +421,8 @@ public class GamesController : ControllerBase
     {
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (userId == null) return Unauthorized();
+
+        using var gameLock = await _gameLocks.AcquireAsync(gameId);
 
         var game = await _context.LoadGameGraphAsync(gameId);
 
@@ -879,6 +887,8 @@ public class GamesController : ControllerBase
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (userId == null) return Unauthorized();
 
+        using var gameLock = await _gameLocks.AcquireAsync(gameId);
+
         var game = await _context.Games.Include(g => g.Players).FirstOrDefaultAsync(g => g.Id == gameId);
         if (game == null) return NotFound();
         if (game.Status != GameStatus.Lobby) return BadRequest("Game must be in lobby.");
@@ -925,6 +935,8 @@ public class GamesController : ControllerBase
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (userId == null) return Unauthorized();
 
+        using var gameLock = await _gameLocks.AcquireAsync(gameId);
+
         var game = await _context.Games.Include(g => g.Players).FirstOrDefaultAsync(g => g.Id == gameId);
         if (game == null) return NotFound();
         if (game.Status != GameStatus.Lobby) return BadRequest("Game must be in lobby.");
@@ -948,39 +960,54 @@ public class GamesController : ControllerBase
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (userId == null) return Unauthorized();
 
+        using var gameLock = await _gameLocks.AcquireAsync(gameId);
+
         var gameCheck = await _context.Games.Include(g => g.Players).FirstOrDefaultAsync(g => g.Id == gameId);
         if (gameCheck == null) return NotFound();
         var playerCheck = gameCheck.Players.FirstOrDefault(p => p.UserId == userId);
         if (playerCheck == null) return BadRequest("You are not in this game.");
         if (!playerCheck.IsHost) return Forbid();
-        if (gameCheck.Players.Count < 2) return BadRequest("Need at least 2 players to start.");
+        if (gameCheck.Players.Count < GameConstants.MinPlayers) return BadRequest($"Need at least {GameConstants.MinPlayers} players to start.");
+        int allowedMax = Math.Min(GameConstants.MaxPlayers, gameCheck.MaxPlayers > 0 ? gameCheck.MaxPlayers : GameConstants.MaxPlayers);
+        if (gameCheck.Players.Count > allowedMax) return BadRequest($"Cannot start a game with {gameCheck.Players.Count} players (maximum is {allowedMax}).");
         if (gameCheck.Status != GameStatus.Lobby) return BadRequest("Game is not in lobby state.");
 
-        // Atomically transition the game out of Lobby state to prevent concurrent StartGame requests
+        Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction = null;
         if (_context.Database.IsRelational())
         {
-            var rowsUpdated = await _context.Games
-                .Where(g => g.Id == gameId && g.Status == GameStatus.Lobby)
-                .ExecuteUpdateAsync(s => s.SetProperty(g => g.Status, GameStatus.InProgress));
-
-            if (rowsUpdated == 0) return BadRequest("Game is already starting or not in lobby state.");
+            transaction = await _context.Database.BeginTransactionAsync();
         }
-        else
-        {
-            gameCheck.Status = GameStatus.InProgress;
-            await _context.SaveChangesAsync();
-        }
-
-        // Ensure the tracked entity knows about this change for later saves
-        gameCheck.Status = GameStatus.InProgress;
 
         try
         {
+            // Atomically transition the game out of Lobby state to prevent concurrent StartGame requests
+            if (_context.Database.IsRelational())
+            {
+                var rowsUpdated = await _context.Games
+                    .Where(g => g.Id == gameId && g.Status == GameStatus.Lobby)
+                    .ExecuteUpdateAsync(s => s.SetProperty(g => g.Status, GameStatus.InProgress));
+
+                if (rowsUpdated == 0)
+                {
+                    if (transaction != null) await transaction.RollbackAsync();
+                    return BadRequest("Game is already starting or not in lobby state.");
+                }
+            }
+
+            // Ensure the tracked entity knows about this change for later saves
+            gameCheck.Status = GameStatus.InProgress;
+
             // Deals the flag cards and starting bonds, assigns governments and the investor card, and logs
             // the deal on the StartGame action - which is what lets the game be set up again from its log.
             var started = GameLifecycle.Start(_context, gameCheck, forcedDistribution: null, User.Identity?.Name ?? GameConstants.SystemPlayerName);
-            if (!started.Ok) return BadRequest(started.Error);
+            if (!started.Ok)
+            {
+                gameCheck.Status = GameStatus.Lobby;
+                if (transaction != null) await transaction.RollbackAsync();
+                return BadRequest(started.Error);
+            }
             await _context.SaveChangesAsync();
+            if (transaction != null) await transaction.CommitAsync();
 
             // Fire notification after starting the game
             _ = _notificationService.NotifyGameStartedAsync(gameCheck);
@@ -995,8 +1022,17 @@ public class GamesController : ControllerBase
         }
         catch (Exception ex)
         {
+            gameCheck.Status = GameStatus.Lobby;
+            if (transaction != null)
+            {
+                try { await transaction.RollbackAsync(); } catch { }
+            }
             _logger.LogError(ex, "StartGame failed for game {GameId}", gameId);
             return StatusCode(500, ErrorResponses.Internal(HttpContext?.TraceIdentifier));
+        }
+        finally
+        {
+            if (transaction != null) await transaction.DisposeAsync();
         }
     }
 
@@ -1010,6 +1046,8 @@ public class GamesController : ControllerBase
     {
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (userId == null) return Unauthorized();
+
+        using var gameLock = await _gameLocks.AcquireAsync(gameId);
 
         var game = await _context.LoadGameGraphAsync(gameId);
 
@@ -1055,6 +1093,8 @@ public class GamesController : ControllerBase
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (userId == null) return Unauthorized();
 
+        using var gameLock = await _gameLocks.AcquireAsync(gameId);
+
         var game = await _context.LoadGameGraphAsync(gameId);
 
         if (game == null) return NotFound();
@@ -1081,6 +1121,8 @@ public class GamesController : ControllerBase
     {
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (userId == null) return Unauthorized();
+
+        using var gameLock = await _gameLocks.AcquireAsync(gameId);
 
         var game = await _context.LoadGameGraphAsync(gameId);
 
@@ -1131,6 +1173,8 @@ public class GamesController : ControllerBase
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (userId == null) return Unauthorized();
 
+        using var gameLock = await _gameLocks.AcquireAsync(gameId);
+
         var game = await _context.LoadGameGraphAsync(gameId);
 
         if (game == null) return NotFound();
@@ -1155,6 +1199,8 @@ public class GamesController : ControllerBase
     {
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (userId == null) return Unauthorized();
+
+        using var gameLock = await _gameLocks.AcquireAsync(gameId);
 
         var game = await _context.LoadGameGraphAsync(gameId);
 
@@ -1184,6 +1230,8 @@ public class GamesController : ControllerBase
     {
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (userId == null) return Unauthorized();
+
+        using var gameLock = await _gameLocks.AcquireAsync(gameId);
 
         var game = await _context.LoadGameGraphAsync(gameId);
 
@@ -1236,6 +1284,8 @@ public class GamesController : ControllerBase
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (userId == null) return Unauthorized();
 
+        using var gameLock = await _gameLocks.AcquireAsync(gameId);
+
         var game = await _context.LoadGameGraphAsync(gameId);
 
         if (game == null) return NotFound();
@@ -1259,6 +1309,8 @@ public class GamesController : ControllerBase
     [HttpPost("{gameId}/swissbank-response")]
     public async Task<IActionResult> SwissBankResponse(Guid gameId, [FromBody] SwissBankResponseRequest request)
     {
+        using var gameLock = await _gameLocks.AcquireAsync(gameId);
+
         var game = await _context.LoadGameGraphAsync(gameId);
 
         if (game == null) return NotFound();
@@ -1270,7 +1322,15 @@ public class GamesController : ControllerBase
         var result = InvestorEngine.RespondToSwissBank(_context, game, responder, request.ForceStop);
         if (!result.Ok) return BadRequest(result.Error);
 
-        await _context.SaveChangesAsync();
+        try
+        {
+            await _context.SaveChangesAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict("Swiss Bank state changed concurrently. Please refresh and try again.");
+        }
+
         await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
         await _hubContext.Clients.Group(gameId.ToString()).SendAsync("ShowToast", ToastBuilder.BuildSwissBankToast(result.ResponderName, result.Nation, isForceStop: result.ForcedStop), false);
         _botService.TriggerBotTurn(gameId);
@@ -1281,6 +1341,7 @@ public class GamesController : ControllerBase
     public async Task<IActionResult> TogglePause(Guid gameId)
     {
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        using var gameLock = await _gameLocks.AcquireAsync(gameId);
         var game = await _context.LoadGameGraphAsync(gameId);
 
         if (game == null) return NotFound("Game not found.");
