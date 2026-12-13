@@ -689,12 +689,18 @@ if __name__ == "__main__":
             env = self._env_for_evaluation()
             results = []
             for episode in range(self.episodes):
+                if stop_reason:
+                    print(f"[eval] Interrupted by {stop_reason[0]} after {episode}/{self.episodes} games; aborting eval to save and exit.")
+                    return None
                 # The last game comes back whole and replaces {bot}_eval_game.json: import it in the game
                 # (Import) to watch how the model plays.
                 last = save_game and episode == self.episodes - 1
                 obs, info = env.reset(options={"record_game": last})
                 done = False
                 while not done:
+                    if stop_reason:
+                        print(f"[eval] Interrupted by {stop_reason[0]} mid-game ({episode + 1}/{self.episodes}); aborting eval to save and exit.")
+                        return None
                     action, _ = policy.predict(obs, action_masks=env.action_masks(), deterministic=True)
                     obs, _, done, _, info = env.step(int(action))
                 if "final_margin" in info:
@@ -723,6 +729,8 @@ if __name__ == "__main__":
                 print(f"[eval] re-measuring {PATHS.best_model}.zip against {', '.join(self.opponents)}...")
                 existing = MaskablePPO.load(PATHS.best_model)
                 fresh = self._play(existing, existing.num_timesteps, save_game=False)
+                if fresh is None:
+                    return
                 comparable = self.record is not None and list(self.record.opponents) == list(self.opponents)
                 if comparable:
                     print(f"[eval] fresh games: mean margin {fresh.mean_margin:+.2f}, won {fresh.win_rate:.0%}")
@@ -732,18 +740,25 @@ if __name__ == "__main__":
                       f"won {self.record.win_rate:.0%} of {self.record.episodes}")
 
         def _on_step(self) -> bool:
+            if stop_reason:
+                return False
             if self.eval_every <= 0 or self.num_timesteps - self._last_eval < self.eval_every:
                 return True
             self._last_eval = self.num_timesteps
 
             result = self._play(self.model, self.num_timesteps)
+            if result is None:
+                return False
             self.logger.record("eval/mean_margin", result.mean_margin)
             self.logger.record("eval/win_rate", result.win_rate)
             if is_better(result, self.record) and self.record is not None:
                 # Confirm before crowning: a fluke 40 games usually falls back once 40 more are added.
                 print(f"[eval] step {self.num_timesteps:,}: mean margin {result.mean_margin:+.2f} beats "
                       f"{self.record.mean_margin:+.2f} - playing {self.episodes} more games to confirm...")
-                result = combine(result, self._play(self.model, self.num_timesteps, save_game=False))
+                confirm = self._play(self.model, self.num_timesteps, save_game=False)
+                if confirm is None:
+                    return False
+                result = combine(result, confirm)
                 if not is_better(result, self.record):
                     print(f"[eval] did not hold up: mean margin {result.mean_margin:+.2f} over "
                           f"{result.episodes} games (best {self.record.mean_margin:+.2f})")

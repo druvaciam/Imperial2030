@@ -157,7 +157,7 @@ if [ "${SERVER_READY}" -eq 1 ]; then
         TRAIN_ARGS+=("${EXTRA_ARR[@]}")
     fi
 
-    timeout --signal=TERM --kill-after=110s "${MAX_HOURS}h" \
+    timeout --signal=TERM --kill-after=180s "${MAX_HOURS}h" \
         "${VENV_DIR}/bin/python" -u "${TRAIN_ARGS[@]}" > >(tee -a "${TRAIN_LOG}") 2>&1 &
     TRAIN_PID=$!
     echo "${TRAIN_PID}" > "${TRAIN_PID_FILE}"
@@ -169,7 +169,9 @@ kill "${WATCHER_PID}" 2>/dev/null || true
 kill "${SERVER_PID}" 2>/dev/null || true
 
 END_EPOCH="$(date +%s)"
+ELAPSED_SEC=$((END_EPOCH - START_EPOCH))
 ELAPSED_MIN="$(awk -v s="${START_EPOCH}" -v e="${END_EPOCH}" 'BEGIN { printf "%.1f", (e - s) / 60.0 }')"
+MAX_CAP_SEC=$((MAX_HOURS * 3600))
 
 STATUS="Completed"
 REASON="Finished requested ${TOTAL_TIMESTEPS} timesteps"
@@ -179,7 +181,7 @@ if [ "${SERVER_READY}" -ne 1 ]; then
 elif [ -f "${SPOT_FLAG}" ]; then
     STATUS="SpotInterrupted"
     REASON="AWS Spot 2-minute interruption notice; latest checkpoint synced to S3"
-elif [ "${TRAIN_EXIT}" -eq 124 ]; then
+elif [ "${TRAIN_EXIT}" -eq 124 ] || { [ "${TRAIN_EXIT}" -eq 137 ] && [ "${ELAPSED_SEC}" -ge "${MAX_CAP_SEC}" ]; }; then
     STATUS="TimeCapReached"
     REASON="Reached --max-hours ${MAX_HOURS}h safety cap; latest checkpoint synced to S3"
 elif [ "${TRAIN_EXIT}" -ne 0 ]; then
