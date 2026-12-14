@@ -192,6 +192,90 @@ public class DefaultBotMovementScoringTests
             $"Reinforcing threatened Berlin ({reinforceBerlin}) should beat idling in safe Paris ({stayInSafeParis}).");
     }
 
+    [Fact]
+    public void DefaultBotReleasesSurplusHomeArmiesEvenWhenLandThreatExceedsOne()
+    {
+        // Reproduces game 6b7a3925: 3 Russian armies in Moscow faced 3 separate adjacent threats
+        // (Ukraine, Iran, Kazakhstan), pinning all 3 at home instead of attacking Ukraine.
+        var controller = new Player();
+        var europeOwner = new Player();
+        var chinaOwner = new Player();
+        var game = NewGame(controller, Nation.Russia);
+        game.Players.Add(europeOwner);
+        game.Players.Add(chinaOwner);
+        game.NationStates.Add(new NationState { Nation = Nation.Europe, ControllerId = europeOwner.Id });
+        game.NationStates.Add(new NationState { Nation = Nation.China, ControllerId = chinaOwner.Id });
+
+        var mover = Army(Nation.Russia, "Moscow");
+        game.Units.Add(mover);
+        game.Units.Add(Army(Nation.Russia, "Moscow"));
+        game.Units.Add(Army(Nation.Russia, "Moscow"));
+
+        // 3 adjacent enemy armies -> LandThreat = 3 on Moscow
+        game.Units.Add(Army(Nation.Europe, "Ukraine"));
+        game.Units.Add(Army(Nation.Europe, "Iran"));
+        game.Units.Add(Army(Nation.China, "Kazakhstan"));
+        game.TerritoryStates.Add(new TerritoryState { TerritoryId = "Ukraine", Controller = Nation.Europe });
+
+        var strategy = new DefaultBotStrategy();
+
+        double stayScore = strategy.ScoreManeuverDestination(game, mover, "Moscow", controller);
+        double attackUkraineScore = strategy.ScoreManeuverDestination(game, mover, "Ukraine", controller);
+
+        Assert.True(attackUkraineScore > stayScore,
+            $"Expected surplus Moscow army to attack enemy-held Ukraine ({attackUkraineScore}) instead of staying in Moscow ({stayScore}).");
+    }
+
+    [Fact]
+    public void DefaultBotContestedNeutralScoresAbovePassiveWander()
+    {
+        var controller = new Player();
+        var opponent = new Player();
+        var game = NewGame(controller, Nation.Russia);
+        game.Players.Add(opponent);
+        game.NationStates.Add(new NationState { Nation = Nation.Europe, ControllerId = opponent.Id });
+
+        var mover = Army(Nation.Russia, "Moscow");
+        game.Units.Add(mover);
+        game.Units.Add(Army(Nation.Russia, "Moscow"));
+        game.Units.Add(Army(Nation.Europe, "Ukraine"));
+        game.TerritoryStates.Add(new TerritoryState { TerritoryId = "Ukraine", Controller = Nation.Europe });
+        game.TerritoryStates.Add(new TerritoryState { TerritoryId = "Kazakhstan", Controller = Nation.Russia });
+
+        var strategy = new DefaultBotStrategy();
+
+        double attackUkraineScore = strategy.ScoreManeuverDestination(game, mover, "Ukraine", controller);
+        double wanderToOwnNeutralScore = strategy.ScoreManeuverDestination(game, mover, "Kazakhstan", controller);
+
+        Assert.True(attackUkraineScore > wanderToOwnNeutralScore + 30,
+            $"Expected attacking enemy-held Ukraine ({attackUkraineScore}) to strongly beat wandering to already-controlled Kazakhstan ({wanderToOwnNeutralScore}).");
+    }
+
+    [Fact]
+    public void DefaultBotEnemyFactoryStrikeOutweighsPassiveHomeGarrison()
+    {
+        var controller = new Player();
+        var opponent = new Player();
+        var game = NewGame(controller, Nation.Russia);
+        game.Players.Add(opponent);
+        game.NationStates.Add(new NationState { Nation = Nation.Europe, ControllerId = opponent.Id });
+
+        var mover = Army(Nation.Russia, "Murmansk");
+        game.Units.Add(mover);
+        game.Units.Add(Army(Nation.Europe, "Ukraine")); // Threatens Murmansk (LandThreat = 1)
+        game.TerritoryStates.Add(new TerritoryState { TerritoryId = "Berlin", HasFactory = true });
+
+        var strategy = new DefaultBotStrategy();
+
+        // Enemy factory bonus has a 50% roll per call; across 40 samples it must beat passive home garrison.
+        bool beatStay = Enumerable.Range(0, 40).Any(_ =>
+            strategy.ScoreManeuverDestination(game, mover, "Berlin", controller) >
+            strategy.ScoreManeuverDestination(game, mover, "Murmansk", controller));
+
+        Assert.True(beatStay,
+            "Expected hitting an undefended enemy factory (Berlin) to be able to outweigh passive home garrison in Murmansk.");
+    }
+
     private static Game NewGame(Player controller, Nation controlledNation) => new()
     {
         Status = GameStatus.InProgress,

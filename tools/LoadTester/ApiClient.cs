@@ -30,7 +30,7 @@ public sealed class ApiClient : IDisposable
         {
             AllowAutoRedirect = false,
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-            MaxConnectionsPerServer = 128,
+            MaxConnectionsPerServer = 256,
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
         };
         _http = new HttpClient(handler)
@@ -123,14 +123,19 @@ public sealed class ApiClient : IDisposable
             bearerToken,
             ct);
 
-    public Task<ApiResponse<GameDetailDto>> GetGameAsync(Guid gameId, string bearerToken, CancellationToken ct)
-        => SendJsonAsync<GameDetailDto>(
+    public Task<ApiResponse<GameDetailDto>> GetGameAsync(Guid gameId, string bearerToken, CancellationToken ct, long? sinceActionIndex = null)
+    {
+        string url = sinceActionIndex.HasValue
+            ? $"api/games/{gameId}?sinceActionIndex={sinceActionIndex.Value}"
+            : $"api/games/{gameId}";
+        return SendJsonAsync<GameDetailDto>(
             HttpMethod.Get,
-            $"api/games/{gameId}",
+            url,
             "/api/games/{id}",
             body: null,
             bearerToken,
             ct);
+    }
 
     public Task<ApiResponse<object>> MoveNationAsync(Guid gameId, Nation nation, int targetSlot, string bearerToken, CancellationToken ct)
         => SendNoContentAsync(

@@ -35,12 +35,16 @@ if (OperatingSystem.IsWindows())
 builder.Services.AddControllersWithViews();
 builder.Services.AddRazorPages();
 builder.Services.AddSignalR();
+var observerLimits = Imperial2030.Server.Configuration.ObserverLimits.FromConfiguration(builder.Configuration);
+builder.Services.AddSingleton(observerLimits);
 builder.Services.AddSingleton<Imperial2030.Server.Services.PresenceTracker>();
 builder.Services.AddSingleton<Imperial2030.Server.Services.Bots.IBotStrategy, Imperial2030.Server.Services.Bots.Strategies.DefaultBotStrategy>();
 builder.Services.AddSingleton<Imperial2030.Server.Services.Bots.IBotStrategy, Imperial2030.Server.Services.Bots.Strategies.AggressiveBotStrategy>();
 builder.Services.AddSingleton<Imperial2030.Server.Services.Bots.IBotStrategy, Imperial2030.Server.Services.Bots.Strategies.FriendlyBotStrategy>();
 builder.Services.AddSingleton<Imperial2030.Server.Services.Bots.IBotStrategy, Imperial2030.Server.Services.Bots.Strategies.GreedyBotStrategy>();
 builder.Services.AddSingleton<Imperial2030.Server.Services.Bots.IBotStrategy, Imperial2030.Server.Services.Bots.Strategies.RandomBotStrategy>();
+var botTimingOptions = Imperial2030.Server.Configuration.BotTimingOptions.FromConfiguration(builder.Configuration);
+builder.Services.AddSingleton(botTimingOptions);
 builder.Services.AddSingleton<Imperial2030.Server.Services.BotService>();
 builder.Services.AddScoped<Imperial2030.Server.Services.GameReplayService>();
 // Caps are bound from configuration so an operator can retune them (or open them back up) with an
@@ -151,6 +155,9 @@ builder.Services.AddSingleton<Imperial2030.Server.Services.BotTypeCatalog>();
 
 // Serializes concurrent mutating requests targeting the same gameId (lobby joins, battle responses, bot turns).
 builder.Services.AddSingleton<Imperial2030.Server.Services.GameLockManager>();
+
+// Caches caller-neutral game board snapshots + recent action tails for GET /api/games/{id}, invalidated on every write.
+builder.Services.AddSingleton<Imperial2030.Server.Services.GameSnapshotCache>();
 
 builder.Services.AddAuthentication(options =>
 {
@@ -298,9 +305,21 @@ app.MapFallbackToFile("index.html");
 
 using (var scope = app.Services.CreateScope())
 {
+    var startupLogger = scope.ServiceProvider.GetRequiredService<ILogger<Program>>();
+    startupLogger.LogInformation(
+        "Observer limits configured: {MaxPerGame}/game, {MaxTotal} total (detected {Cpus} vCPU, {MemMiB} MiB RAM)",
+        observerLimits.MaxObserversPerGame,
+        observerLimits.MaxTotalObservers,
+        observerLimits.DetectedProcessorCount,
+        observerLimits.DetectedAvailableMemoryMiB);
+    startupLogger.LogInformation(
+        "Bot timing configured: TurnDelayMs={TurnDelayMs}, UnitActionDelayMs={UnitActionDelayMs}",
+        botTimingOptions.TurnDelayMs,
+        botTimingOptions.UnitActionDelayMs);
+
     await Imperial2030.Server.Data.StartupMaintenance.RunAsync(
         scope.ServiceProvider,
-        scope.ServiceProvider.GetRequiredService<ILogger<Program>>());
+        startupLogger);
 }
 
 app.Run();

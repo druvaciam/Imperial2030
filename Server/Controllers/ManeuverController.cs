@@ -24,16 +24,18 @@ public class ManeuverController : ControllerBase
     private readonly Imperial2030.Server.Services.BotService _botService;
     private readonly ILogger<ManeuverController> _logger;
     private readonly Imperial2030.Server.Services.GameLockManager _gameLocks;
+    private readonly Imperial2030.Server.Services.GameSnapshotCache? _snapshotCache;
 
-    // logger and gameLocks are optional so the many direct `new ManeuverController(...)` constructions in
-    // Tests/ keep working; DI supplies the real ones in production.
-    public ManeuverController(ApplicationDbContext context, IHubContext<Imperial2030.Server.Hubs.GameHub> hubContext, Imperial2030.Server.Services.BotService botService, ILogger<ManeuverController>? logger = null, Imperial2030.Server.Services.GameLockManager? gameLocks = null)
+    // logger, gameLocks, and snapshotCache are optional so the many direct `new ManeuverController(...)`
+    // constructions in Tests/ keep working; DI supplies the real ones in production.
+    public ManeuverController(ApplicationDbContext context, IHubContext<Imperial2030.Server.Hubs.GameHub> hubContext, Imperial2030.Server.Services.BotService botService, ILogger<ManeuverController>? logger = null, Imperial2030.Server.Services.GameLockManager? gameLocks = null, Imperial2030.Server.Services.GameSnapshotCache? snapshotCache = null)
     {
         _context = context;
         _hubContext = hubContext;
         _botService = botService;
         _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<ManeuverController>.Instance;
         _gameLocks = gameLocks ?? Imperial2030.Server.Services.GameLockManager.Shared;
+        _snapshotCache = snapshotCache;
     }
 
     private Task<Game?> LoadGame(Guid gameId) => _context.LoadGameGraphAsync(gameId);
@@ -52,6 +54,7 @@ public class ManeuverController : ControllerBase
 
     private async Task Broadcast(Guid gameId)
     {
+        _snapshotCache?.Invalidate(gameId);
         await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
     }
 

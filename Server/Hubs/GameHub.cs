@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Imperial2030.Server.Data;
 using Imperial2030.Server.Services;
+using Imperial2030.Shared.Constants;
 using System.Security.Claims;
 using System.Threading.Tasks;
 
@@ -20,19 +21,28 @@ public class GameHub : Hub
     }
 
     /// <summary>
-    /// Whether <paramref name="gameId"/> names a real game.
+    /// Verifies that <paramref name="gameId"/> names a real game and whether <paramref name="userId"/>
+    /// is actually seated as a non-bot player in it.
     ///
-    /// PresenceTracker keys off this string, so without the check any caller could grow a process-lifetime
-    /// singleton without bound by joining invented ids. Parsing alone is not enough - fresh Guids are free
-    /// to mint - so the row has to actually exist.
+    /// PresenceTracker keys off this string, so without the existence check any caller could grow a
+    /// process-lifetime singleton without bound by joining invented ids. Checking seated membership on
+    /// the server also prevents a spectator from spoofing <c>isObserver: false</c> to bypass the
+    /// hardware-scaled observer cap.
     /// </summary>
-    private async Task<bool> IsRealGameAsync(string gameId)
+    private async Task<(bool Exists, bool IsSeatedPlayer)> ResolveGameMembershipAsync(string gameId, string? userId)
     {
-        if (!System.Guid.TryParse(gameId, out var parsed)) return false;
+        if (!System.Guid.TryParse(gameId, out var parsed)) return (false, false);
 
         using var scope = _scopeFactory.CreateScope();
         var context = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        return await context.Games.AsNoTracking().AnyAsync(g => g.Id == parsed);
+        var gameExists = await context.Games.AsNoTracking().AnyAsync(g => g.Id == parsed);
+        if (!gameExists) return (false, false);
+
+        if (string.IsNullOrEmpty(userId)) return (true, false);
+
+        bool isSeated = await context.Players.AsNoTracking()
+            .AnyAsync(p => p.GameId == parsed && !p.IsBot && p.UserId == userId);
+        return (true, isSeated);
     }
 
     public override async Task OnConnectedAsync()
@@ -79,27 +89,33 @@ public class GameHub : Hub
 
     public async Task<int> JoinGameGroup(string gameId, bool isObserver = false)
     {
-        if (!await IsRealGameAsync(gameId)) return 0;
+        var userId = Context.UserIdentifier ?? Context.User?.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+        var (exists, isSeatedPlayer) = await ResolveGameMembershipAsync(gameId, userId);
+        if (!exists) return 0;
+
+        bool treatAsObserver = isObserver || !isSeatedPlayer;
+
+        if (treatAsObserver)
+        {
+            string observerKey = !string.IsNullOrEmpty(userId) ? userId : $"anon:{Context.ConnectionId}";
+            if (!_presenceTracker.TryAddObserver(gameId, observerKey, Context.ConnectionId, out int observerCount, out var reason))
+            {
+                string errorMessage = reason == ObserverRejectionReason.ServerLimitReached
+                    ? $"{GameConstants.ObserverLimitServerPrefix}{_presenceTracker.Limits.MaxTotalObservers}"
+                    : $"{GameConstants.ObserverLimitGamePrefix}{_presenceTracker.Limits.MaxObserversPerGame}";
+                throw new HubException(errorMessage);
+            }
+
+            await Groups.AddToGroupAsync(Context.ConnectionId, gameId);
+            await Clients.Group(gameId).SendAsync("ObserverCountChanged", observerCount);
+            return observerCount;
+        }
 
         await Groups.AddToGroupAsync(Context.ConnectionId, gameId);
-        var userId = Context.UserIdentifier ?? Context.User?.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-        
-        int count = 0;
-        if (!string.IsNullOrEmpty(userId))
-        {
-            if (isObserver)
-            {
-                count = _presenceTracker.AddObserver(gameId, userId, Context.ConnectionId);
-                await Clients.Group(gameId).SendAsync("ObserverCountChanged", count);
-            }
-            else
-            {
-                _presenceTracker.AddActivePlayer(gameId, userId, Context.ConnectionId);
-                count = _presenceTracker.GetObserverCount(gameId);
-                await Clients.Group(gameId).SendAsync("PlayerActiveChanged", userId, true);
-            }
-        }
-        return count;
+        _presenceTracker.AddActivePlayer(gameId, userId!, Context.ConnectionId);
+        int currentObservers = _presenceTracker.GetObserverCount(gameId);
+        await Clients.Group(gameId).SendAsync("PlayerActiveChanged", userId!, true);
+        return currentObservers;
     }
 
     public async Task LeaveGameGroup(string gameId, bool isObserver = false)
@@ -107,19 +123,17 @@ public class GameHub : Hub
         await Groups.RemoveFromGroupAsync(Context.ConnectionId, gameId);
         var userId = Context.UserIdentifier ?? Context.User?.FindFirst(ClaimTypes.NameIdentifier)?.Value;
 
-        if (!string.IsNullOrEmpty(userId))
+        if (_presenceTracker.TryRemoveObserver(gameId, Context.ConnectionId, out int observerCount))
         {
-            if (isObserver)
-            {
-                int count = _presenceTracker.RemoveObserver(gameId, userId, Context.ConnectionId);
-                await Clients.Group(gameId).SendAsync("ObserverCountChanged", count);
-            }
-            else
-            {
-                _presenceTracker.RemoveActivePlayer(gameId, userId, Context.ConnectionId);
-                bool stillActive = _presenceTracker.IsUserActiveInGame(gameId, userId);
-                await Clients.Group(gameId).SendAsync("PlayerActiveChanged", userId, stillActive);
-            }
+            await Clients.Group(gameId).SendAsync("ObserverCountChanged", observerCount);
+            return;
+        }
+
+        if (!isObserver && !string.IsNullOrEmpty(userId))
+        {
+            _presenceTracker.RemoveActivePlayer(gameId, userId, Context.ConnectionId);
+            bool stillActive = _presenceTracker.IsUserActiveInGame(gameId, userId);
+            await Clients.Group(gameId).SendAsync("PlayerActiveChanged", userId, stillActive);
         }
     }
 }

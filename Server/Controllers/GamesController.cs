@@ -31,10 +31,11 @@ public class GamesController : ControllerBase
     private readonly ILogger<GamesController> _logger;
     private readonly Imperial2030.Server.Services.BotTypeCatalog _botTypeCatalog;
     private readonly Imperial2030.Server.Services.GameLockManager _gameLocks;
+    private readonly Imperial2030.Server.Services.GameSnapshotCache? _snapshotCache;
 
-    // logger, botTypeCatalog, and gameLocks are optional so the many direct `new GamesController(...)`
-    // constructions in Tests/ keep working; DI supplies the real ones in production.
-    public GamesController(ApplicationDbContext context, UserManager<ApplicationUser> userManager, IHubContext<Imperial2030.Server.Hubs.GameHub> hubContext, Imperial2030.Server.Services.PresenceTracker presenceTracker, Imperial2030.Server.Services.BotService botService, Imperial2030.Server.Services.INotificationService notificationService, ILogger<GamesController>? logger = null, Imperial2030.Server.Services.BotTypeCatalog? botTypeCatalog = null, Imperial2030.Server.Services.GameLockManager? gameLocks = null)
+    // logger, botTypeCatalog, gameLocks, and snapshotCache are optional so the many direct
+    // `new GamesController(...)` constructions in Tests/ keep working; DI supplies the real ones in production.
+    public GamesController(ApplicationDbContext context, UserManager<ApplicationUser> userManager, IHubContext<Imperial2030.Server.Hubs.GameHub> hubContext, Imperial2030.Server.Services.PresenceTracker presenceTracker, Imperial2030.Server.Services.BotService botService, Imperial2030.Server.Services.INotificationService notificationService, ILogger<GamesController>? logger = null, Imperial2030.Server.Services.BotTypeCatalog? botTypeCatalog = null, Imperial2030.Server.Services.GameLockManager? gameLocks = null, Imperial2030.Server.Services.GameSnapshotCache? snapshotCache = null)
     {
         _context = context;
         _userManager = userManager;
@@ -45,6 +46,7 @@ public class GamesController : ControllerBase
         _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<GamesController>.Instance;
         _botTypeCatalog = botTypeCatalog ?? new Imperial2030.Server.Services.BotTypeCatalog();
         _gameLocks = gameLocks ?? Imperial2030.Server.Services.GameLockManager.Shared;
+        _snapshotCache = snapshotCache;
     }
 
     private static string EscapeLikePattern(string value) =>
@@ -330,6 +332,7 @@ public class GamesController : ControllerBase
         _context.Players.Add(player);
         GameLogger.LogJoinGame(_context, game, User.Identity?.Name ?? GameConstants.SystemPlayerName);
         await _context.SaveChangesAsync();
+        _snapshotCache?.Invalidate(gameId);
 
         await _hubContext.Clients.All.SendAsync("GameUpdated", gameId);
 
@@ -410,6 +413,7 @@ public class GamesController : ControllerBase
             await _context.SaveChangesAsync();
         }
 
+        _snapshotCache?.Invalidate(gameId);
         await _hubContext.Clients.All.SendAsync("GameUpdated", gameId);
 
         return Ok();
@@ -453,6 +457,7 @@ public class GamesController : ControllerBase
         // Nobody disconnects when a game is deleted, so PresenceTracker's per-connection cleanup would
         // never reach this game's entries and they would sit in the singleton for the process lifetime.
         _presenceTracker.RemoveGame(gameId.ToString());
+        _snapshotCache?.Invalidate(gameId);
 
         await _hubContext.Clients.All.SendAsync("GameDeleted", gameId);
         await _hubContext.Clients.All.SendAsync("GameUpdated", gameId);
@@ -461,49 +466,99 @@ public class GamesController : ControllerBase
 
     [HttpGet("{gameId}")]
     [AllowAnonymous]
-    public async Task<ActionResult<GameDetailDto>> GetGame(Guid gameId)
+    public async Task<ActionResult<GameDetailDto>> GetGame(Guid gameId, [FromQuery] long? sinceActionIndex = null)
     {
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        GameDetailDto? dto;
 
-        var game = await _context.LoadGameDetailAsync(gameId);
+        if (_snapshotCache != null)
+        {
+            if (!_snapshotCache.TryGet(gameId, out var snapshot) || snapshot == null)
+            {
+                const int maxSnapshotLoadAttempts = 2;
+                for (int attempt = 0; attempt < maxSnapshotLoadAttempts; attempt++)
+                {
+                    long version = _snapshotCache.CaptureVersion(gameId);
+                    var game = await _context.LoadGameBoardNoTrackingAsync(gameId);
+                    if (game == null) return NotFound();
 
-        if (game == null) return NotFound();
+                    var (recentActions, hasAllActions) = await _context.LoadRecentActionsAsync(
+                        gameId,
+                        Imperial2030.Server.Services.GameSnapshotCache.RecentActionsTailSize);
+                    var baseDto = GameDetailDtoBuilder.Build(game, userId: null, _context, presence: null);
+                    baseDto.Actions = new List<GameActionDto>();
 
-        var dto = BuildGameDetailDto(game, userId);
+                    var candidate = new Imperial2030.Server.Services.CachedGameSnapshot(
+                        baseDto,
+                        game.JoinCode,
+                        recentActions,
+                        hasAllActions);
+                    snapshot = candidate;
 
-        if (game.Status == GameStatus.InProgress)
+                    if (_snapshotCache.TrySet(gameId, version, candidate))
+                    {
+                        break;
+                    }
+
+                    // A write invalidated this game while our DB queries were in flight; avoid caching
+                    // or serving a potentially torn board+actions read and reload once.
+                    if (_snapshotCache.TryGet(gameId, out var fresher) && fresher != null)
+                    {
+                        snapshot = fresher;
+                        break;
+                    }
+                }
+            }
+
+            if (!Imperial2030.Server.Services.GameSnapshotCache.TrySliceRecentActions(snapshot!, sinceActionIndex, out var actions))
+            {
+                actions = await _context.LoadActionsSinceAsync(gameId, sinceActionIndex);
+            }
+
+            dto = Imperial2030.Server.Services.GameSnapshotCache.MaterializeForCaller(snapshot!, userId, _presenceTracker, actions);
+        }
+        else
+        {
+            var game = await _context.LoadGameBoardNoTrackingAsync(gameId);
+            if (game == null) return NotFound();
+
+            dto = BuildGameDetailDto(game, userId);
+            dto.Actions = await _context.LoadActionsSinceAsync(gameId, sinceActionIndex);
+        }
+
+        if (dto.Status == GameStatus.InProgress)
         {
             bool botTurn = false;
-            if (game.IsInvestorTurn && game.ActingPlayerId.HasValue)
+            if (dto.IsInvestorTurn && dto.ActingPlayerId.HasValue)
             {
-                var actor = game.Players.FirstOrDefault(p => p.Id == game.ActingPlayerId);
+                var actor = dto.Players.FirstOrDefault(p => p.Id == dto.ActingPlayerId);
                 if (actor != null && actor.IsBot) botTurn = true;
             }
-            else if (!game.IsInvestorTurn)
+            else if (!dto.IsInvestorTurn)
             {
-                var ns = game.NationStates.FirstOrDefault(n => n.Nation == game.CurrentTurnNation);
+                var ns = dto.NationStates.FirstOrDefault(n => n.Nation == dto.CurrentTurnNation);
                 if (ns?.ControllerId != null)
                 {
-                    var controller = game.Players.FirstOrDefault(p => p.Id == ns.ControllerId);
+                    var controller = dto.Players.FirstOrDefault(p => p.Id == ns.ControllerId);
                     if (controller != null && controller.IsBot) botTurn = true;
                 }
             }
 
-            if (!botTurn && game.PendingBattleTerritoryId != null && game.PendingBattleDefenders.Any())
+            if (!botTurn && dto.PendingBattleTerritoryId != null && dto.PendingBattleDefenders.Any())
             {
-                var botDefenders = game.PendingBattleDefenders.Where(nation =>
+                var botDefenders = dto.PendingBattleDefenders.Where(nation =>
                 {
-                    var ns = game.NationStates.FirstOrDefault(n => n.Nation == nation);
+                    var ns = dto.NationStates.FirstOrDefault(n => n.Nation == nation);
                     if (ns == null || ns.ControllerId == null) return false;
-                    var controller = game.Players.FirstOrDefault(p => p.Id == ns.ControllerId);
+                    var controller = dto.Players.FirstOrDefault(p => p.Id == ns.ControllerId);
                     return controller != null && controller.IsBot;
                 }).ToList();
                 if (botDefenders.Any()) botTurn = true;
             }
 
-            if (!botTurn && game.PendingSwissBankForceNation != null && game.PendingSwissBankResponders.Any())
+            if (!botTurn && dto.PendingSwissBankForceNation != null && dto.PendingSwissBankResponders.Any())
             {
-                var botResponders = game.PendingSwissBankResponders.Select(id => game.Players.FirstOrDefault(p => p.Id == id)).Where(p => p != null && p.IsBot).ToList();
+                var botResponders = dto.PendingSwissBankResponders.Select(id => dto.Players.FirstOrDefault(p => p.Id == id)).Where(p => p != null && p.IsBot).ToList();
                 if (botResponders.Any()) botTurn = true;
             }
 
@@ -924,6 +979,7 @@ public class GamesController : ControllerBase
 
         _context.Players.Add(bot);
         await _context.SaveChangesAsync();
+        _snapshotCache?.Invalidate(gameId);
         await _hubContext.Clients.All.SendAsync("GameUpdated", gameId);
         return Ok();
     }
@@ -949,6 +1005,7 @@ public class GamesController : ControllerBase
 
         _context.Players.Remove(bot);
         await _context.SaveChangesAsync();
+        _snapshotCache?.Invalidate(gameId);
         await _hubContext.Clients.All.SendAsync("GameUpdated", gameId);
         return Ok();
     }
@@ -1008,6 +1065,7 @@ public class GamesController : ControllerBase
             }
             await _context.SaveChangesAsync();
             if (transaction != null) await transaction.CommitAsync();
+            _snapshotCache?.Invalidate(gameId);
 
             // Fire notification after starting the game
             _ = _notificationService.NotifyGameStartedAsync(gameCheck);
@@ -1065,6 +1123,7 @@ public class GamesController : ControllerBase
         if (result.SwissBankForcedStop)
         {
             await _context.SaveChangesAsync();
+            _snapshotCache?.Invalidate(gameId);
             await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
             _botService.TriggerBotTurn(gameId);
             return Ok();
@@ -1074,6 +1133,7 @@ public class GamesController : ControllerBase
         // flags). The bot walks its units first and ends the phases itself; here each move does.
         ManeuverEngine.TryAutoAdvanceManeuver(_context, game, nation);
         await _context.SaveChangesAsync();
+        _snapshotCache?.Invalidate(gameId);
 
         await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
 
@@ -1109,6 +1169,7 @@ public class GamesController : ControllerBase
         if (!result.Ok) return BadRequest(result.Error);
 
         await _context.SaveChangesAsync();
+        _snapshotCache?.Invalidate(gameId);
         await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
 
         return result.ProducedCount > 0
@@ -1152,6 +1213,7 @@ public class GamesController : ControllerBase
         }
 
         await _context.SaveChangesAsync();
+        _snapshotCache?.Invalidate(gameId);
         await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
 
         // Trigger bot if next turn is bot-controlled
@@ -1189,6 +1251,7 @@ public class GamesController : ControllerBase
         if (!result.Ok) return BadRequest(result.Error);
 
         await _context.SaveChangesAsync();
+        _snapshotCache?.Invalidate(gameId);
         await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
 
         return Ok();
@@ -1216,6 +1279,7 @@ public class GamesController : ControllerBase
         if (!result.Ok) return BadRequest(result.Error);
 
         await _context.SaveChangesAsync();
+        _snapshotCache?.Invalidate(gameId);
 
         await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
 
@@ -1249,12 +1313,14 @@ public class GamesController : ControllerBase
         if (!result.Ok) return BadRequest(result.Error);
 
         await _context.SaveChangesAsync();
+        _snapshotCache?.Invalidate(gameId);
 
         if (result.GameEnded)
         {
             await game.SetWinnerNameAsync(_context);
             _context.Entry(game).State = EntityState.Modified;
             await _context.SaveChangesAsync();
+            _snapshotCache?.Invalidate(gameId);
 
             await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId); // Notify update FIRST so clients see 25 Power
             await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameEnded", gameId); // Notify end
@@ -1301,6 +1367,7 @@ public class GamesController : ControllerBase
         if (!result.Ok) return BadRequest(result.Error);
 
         await _context.SaveChangesAsync();
+        _snapshotCache?.Invalidate(gameId);
         await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
 
         return Ok();
@@ -1331,6 +1398,7 @@ public class GamesController : ControllerBase
             return Conflict("Swiss Bank state changed concurrently. Please refresh and try again.");
         }
 
+        _snapshotCache?.Invalidate(gameId);
         await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
         await _hubContext.Clients.Group(gameId.ToString()).SendAsync("ShowToast", ToastBuilder.BuildSwissBankToast(result.ResponderName, result.Nation, isForceStop: result.ForcedStop), false);
         _botService.TriggerBotTurn(gameId);
@@ -1367,6 +1435,7 @@ public class GamesController : ControllerBase
         }
 
         await _context.SaveChangesAsync();
+        _snapshotCache?.Invalidate(gameId);
 
         await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
         await _hubContext.Clients.Group(gameId.ToString()).SendAsync("ShowToast", ToastBuilder.BuildPauseToast(game.IsPaused), false);

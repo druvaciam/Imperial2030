@@ -202,7 +202,7 @@ public sealed class LoadTestRunner
 
     private async Task<Guid?> TryJoinOpenLobbyAsync(AccountSession session, CancellationToken ct)
     {
-        var resp = await _api.GetLobbyGamesAsync(_config.GameNamePrefix, session.Token, pageSize: 25, ct);
+        var resp = await _api.GetLobbyGamesAsync(_config.GameNamePrefix, session.Token, pageSize: 100, ct);
         if (!resp.Ok || resp.Data?.Items == null || resp.Data.Items.Count == 0)
         {
             return null;
@@ -415,6 +415,30 @@ public sealed class LoadTestRunner
         var lastProgressAtUtc = DateTime.UtcNow;
         int lastTurn = -1;
         int lastActionCount = -1;
+        long? lastActionOrderIndex = null;
+        var knownActions = new List<GameActionDto>();
+        var knownActionIds = new HashSet<Guid>();
+
+        async Task<ApiResponse<GameDetailDto>> FetchMergedGameAsync()
+        {
+            var resp = await _api.GetGameAsync(gameId, session.Token, ct, lastActionOrderIndex);
+            if (resp.Ok && resp.Data != null)
+            {
+                foreach (var action in resp.Data.Actions)
+                {
+                    if (knownActionIds.Add(action.Id))
+                    {
+                        knownActions.Add(action);
+                        if (!lastActionOrderIndex.HasValue || action.OrderIndex > lastActionOrderIndex.Value)
+                        {
+                            lastActionOrderIndex = action.OrderIndex;
+                        }
+                    }
+                }
+                resp.Data.Actions = knownActions.ToList();
+            }
+            return resp;
+        }
 
         using var wakeSignal = new SemaphoreSlim(1, 1);
         HubConnection? hub = null;
@@ -451,7 +475,7 @@ public sealed class LoadTestRunner
         {
             while (!ct.IsCancellationRequested)
             {
-                var detail = await _api.GetGameAsync(gameId, session.Token, ct);
+                var detail = await FetchMergedGameAsync();
                 if (!detail.Ok || detail.Data == null)
                 {
                     if (detail.StatusCode == 404)
@@ -494,7 +518,7 @@ public sealed class LoadTestRunner
                         if (step.Outcome == TurnStepOutcome.Acted)
                         {
                             lastProgressAtUtc = DateTime.UtcNow;
-                            var refreshed = await _api.GetGameAsync(gameId, session.Token, ct);
+                            var refreshed = await FetchMergedGameAsync();
                             if (refreshed.Ok && refreshed.Data != null)
                             {
                                 dto = refreshed.Data;

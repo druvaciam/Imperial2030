@@ -14,6 +14,9 @@ public static class GameDetailDtoBuilder
 {
     public static GameDetailDto Build(Game game, string? userId, ApplicationDbContext? context, PresenceTracker? presence)
     {
+        var orderedPlayers = game.Players.GetOrderedPlayers().ToList();
+        var playerNames = orderedPlayers.ToDictionary(p => p.Id, p => p.GetPlayerName(context));
+
         return new GameDetailDto
         {
             Id = game.Id,
@@ -22,24 +25,25 @@ public static class GameDetailDtoBuilder
             CreatedAt = game.CreatedAt,
             FinishedAt = game.FinishedAt,
             WinnerName = game.WinnerName,
+            TurnCount = game.TurnCount,
             IsPrivate = game.IsPrivate,
             IsPaused = game.IsPaused,
             VariantBonusOnlyForTaxIncreases = game.VariantBonusOnlyForTaxIncreases,
-            IsCurrentUserInGame = userId != null && game.Players.Any(p => p.UserId == userId),
-            IsCurrentUserHost = userId != null && game.Players.Any(p => p.IsHost && p.UserId == userId),
-            JoinCode = game.Players.Any(p => p.UserId == userId && p.IsHost) ? game.JoinCode : null,
+            IsCurrentUserInGame = userId != null && orderedPlayers.Any(p => !p.IsBot && p.UserId == userId),
+            IsCurrentUserHost = userId != null && orderedPlayers.Any(p => !p.IsBot && p.UserId == userId && p.IsHost),
+            JoinCode = userId != null && orderedPlayers.Any(p => !p.IsBot && p.UserId == userId && p.IsHost) ? game.JoinCode : null,
             CurrentTurnNation = game.CurrentTurnNation,
-            PlayerCount = game.Players.Count,
+            PlayerCount = orderedPlayers.Count,
             // Seating order (Player.Id, as everywhere else). EF returns a collection in no fixed order and
             // the replay's in-memory copy changes it between polls; a roster that reshuffles under a
             // <select> leaves the browser showing one player's name for another's assets.
-            Players = game.Players.GetOrderedPlayers().Select(p => new PlayerDto
+            Players = orderedPlayers.Select(p => new PlayerDto
             {
                 Id = p.Id,
                 UserId = p.IsBot ? $"bot-{p.Id}" : p.UserId!,
                 // GetPlayerName checks BotName before IsBot: replay/import players are kept IsBot=false with
                 // no backing ApplicationUser, and their display name is in BotName (see PlayerHelper).
-                UserName = p.GetPlayerName(context),
+                UserName = playerNames[p.Id],
                 IsHost = p.IsHost,
                 Cash = p.Cash,
                 IsBot = p.IsBot,
@@ -51,7 +55,7 @@ public static class GameDetailDtoBuilder
                     Nation = b.Nation,
                     Cost = b.Cost,
                     Interest = b.Interest,
-                    HolderName = p.GetPlayerName(context)
+                    HolderName = playerNames[p.Id]
                 }).ToList()
             }).ToList(),
             NationStates = game.NationStates.Select(ns => new NationStateDto
@@ -62,8 +66,11 @@ public static class GameDetailDtoBuilder
                 RondelPosition = ns.RondelPosition,
                 // Same as UserName above. ControllerName must not be null during replay: the client's
                 // IsMyTurn() compares it with MyPlayer?.UserName, which is null for the replay viewer, and
-                // null == null would show action controls during playback.
-                ControllerName = ns.Controller != null ? ns.Controller.GetPlayerName(context) : null,
+                // null == null would show action controls during playback. Resolved from playerNames so
+                // LoadGameBoardNoTrackingAsync does not need redundant Controller->User joins.
+                ControllerName = ns.ControllerId.HasValue && playerNames.TryGetValue(ns.ControllerId.Value, out var controllerName)
+                    ? controllerName
+                    : (ns.Controller != null ? ns.Controller.GetPlayerName(context) : null),
                 ControllerId = ns.ControllerId,
                 HasBuiltThisTurn = ns.HasBuiltThisTurn,
                 HasProducedThisTurn = ns.HasProducedThisTurn,

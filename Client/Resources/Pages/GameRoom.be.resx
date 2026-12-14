@@ -126,6 +126,10 @@
   <data name="Alert_YourTurnToAct" xml:space="preserve"><value>Ваша чарга дзейнічаць</value></data>
   <data name="Alert_ObserverMode" xml:space="preserve"><value>РЭЖЫМ НАЗІРАЛЬНІКА</value></data>
   <data name="Alert_Watching" xml:space="preserve"><value>Вы назіраеце за гэтай гульнёй</value></data>
+  <data name="Alert_ObserverLimitTitle" xml:space="preserve"><value>ЛІМІТ ГЛЕДАЧОЎ ДАСЯГНУТЫ</value></data>
+  <data name="Alert_ObserverLimitGame" xml:space="preserve"><value>Гэтая гульня дасягнула ліміту {0} жывых гледачоў. Жывыя абнаўленні прыпынены.</value></data>
+  <data name="Alert_ObserverLimitServer" xml:space="preserve"><value>Сервер дасягнуў ліміту {0} жывых гледачоў. Жывыя абнаўленні прыпынены.</value></data>
+  <data name="Alert_ObserverLimitGeneric" xml:space="preserve"><value>Дасягнуты ліміт жывых гледачоў. Жывыя абнаўленні прыпынены.</value></data>
 
   <!-- Game over -->
   <data name="GameOver_Title" xml:space="preserve"><value>ГУЛЬНЯ СКОНЧАНА</value></data>

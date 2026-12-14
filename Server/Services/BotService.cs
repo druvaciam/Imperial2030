@@ -1,3 +1,4 @@
+using Imperial2030.Server.Configuration;
 using Imperial2030.Server.Data;
 using Imperial2030.Server.Engine;
 using Imperial2030.Server.Models;
@@ -19,20 +20,38 @@ public class BotService
     private readonly IEnumerable<Bots.IBotStrategy> _botStrategies;
     private readonly ILogger<BotService> _logger;
     private readonly GameLockManager _gameLocks;
-    public const int BotDelayMs = 5000;
+    private readonly GameSnapshotCache? _snapshotCache;
+    public const int BotDelayMs = BotTimingOptions.DefaultTurnDelayMs;
+    public const int DefaultUnitActionDelayMs = BotTimingOptions.DefaultUnitActionDelayMs;
 
     private const int FactoryCost = GameConstants.FactoryCost;
     private const int ImportUnitCost = GameConstants.ImportUnitCost;
+    public int TurnDelayMs { get; set; }
+    public int UnitActionDelayMs { get; set; }
     public bool SkipDelays { get; set; } = false;
 
-    public BotService(IServiceScopeFactory scopeFactory, IHubContext<Imperial2030.Server.Hubs.GameHub> hubContext, IEnumerable<Bots.IBotStrategy> botStrategies, ILogger<BotService> logger, GameLockManager? gameLocks = null)
+    public BotService(
+        IServiceScopeFactory scopeFactory,
+        IHubContext<Imperial2030.Server.Hubs.GameHub> hubContext,
+        IEnumerable<Bots.IBotStrategy> botStrategies,
+        ILogger<BotService> logger,
+        GameLockManager? gameLocks = null,
+        GameSnapshotCache? snapshotCache = null,
+        BotTimingOptions? timingOptions = null)
     {
         _scopeFactory = scopeFactory;
         _hubContext = hubContext;
         _botStrategies = botStrategies;
         _logger = logger;
         _gameLocks = gameLocks ?? GameLockManager.Shared;
+        _snapshotCache = snapshotCache;
+        var timing = timingOptions ?? new BotTimingOptions();
+        TurnDelayMs = timing.TurnDelayMs;
+        UnitActionDelayMs = timing.UnitActionDelayMs;
     }
+
+    private Task DelayTurnStepAsync() =>
+        !SkipDelays && TurnDelayMs > 0 ? Task.Delay(TurnDelayMs) : Task.CompletedTask;
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Bots.IBotStrategy> _rlStrategies = new();
 
@@ -75,15 +94,16 @@ public class BotService
         }
     }
 
-    public void TriggerBotTurn(Guid gameId, int delayMs = BotDelayMs)
+    public void TriggerBotTurn(Guid gameId, int? delayMs = null)
     {
+        int effectiveDelayMs = delayMs ?? TurnDelayMs;
         _ = Task.Run(async () =>
         {
             try
             {
-                if (!SkipDelays && delayMs > 0)
+                if (!SkipDelays && effectiveDelayMs > 0)
                 {
-                    await Task.Delay(delayMs);
+                    await Task.Delay(effectiveDelayMs);
                 }
                 await TryPlayBotTurnAsync(gameId);
             }
@@ -158,7 +178,7 @@ public class BotService
                                 // instant, followed by a dead pause with nothing to watch. Same placement and
                                 // reasoning as the Swiss Bank branch below. One delay per action either way,
                                 // so overall pacing is unchanged — only where the beat falls.
-                                await Task.Delay(BotDelayMs);
+                                await DelayTurnStepAsync();
                             }
 
                             using (await _gameLocks.AcquireAsync(gameId))
@@ -175,7 +195,7 @@ public class BotService
                                 {
                                     await BotInvestorAction(ctx, game, actor);
                                     await SaveChangesAsync(ctx);
-                                    await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
+                                    await BroadcastGameUpdatedAsync(gameId);
                                     botActed = true;
                                 }
                             }
@@ -204,7 +224,7 @@ public class BotService
                         }
                         if (responded && !SkipDelays)
                         {
-                            await Task.Delay(BotDelayMs);
+                            await DelayTurnStepAsync();
                         }
                     }
                     catch (Bots.Strategies.RlTrainingPauseException)
@@ -223,7 +243,7 @@ public class BotService
                     {
                         try
                         {
-                            if (!SkipDelays) await Task.Delay(BotDelayMs); // add some delay before bot responds
+                            await DelayTurnStepAsync(); // add some delay before bot responds
 
                             using (await _gameLocks.AcquireAsync(gameId))
                             {
@@ -286,7 +306,7 @@ public class BotService
                                 game.AdvanceTurn();
                                 GameLogger.LogAutoSkipManeuverPhase(ctx, game, "Turn", nationState.Nation, GameConstants.SystemPlayerName);
                                 await SaveChangesAsync(ctx);
-                                await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
+                                await BroadcastGameUpdatedAsync(gameId);
                                 botActed = true;
                             }
                         }
@@ -352,7 +372,7 @@ public class BotService
                 }
 
                 await SaveChangesAsync(ctx);
-                await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
+                await BroadcastGameUpdatedAsync(gameId);
 
                 if (move.SwissBankForcedStop || game.IsInvestorTurn)
                 {
@@ -366,7 +386,7 @@ public class BotService
                 return;
             }
 
-            if (!SkipDelays) await Task.Delay(BotDelayMs);
+            await DelayTurnStepAsync();
 
             // Reload game state since we might have waited
             game = await ReloadGameAsync(ctx, game);
@@ -415,7 +435,7 @@ public class BotService
             }
 
             await SaveChangesAsync(ctx);
-            await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
+            await BroadcastGameUpdatedAsync(gameId);
 
             // If not taxation (which auto-advances), not in maneuver, and not mid-Import/Build decision, end turn
             bool importPending = targetSlot == RondelData.ImportSlot && !nationState.HasImportedThisTurn;
@@ -429,7 +449,7 @@ public class BotService
             // Only wait if there is something on screen to have read. The delay exists to let a viewer
             // take in what the bot just did; with no log entry it is dead time, and it stacked with the
             // post-rondel delay above to make a single silent turn take twice as long as a busy one.
-            if (!SkipDelays && slotActionWasLogged) await Task.Delay(BotDelayMs);
+            if (slotActionWasLogged) await DelayTurnStepAsync();
 
             using (ctx != null ? await _gameLocks.AcquireAsync(gameId) : null)
             {
@@ -445,15 +465,12 @@ public class BotService
                     throw new InvalidOperationException($"Bot {controller.BotName} could not end {nation}'s turn: {endTurn.Error}");
                 }
                 await SaveChangesAsync(ctx);
-                await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
+                await BroadcastGameUpdatedAsync(gameId);
             }
         }
 
         // Check if next turn is also a bot
-        if (!SkipDelays)
-        {
-            await Task.Delay(BotDelayMs);
-        }
+        await DelayTurnStepAsync();
     }
 
     internal int ChooseRondelSlot(Game game, NationState ns, Player controller)
@@ -673,12 +690,16 @@ public class BotService
         }
     }
 
-    private async Task BotUnitActionDelay(ApplicationDbContext? ctx, Game game, int delayMs = 2000)
+    private async Task BotUnitActionDelay(ApplicationDbContext? ctx, Game game, int? delayMs = null)
     {
         if (SkipDelays) return;
+        int effectiveDelayMs = delayMs ?? UnitActionDelayMs;
         if (ctx != null) await SaveChangesAsync(ctx);
-        await _hubContext.Clients.Group(game.Id.ToString()).SendAsync("GameUpdated", game.Id);
-        await Task.Delay(delayMs);
+        await BroadcastGameUpdatedAsync(game.Id);
+        if (effectiveDelayMs > 0)
+        {
+            await Task.Delay(effectiveDelayMs);
+        }
     }
 
     // internal, not private, so Tests can drive a single maneuver phase directly (InternalsVisibleTo
@@ -867,7 +888,7 @@ public class BotService
                 ctx.Entry(game).State = EntityState.Modified;
             }
             await SaveChangesAsync(ctx);
-            await _hubContext.Clients.Group(game.Id.ToString()).SendAsync("GameUpdated", game.Id);
+            await BroadcastGameUpdatedAsync(game.Id);
             await _hubContext.Clients.Group(game.Id.ToString()).SendAsync("GameEnded", game.Id);
 
             // Resolve INotificationService to send email
@@ -973,7 +994,7 @@ public class BotService
         }
 
         await SaveChangesAsync(ctx);
-        await _hubContext.Clients.Group(game.Id.ToString()).SendAsync("GameUpdated", game.Id);
+        await BroadcastGameUpdatedAsync(game.Id);
     }
 
     public Task HandleBotBattleResponse(ApplicationDbContext? ctx, Game game)
@@ -1037,10 +1058,10 @@ public class BotService
         }
 
         await SaveChangesAsync(ctx);
-        await _hubContext.Clients.Group(game.Id.ToString()).SendAsync("GameUpdated", game.Id);
-        if (delayAfter && !SkipDelays)
+        await BroadcastGameUpdatedAsync(game.Id);
+        if (delayAfter)
         {
-            await Task.Delay(BotDelayMs);
+            await DelayTurnStepAsync();
         }
     }
 
@@ -1066,13 +1087,13 @@ public class BotService
             if (result.MoveResolved)
             {
                 await SaveChangesAsync(ctx);
-                await _hubContext.Clients.Group(game.Id.ToString()).SendAsync("GameUpdated", game.Id);
+                await BroadcastGameUpdatedAsync(game.Id);
                 return;
             }
         }
 
         await SaveChangesAsync(ctx);
-        await _hubContext.Clients.Group(game.Id.ToString()).SendAsync("GameUpdated", game.Id);
+        await BroadcastGameUpdatedAsync(game.Id);
     }
 
     private async Task<Game?> LoadGame(ApplicationDbContext? ctx, Guid gameId)
@@ -1081,6 +1102,12 @@ public class BotService
         return await ctx.LoadGameGraphAsync(gameId);
     }
 
+
+    private async Task BroadcastGameUpdatedAsync(Guid gameId)
+    {
+        _snapshotCache?.Invalidate(gameId);
+        await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
+    }
 
     private async Task SaveChangesAsync(ApplicationDbContext? ctx)
     {
