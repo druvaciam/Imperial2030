@@ -1666,7 +1666,32 @@ else
                     options.AccessTokenProvider = () => Task.FromResult((string?)token);
                 }
             })
+            .WithAutomaticReconnect()
             .Build();
+
+        hubConnection.Reconnected += async _ =>
+        {
+            try
+            {
+                observerCount = await hubConnection.InvokeAsync<int>("JoinGameGroup", GameId.ToString(), MyPlayer == null);
+                observerLimitMessage = null;
+                await InvokeAsync(async () =>
+                {
+                    await LoadGame();
+                    StateHasChanged();
+                });
+            }
+            catch (Microsoft.AspNetCore.SignalR.HubException ex)
+            {
+                observerLimitMessage = FormatObserverLimitMessage(ex.Message);
+                await hubConnection.StopAsync();
+                await InvokeAsync(StateHasChanged);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"SignalR game room reconnect sync failed: {ex.Message}");
+            }
+        };
 
         hubConnection.On<Guid>("GameUpdated", async (id) =>
         {

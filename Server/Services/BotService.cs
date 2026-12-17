@@ -19,10 +19,16 @@ public class BotService
     private readonly IHubContext<Imperial2030.Server.Hubs.GameHub> _hubContext;
     private readonly IEnumerable<Bots.IBotStrategy> _botStrategies;
     private readonly ILogger<BotService> _logger;
-    private readonly GameLockManager _gameLocks;
+    private readonly IGameLockManager _gameLocks;
     private readonly GameSnapshotCache? _snapshotCache;
+    private readonly CancellationToken _stoppingToken;
+    private readonly ManualResetEventSlim _loopsDrained = new(initialState: true);
+    private int _activeLoops;
+    private volatile bool _isStopping;
+
     public const int BotDelayMs = BotTimingOptions.DefaultTurnDelayMs;
     public const int DefaultUnitActionDelayMs = BotTimingOptions.DefaultUnitActionDelayMs;
+    public static readonly TimeSpan DefaultDrainTimeout = TimeSpan.FromSeconds(15);
 
     private const int FactoryCost = GameConstants.FactoryCost;
     private const int ImportUnitCost = GameConstants.ImportUnitCost;
@@ -35,9 +41,10 @@ public class BotService
         IHubContext<Imperial2030.Server.Hubs.GameHub> hubContext,
         IEnumerable<Bots.IBotStrategy> botStrategies,
         ILogger<BotService> logger,
-        GameLockManager? gameLocks = null,
+        IGameLockManager? gameLocks = null,
         GameSnapshotCache? snapshotCache = null,
-        BotTimingOptions? timingOptions = null)
+        BotTimingOptions? timingOptions = null,
+        IHostApplicationLifetime? hostLifetime = null)
     {
         _scopeFactory = scopeFactory;
         _hubContext = hubContext;
@@ -48,10 +55,22 @@ public class BotService
         var timing = timingOptions ?? new BotTimingOptions();
         TurnDelayMs = timing.TurnDelayMs;
         UnitActionDelayMs = timing.UnitActionDelayMs;
+        _stoppingToken = hostLifetime?.ApplicationStopping ?? CancellationToken.None;
+        hostLifetime?.ApplicationStopping.Register(() => BeginDrain(DefaultDrainTimeout));
+    }
+
+    /// <summary>
+    /// Stops accepting new bot triggers and waits up to <paramref name="timeout"/> for any in-flight
+    /// bot steps to finish committing cleanly (used on SIGTERM during ECS scale-in or container restarts).
+    /// </summary>
+    internal bool BeginDrain(TimeSpan timeout)
+    {
+        _isStopping = true;
+        return _loopsDrained.Wait(timeout);
     }
 
     private Task DelayTurnStepAsync() =>
-        !SkipDelays && TurnDelayMs > 0 ? Task.Delay(TurnDelayMs) : Task.CompletedTask;
+        !SkipDelays && TurnDelayMs > 0 ? Task.Delay(TurnDelayMs, _stoppingToken) : Task.CompletedTask;
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Bots.IBotStrategy> _rlStrategies = new();
 
@@ -96,6 +115,8 @@ public class BotService
 
     public void TriggerBotTurn(Guid gameId, int? delayMs = null)
     {
+        if (_isStopping) return;
+
         int effectiveDelayMs = delayMs ?? TurnDelayMs;
         _ = Task.Run(async () =>
         {
@@ -103,9 +124,14 @@ public class BotService
             {
                 if (!SkipDelays && effectiveDelayMs > 0)
                 {
-                    await Task.Delay(effectiveDelayMs);
+                    await Task.Delay(effectiveDelayMs, _stoppingToken);
                 }
+                if (_isStopping) return;
                 await TryPlayBotTurnAsync(gameId);
+            }
+            catch (OperationCanceledException) when (_isStopping)
+            {
+                // Graceful shutdown / scale-in drain.
             }
             catch (Exception ex)
             {
@@ -140,14 +166,21 @@ public class BotService
 
     public async Task TryPlayBotTurnAsync(Guid gameId, bool singleTurnOnly = false)
     {
+        if (_isStopping) return;
+
         // Recorded BEFORE the slot is claimed, so a loop that is already running is guaranteed to see it.
         _pendingBotWakeups[gameId] = true;
 
         if (!_activeBotGames.TryAdd(gameId, true)) return;
 
+        if (Interlocked.Increment(ref _activeLoops) == 1)
+        {
+            _loopsDrained.Reset();
+        }
+
         try
         {
-            while (true)
+            while (!_isStopping)
             {
                 // Consumed at the START of the pass that will service it, so a request arriving DURING
                 // this pass leaves a fresh mark behind instead of being swallowed by this one.
@@ -320,6 +353,10 @@ public class BotService
                 if (!botActed && !_pendingBotWakeups.ContainsKey(gameId)) break;
             }
         }
+        catch (OperationCanceledException) when (_isStopping)
+        {
+            // Graceful shutdown / scale-in drain.
+        }
         catch (ObjectDisposedException)
         {
             // Ignore during application shutdown or test teardown
@@ -327,13 +364,17 @@ public class BotService
         finally
         {
             _activeBotGames.TryRemove(gameId, out _);
+            if (Interlocked.Decrement(ref _activeLoops) == 0)
+            {
+                _loopsDrained.Set();
+            }
         }
 
         // The slot is free now. A request that landed between the last check above and that release saw
         // the slot still taken and returned, so nothing is running to service it - start a fresh loop.
         // This cannot spin: each pass consumes the mark, so an unprompted re-entry finds nothing to do
         // and leaves without setting it again.
-        if (!singleTurnOnly && _pendingBotWakeups.ContainsKey(gameId))
+        if (!singleTurnOnly && !_isStopping && _pendingBotWakeups.ContainsKey(gameId))
         {
             TriggerBotTurn(gameId, delayMs: 0);
         }
@@ -698,7 +739,7 @@ public class BotService
         await BroadcastGameUpdatedAsync(game.Id);
         if (effectiveDelayMs > 0)
         {
-            await Task.Delay(effectiveDelayMs);
+            await Task.Delay(effectiveDelayMs, _stoppingToken);
         }
     }
 

@@ -29,6 +29,7 @@ from train import (
     TARGET_KL,
     CurriculumCallback,
     learning_rate_bounds_for_arch,
+    resolve_torch_device,
 )
 from training_schedules import read_checkpoint_schedule_metadata
 
@@ -75,14 +76,15 @@ class ResidualPolicyTests(unittest.TestCase):
             path = os.path.join(folder, "model")
             model = MaskablePPO(ResidualMaskablePolicy, _NoServerEnv(), policy_kwargs=dict(width=64, blocks=1), n_steps=8, batch_size=8)
             model.save(path)
-            loaded = MaskablePPO.load(path)
+            loaded = MaskablePPO.load(path, device="cpu")
         self.assertIsInstance(loaded.policy, ResidualMaskablePolicy)
         self.assertEqual(1, loaded.policy.blocks)
-        obs = torch.ones((1, DEFAULT_STATE_SIZE))
+        obs_before = torch.ones((1, DEFAULT_STATE_SIZE), device=model.device)
+        obs_after = torch.ones((1, DEFAULT_STATE_SIZE), device=loaded.device)
         with torch.no_grad():
-            before = model.policy.action_net(model.policy.mlp_extractor.forward_actor(model.policy.extract_features(obs)))
-            after = loaded.policy.action_net(loaded.policy.mlp_extractor.forward_actor(loaded.policy.extract_features(obs)))
-        self.assertTrue(torch.allclose(before, after))
+            before = model.policy.action_net(model.policy.mlp_extractor.forward_actor(model.policy.extract_features(obs_before))).cpu()
+            after = loaded.policy.action_net(loaded.policy.mlp_extractor.forward_actor(loaded.policy.extract_features(obs_after))).cpu()
+        self.assertTrue(torch.allclose(before, after, atol=1e-5))
 
     def test_saved_checkpoints_report_matching_arch_and_lr_bounds(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -125,6 +127,22 @@ class ResidualPolicyTests(unittest.TestCase):
                 onnx.checker.check_model(exported)
                 opsets = {imp.domain: imp.version for imp in exported.opset_import}
                 self.assertGreaterEqual(opsets.get("", 0), 17)
+
+
+class DeviceResolutionTests(unittest.TestCase):
+    def test_auto_falls_back_to_cpu_when_cuda_available_but_device_count_is_zero(self):
+        # Windows PyTorch with CUDA_VISIBLE_DEVICES="" reports is_available()=True and device_count()=0.
+        self.assertEqual("cpu", resolve_torch_device("auto", is_available=lambda: True, device_count=lambda: 0))
+
+    def test_auto_selects_cuda_only_when_device_count_is_positive(self):
+        self.assertEqual("cuda", resolve_torch_device("auto", is_available=lambda: True, device_count=lambda: 1))
+        self.assertEqual("cpu", resolve_torch_device("auto", is_available=lambda: False, device_count=lambda: 0))
+
+    def test_explicit_cpu_and_cuda_behavior(self):
+        self.assertEqual("cpu", resolve_torch_device("cpu", is_available=lambda: True, device_count=lambda: 1))
+        self.assertEqual("cuda", resolve_torch_device("cuda", is_available=lambda: True, device_count=lambda: 1))
+        with self.assertRaises(ValueError):
+            resolve_torch_device("cuda", is_available=lambda: True, device_count=lambda: 0)
 
 
 class PlayerCountTests(unittest.TestCase):

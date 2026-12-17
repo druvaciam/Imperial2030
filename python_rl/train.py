@@ -1,4 +1,5 @@
 import numpy as np
+import torch
 from sb3_contrib import MaskablePPO
 from stable_baselines3.common.env_checker import check_env
 from stable_baselines3.common.monitor import Monitor
@@ -69,6 +70,28 @@ def learning_rate_bounds_for_arch(arch: str) -> tuple[float, float]:
     if arch == "mlp":
         return MLP_INITIAL_LEARNING_RATE, MLP_FINAL_LEARNING_RATE
     raise ValueError(f"Unsupported architecture: {arch!r}")
+
+
+def resolve_torch_device(requested: str = "auto", *, is_available=None, device_count=None) -> str:
+    """Resolve --device safely across Windows/Linux.
+
+    On Windows PyTorch with CUDA_VISIBLE_DEVICES="", torch.cuda.is_available() can still return True
+    while torch.cuda.device_count() == 0, which makes SB3's get_device("auto") select "cuda" and crash
+    when deserializing a checkpoint. Checking both avoids that failure.
+    """
+    check_available = torch.cuda.is_available if is_available is None else is_available
+    check_count = torch.cuda.device_count if device_count is None else device_count
+    has_cuda = bool(check_available() and check_count() > 0)
+
+    if requested == "auto":
+        return "cuda" if has_cuda else "cpu"
+    if requested == "cpu":
+        return "cpu"
+    if requested == "cuda":
+        if not has_cuda:
+            raise ValueError("Requested --device cuda, but no CUDA devices are visible (check CUDA_VISIBLE_DEVICES and PyTorch CUDA install).")
+        return "cuda"
+    raise ValueError(f"Unsupported device: {requested!r} (expected 'auto', 'cpu', or 'cuda')")
 
 
 def make_env(bot_type, opponents_list, port, player_count_weights,
@@ -334,6 +357,8 @@ if __name__ == "__main__":
              f"(default {DEFAULT_HEURISTIC_TABLE_PROBABILITY:.2f}; 0 disables; ignored with --opponents).",
     )
     parser.add_argument("--n-envs", type=int, default=4, help="Number of parallel training environments (separate OS processes, each with its own TCP session to the C# server). 1 falls back to a single in-process env.")
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto",
+                        help="PyTorch device for PPO (default auto: uses cuda when a CUDA device is visible, otherwise cpu).")
     parser.add_argument("--total-timesteps", type=int, default=10_000_000, help="Number of timesteps to train in this run (default 10,000,000).")
     parser.add_argument("--s3-bucket", type=str, default=None, help="Optional S3 bucket for uploading best and periodic latest checkpoints.")
     parser.add_argument("--s3-prefix", type=str, default=DEFAULT_S3_PREFIX, help=f"S3 key prefix under --s3-bucket (default {DEFAULT_S3_PREFIX}).")
@@ -347,6 +372,10 @@ if __name__ == "__main__":
         parser.error("--heuristic-table-prob must be between 0.0 and 1.0")
     if args.total_timesteps <= 0:
         parser.error("--total-timesteps must be positive")
+    try:
+        resolved_device = resolve_torch_device(args.device)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     fixed_opponents = (tuple(opponent.strip() for opponent in args.opponents.split(",") if opponent.strip())
                        if args.opponents else None)
@@ -560,7 +589,7 @@ if __name__ == "__main__":
             "target_kl": TARGET_KL,
             "tensorboard_log": TENSORBOARD_LOG_DIR,
         }
-        model = MaskablePPO.load(MODEL_PATH, env=vec_env, custom_objects=custom_objects, verbose=1)
+        model = MaskablePPO.load(MODEL_PATH, env=vec_env, custom_objects=custom_objects, device=resolved_device, verbose=1)
         if schedule_state_needs_write:
             # Commit an explicit restart or deterministic legacy migration only after the model loads.
             save_schedule_state(SCHEDULE_STATE_PATH, schedule_state, model.num_timesteps)
@@ -602,6 +631,7 @@ if __name__ == "__main__":
             max_grad_norm=0.5,
             target_kl=TARGET_KL,
             tensorboard_log=TENSORBOARD_LOG_DIR,
+            device=resolved_device,
             verbose=1
         )
 
@@ -727,7 +757,7 @@ if __name__ == "__main__":
             # pooled with the record, so a lucky score is diluted rather than the bar for good.
             if self.eval_every > 0 and os.path.exists(PATHS.best_model + ".zip"):
                 print(f"[eval] re-measuring {PATHS.best_model}.zip against {', '.join(self.opponents)}...")
-                existing = MaskablePPO.load(PATHS.best_model)
+                existing = MaskablePPO.load(PATHS.best_model, device=resolved_device)
                 fresh = self._play(existing, existing.num_timesteps, save_game=False)
                 if fresh is None:
                     return

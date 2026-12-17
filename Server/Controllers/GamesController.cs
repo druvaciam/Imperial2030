@@ -30,12 +30,12 @@ public class GamesController : ControllerBase
     private readonly Imperial2030.Server.Services.INotificationService _notificationService;
     private readonly ILogger<GamesController> _logger;
     private readonly Imperial2030.Server.Services.BotTypeCatalog _botTypeCatalog;
-    private readonly Imperial2030.Server.Services.GameLockManager _gameLocks;
+    private readonly Imperial2030.Server.Services.IGameLockManager _gameLocks;
     private readonly Imperial2030.Server.Services.GameSnapshotCache? _snapshotCache;
 
     // logger, botTypeCatalog, gameLocks, and snapshotCache are optional so the many direct
     // `new GamesController(...)` constructions in Tests/ keep working; DI supplies the real ones in production.
-    public GamesController(ApplicationDbContext context, UserManager<ApplicationUser> userManager, IHubContext<Imperial2030.Server.Hubs.GameHub> hubContext, Imperial2030.Server.Services.PresenceTracker presenceTracker, Imperial2030.Server.Services.BotService botService, Imperial2030.Server.Services.INotificationService notificationService, ILogger<GamesController>? logger = null, Imperial2030.Server.Services.BotTypeCatalog? botTypeCatalog = null, Imperial2030.Server.Services.GameLockManager? gameLocks = null, Imperial2030.Server.Services.GameSnapshotCache? snapshotCache = null)
+    public GamesController(ApplicationDbContext context, UserManager<ApplicationUser> userManager, IHubContext<Imperial2030.Server.Hubs.GameHub> hubContext, Imperial2030.Server.Services.PresenceTracker presenceTracker, Imperial2030.Server.Services.BotService botService, Imperial2030.Server.Services.INotificationService notificationService, ILogger<GamesController>? logger = null, Imperial2030.Server.Services.BotTypeCatalog? botTypeCatalog = null, Imperial2030.Server.Services.IGameLockManager? gameLocks = null, Imperial2030.Server.Services.GameSnapshotCache? snapshotCache = null)
     {
         _context = context;
         _userManager = userManager;

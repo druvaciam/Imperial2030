@@ -1,6 +1,17 @@
 namespace Imperial2030.Server.Services;
 
 /// <summary>
+/// Per-game mutual exclusion contract used by controllers and <see cref="BotService"/> to serialize
+/// mutations on the same game (<see cref="Guid"/>). Implemented in-process by <see cref="GameLockManager"/>
+/// for single-node deployments and backed by Redis/Valkey via <see cref="RedisGameLockManager"/> when
+/// running multiple app instances.
+/// </summary>
+public interface IGameLockManager
+{
+    Task<IDisposable> AcquireAsync(Guid gameId, CancellationToken cancellationToken = default);
+}
+
+/// <summary>
 /// Serializes mutating operations on the same game (<see cref="Guid"/>) within the server process so
 /// concurrent HTTP requests (e.g., simultaneous lobby joins, simultaneous multi-defender battle responses,
 /// or a human action racing with <see cref="BotService"/>) cannot read stale state and violate invariants
@@ -9,7 +20,7 @@ namespace Imperial2030.Server.Services;
 /// Entries are reference-counted and evicted when the last holder/waiter releases, so finished games do
 /// not accumulate in memory over the lifetime of the process.
 /// </summary>
-public sealed class GameLockManager
+public sealed class GameLockManager : IGameLockManager
 {
     /// <summary>
     /// Fallback instance for direct controller/service construction in unit tests that do not go through DI.

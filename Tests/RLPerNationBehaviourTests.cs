@@ -86,6 +86,7 @@ public class RLPerNationBehaviourTests
     [InlineData("RL-5")]
     [InlineData("RL-6")]
     [InlineData("RL-7")]
+    [InlineData("RL-8")]
     public async Task ReportRondelDistributionPerControlledNation(string botType)
     {
         // nation -> slot name -> count, for turns the RL bot actually controlled that nation.

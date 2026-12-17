@@ -23,12 +23,12 @@ public class ManeuverController : ControllerBase
     private readonly IHubContext<Imperial2030.Server.Hubs.GameHub> _hubContext;
     private readonly Imperial2030.Server.Services.BotService _botService;
     private readonly ILogger<ManeuverController> _logger;
-    private readonly Imperial2030.Server.Services.GameLockManager _gameLocks;
+    private readonly Imperial2030.Server.Services.IGameLockManager _gameLocks;
     private readonly Imperial2030.Server.Services.GameSnapshotCache? _snapshotCache;
 
     // logger, gameLocks, and snapshotCache are optional so the many direct `new ManeuverController(...)`
     // constructions in Tests/ keep working; DI supplies the real ones in production.
-    public ManeuverController(ApplicationDbContext context, IHubContext<Imperial2030.Server.Hubs.GameHub> hubContext, Imperial2030.Server.Services.BotService botService, ILogger<ManeuverController>? logger = null, Imperial2030.Server.Services.GameLockManager? gameLocks = null, Imperial2030.Server.Services.GameSnapshotCache? snapshotCache = null)
+    public ManeuverController(ApplicationDbContext context, IHubContext<Imperial2030.Server.Hubs.GameHub> hubContext, Imperial2030.Server.Services.BotService botService, ILogger<ManeuverController>? logger = null, Imperial2030.Server.Services.IGameLockManager? gameLocks = null, Imperial2030.Server.Services.GameSnapshotCache? snapshotCache = null)
     {
         _context = context;
         _hubContext = hubContext;

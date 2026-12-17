@@ -1,0 +1,24 @@
+{
+  "app": "dotnet run --project src/Imperial2030.AwsCdk.csproj",
+  "watch": {
+    "include": ["src/**"],
+    "exclude": ["src/bin/**", "src/obj/**", "cdk.out/**"]
+  },
+  "context": {
+    "@aws-cdk/core:defaultCrossStackReferences": "strong",
+    "ephemeral": true,
+    "scaleOutThreshold": 80,
+    "scaleInCpuThreshold": 10,
+    "scaleInMemThreshold": 50,
+    "scaleInMinutes": 15,
+    "minGameTasks": 1,
+    "maxGameTasks": 8,
+    "maxEc2Instances": 6,
+    "botTurnDelayMs": 5000,
+    "botUnitActionDelayMs": 2000,
+    "lobbyDbMaxPoolSize": 8,
+    "gameDbMaxPoolSize": 10,
+    "notificationUrl": "",
+    "notificationKeySecretName": ""
+  }
+}

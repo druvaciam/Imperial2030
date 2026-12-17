@@ -1,4 +1,5 @@
 using Imperial2030.Server.Helpers;
+using Imperial2030.Server.Services;
 using Imperial2030.Shared.Models;
 using Microsoft.EntityFrameworkCore;
 
@@ -23,6 +24,10 @@ public static class StartupMaintenance
     /// </summary>
     public static readonly TimeSpan AbandonedGameRetention = TimeSpan.FromDays(14);
 
+    // Fixed lock ID used to serialize migrations, seeding, and startup housekeeping across multiple
+    // instances booting simultaneously against a shared database (no-op contention on single-node hosts).
+    private static readonly Guid StartupMaintenanceLockId = new("00000000-0000-0000-0000-000000000001");
+
     /// <summary>
     /// Seeds/migrates, then runs the housekeeping passes. Failures are logged and swallowed: a stale-data
     /// chore must never stop the server from starting, and both passes are idempotent, so the next start
@@ -32,6 +37,11 @@ public static class StartupMaintenance
     {
         try
         {
+            var lockManager = services.GetService<IGameLockManager>();
+            using var startupLock = lockManager != null
+                ? await lockManager.AcquireAsync(StartupMaintenanceLockId)
+                : null;
+
             await DbSeeder.SeedAsync(services);
 
             var dbContext = services.GetRequiredService<ApplicationDbContext>();

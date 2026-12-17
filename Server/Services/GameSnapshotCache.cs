@@ -4,6 +4,17 @@ using Microsoft.Extensions.Caching.Memory;
 namespace Imperial2030.Server.Services;
 
 /// <summary>
+/// Optional cross-instance invalidation bus for <see cref="GameSnapshotCache"/>.
+/// When configured (e.g. Redis Pub/Sub), every local write invalidation is broadcast to peer
+/// instances so they immediately bump their generation fence and evict their L1 cache entry.
+/// </summary>
+public interface ISnapshotInvalidationBus
+{
+    void PublishInvalidation(Guid gameId);
+    IDisposable Subscribe(Action<Guid> onRemoteInvalidation);
+}
+
+/// <summary>
 /// Immutable, caller-neutral cached snapshot of a game's board state plus its recent action tail.
 /// Caller-specific fields (<c>IsCurrentUserInGame</c>, <c>IsCurrentUserHost</c>, <c>JoinCode</c>,
 /// and live <see cref="PresenceTracker"/> flags) are stamped onto a fresh shallow copy per request.
@@ -23,20 +34,29 @@ public sealed record CachedGameSnapshot(
 /// write in <see cref="Controllers.GamesController"/>, <see cref="Controllers.ManeuverController"/>,
 /// and <see cref="BotService"/>.
 /// </summary>
-public sealed class GameSnapshotCache
+public sealed class GameSnapshotCache : IDisposable
 {
     public const int RecentActionsTailSize = 50;
     public static readonly TimeSpan DefaultSlidingExpiration = TimeSpan.FromSeconds(15);
     public static readonly TimeSpan DefaultAbsoluteExpiration = TimeSpan.FromSeconds(30);
 
     private readonly IMemoryCache _cache;
+    private readonly ISnapshotInvalidationBus? _invalidationBus;
+    private readonly IDisposable? _busSubscription;
     private readonly object _gate = new();
     private readonly Dictionary<Guid, long> _versions = new();
     private long _nextVersion;
 
-    public GameSnapshotCache(IMemoryCache cache)
+    public GameSnapshotCache(IMemoryCache cache, ISnapshotInvalidationBus? invalidationBus = null)
     {
         _cache = cache;
+        _invalidationBus = invalidationBus;
+        _busSubscription = _invalidationBus?.Subscribe(InvalidateLocal);
+    }
+
+    public void Dispose()
+    {
+        _busSubscription?.Dispose();
     }
 
     private static string Key(Guid gameId) => $"game-snapshot:{gameId:N}";
@@ -90,6 +110,16 @@ public sealed class GameSnapshotCache
     }
 
     public void Invalidate(Guid gameId)
+    {
+        InvalidateLocal(gameId);
+        _invalidationBus?.PublishInvalidation(gameId);
+    }
+
+    /// <summary>
+    /// Bumps the local invalidation generation and evicts the L1 cache entry without re-publishing
+    /// to peer nodes (used as the callback for remote invalidation events).
+    /// </summary>
+    public void InvalidateLocal(Guid gameId)
     {
         lock (_gate)
         {

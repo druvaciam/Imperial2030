@@ -123,3 +123,6 @@ deploy/**/*.tar
 # Load tester cached JWT tokens and generated reports
 tools/LoadTester/.tokens.json
 tools/LoadTester/reports/
+
+# AWS CDK synthesized CloudFormation templates
+deploy/aws-cdk/cdk.out/

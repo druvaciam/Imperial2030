@@ -23,7 +23,9 @@ if not os.path.exists(model_path + ".zip"):
     exit(1)
 
 print(f"Loading {model_path}...")
-model = MaskablePPO.load(model_path)
+# Always load on CPU so GPU-trained checkpoints export cleanly on both CPU-only and CUDA machines
+# (dummy_input is on CPU, and ONNX export traces on CPU).
+model = MaskablePPO.load(model_path, device="cpu")
 
 # Wrapper class to just extract logits for the ONNX graph
 class OnnxablePolicy(torch.nn.Module):
