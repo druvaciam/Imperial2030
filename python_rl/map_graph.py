@@ -83,8 +83,8 @@ ADJACENCY: dict[str, tuple[str, ...]] = {
     "South-Africa": ("Congo", "East-Africa", "IndianOcean", "GulfOfGuinea"),
     "East-Africa": ("South-Africa", "North-Africa", "Congo", "Nigeria", "IndianOcean"),
     # Europe
-    "London": ("NorthAtlantic",),
-    "Paris": ("Berlin", "Rome", "MediterraneanSea", "NorthAtlantic"),
+    "London": ("Paris", "NorthAtlantic"),
+    "Paris": ("Berlin", "Rome", "London", "MediterraneanSea", "NorthAtlantic"),
     "Rome": ("Paris", "Berlin", "MediterraneanSea", "Turkey", "Ukraine"),
     "Berlin": ("Paris", "Rome", "Ukraine", "NorthAtlantic", "Murmansk"),
     "Ukraine": ("Moscow", "Berlin", "Murmansk", "Rome"),

@@ -502,9 +502,8 @@ public class RLBotStrategy : BotStrategyBase
         var orderedHome = homeTerritories.OrderBy(t => t.Id).ToList();
         for (int slotIdx = 0; slotIdx < orderedHome.Count && slotIdx < 4; slotIdx++)
         {
-            // No London exclusion here: that's a heuristic-only guard in BotStrategyBase to keep the
-            // simple AI from stranding an army in a coastal city — the real game rules allow it, and the
-            // RL policy should be free to judge that trade-off itself (it may even be the only open slot).
+            // Allow every engine-legal home-province placement (including armies in LightBlue port
+            // cities such as London, which connects to Europe's rail network via Paris).
             if (ImportEngine.CanPlace(game, ns.Nation, orderedHome[slotIdx].Id, UnitType.Army)) { mask[ImportPlaceActionBase + slotIdx * 2] = true; anyPlaceable = true; }
             if (ImportEngine.CanPlace(game, ns.Nation, orderedHome[slotIdx].Id, UnitType.Fleet)) { mask[ImportPlaceActionBase + slotIdx * 2 + 1] = true; anyPlaceable = true; }
         }

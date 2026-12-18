@@ -2486,8 +2486,10 @@
             if (adjacent.Any())
             {
                 var currentDef = Imperial2030.Shared.Constants.TerritoryData.AllTerritories.FirstOrDefault(t => t.Id == currentId);
-                // Check if Current is Home (for Rail Step Logic)
+                // Check if Current is Home and not hostiley occupied (Imperial-2030-Rules.pdf p. 9 & p. 14 FAQ:
+                // a hostile army in a home province suspends the rail network in that province).
                 bool isCurrentHome = currentDef != null && currentDef.IsHomeCity(nation);
+                bool currentHasHostileUnits = isCurrentHome && Game.Units.Any(u => u.TerritoryId == currentId && u.Nation != nation && u.UnitType == UnitType.Army && u.IsHostile);
 
                 foreach (var neighborId in adjacent)
                 {
@@ -2504,8 +2506,8 @@
                     bool hasHostileUnits = Game.Units.Any(u => u.TerritoryId == neighborId && u.Nation != nation && u.UnitType == UnitType.Army && u.IsHostile);
 
                     bool isRailStep = false;
-                    // Rail Step requires moving from Home to Home through Controlled/Safe territory
-                    if (isCurrentHome && isNeighborHome && isControlledByUs && !hasHostileUnits)
+                    // Rail Step requires moving from safe Home to safe Home
+                    if (isCurrentHome && !currentHasHostileUnits && isNeighborHome && isControlledByUs && !hasHostileUnits)
                     {
                         isRailStep = true;
                     }

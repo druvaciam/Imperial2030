@@ -202,9 +202,11 @@ class MapGraphParityTests(unittest.TestCase):
         for dst in (1, 2, 3):
             self.assertAlmostEqual(1.0 / 3.0, float(a_rail[0, dst]), places=6)
 
-        # Spot-check known map edges: London -> NorthAtlantic (coast), Paris -> Berlin (land),
-        # MediterraneanSea -> IndianOcean (sea).
+        # Spot-check known map edges: London -> NorthAtlantic (coast), London <-> Paris (land),
+        # Paris -> Berlin (land), MediterraneanSea -> IndianOcean (sea).
         self.assertGreater(float(a_coast[TERRITORY_TO_INDEX["London"], TERRITORY_TO_INDEX["NorthAtlantic"]]), 0.0)
+        self.assertGreater(float(a_land[TERRITORY_TO_INDEX["London"], TERRITORY_TO_INDEX["Paris"]]), 0.0)
+        self.assertGreater(float(a_land[TERRITORY_TO_INDEX["Paris"], TERRITORY_TO_INDEX["London"]]), 0.0)
         self.assertGreater(float(a_land[TERRITORY_TO_INDEX["Paris"], TERRITORY_TO_INDEX["Berlin"]]), 0.0)
         self.assertGreater(float(a_sea[TERRITORY_TO_INDEX["MediterraneanSea"], TERRITORY_TO_INDEX["IndianOcean"]]), 0.0)
 
@@ -405,6 +407,35 @@ class GnnPolicyTests(unittest.TestCase):
             self.assertTrue(bool(out_dims[0].dim_param), msg="Output batch dim should remain dynamic")
             self.assertEqual(DEFAULT_STATE_SIZE, in_dims[1].dim_value)
             self.assertEqual(DEFAULT_ACTION_SIZE, out_dims[1].dim_value)
+
+    def test_loading_checkpoint_with_stale_adjacency_refreshes_map_buffers(self):
+        london_idx = TERRITORY_TO_INDEX["London"]
+        paris_idx = TERRITORY_TO_INDEX["Paris"]
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "stale_gnn")
+            model = MaskablePPO(
+                GnnMaskablePolicy,
+                _NoServerEnv(),
+                policy_kwargs=dict(node_dim=32, nation_dim=32, global_dim=64, gnn_layers=2),
+                n_steps=8,
+                batch_size=8,
+            )
+            # Simulate an older RL-9 checkpoint saved before Paris <-> London was added to a_land.
+            for tower in (model.policy.mlp_extractor.policy_net, model.policy.mlp_extractor.value_net):
+                tower.a_land[london_idx, paris_idx] = 0.0
+                tower.a_land[paris_idx, london_idx] = 0.0
+            model.save(path)
+
+            loaded = MaskablePPO.load(path, device="cpu")
+
+        expected_land, expected_sea, expected_coast, expected_rail = build_typed_adjacencies()
+        for tower in (loaded.policy.mlp_extractor.policy_net, loaded.policy.mlp_extractor.value_net):
+            self.assertGreater(float(tower.a_land[london_idx, paris_idx]), 0.0)
+            self.assertGreater(float(tower.a_land[paris_idx, london_idx]), 0.0)
+            self.assertTrue(torch.allclose(tower.a_land.cpu(), torch.from_numpy(expected_land)))
+            self.assertTrue(torch.allclose(tower.a_sea.cpu(), torch.from_numpy(expected_sea)))
+            self.assertTrue(torch.allclose(tower.a_coast.cpu(), torch.from_numpy(expected_coast)))
+            self.assertTrue(torch.allclose(tower.a_rail.cpu(), torch.from_numpy(expected_rail)))
 
 
 if __name__ == "__main__":
