@@ -192,6 +192,37 @@ class GnnTower(nn.Module):
             nn.SiLU(),
         )
 
+    def refresh_map_buffers(self) -> None:
+        """Overwrite static topology buffers with current map_graph definitions, preserving device/dtype."""
+        a_land, a_sea, a_coast, a_rail = build_typed_adjacencies()
+        self.a_land.copy_(torch.from_numpy(a_land))
+        self.a_sea.copy_(torch.from_numpy(a_sea))
+        self.a_coast.copy_(torch.from_numpy(a_coast))
+        self.a_rail.copy_(torch.from_numpy(a_rail))
+        self.static_terr.copy_(torch.from_numpy(build_static_territory_features()))
+        self.home_flags.copy_(torch.from_numpy(build_home_flag_control_features()))
+        self.home_by_id_idx.copy_(
+            torch.tensor(build_home_by_id_to_home_province_indices(), dtype=torch.long)
+        )
+
+    def _load_from_state_dict(
+        self,
+        state_dict,
+        prefix,
+        local_metadata,
+        strict,
+        missing_keys,
+        unexpected_keys,
+        error_msgs,
+    ) -> None:
+        super()._load_from_state_dict(
+            state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+        )
+        # Keep persistent=True so older checkpoints load cleanly under strict=True, then refresh
+        # the static topology buffers from map_graph so resumed runs and ONNX exports inherit map
+        # fixes (e.g. Paris <-> London) instead of stale saved matrices.
+        self.refresh_map_buffers()
+
     def _unpack_observation(
         self, obs: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:

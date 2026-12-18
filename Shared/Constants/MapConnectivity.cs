@@ -33,8 +33,10 @@ public static class MapConnectivity
         { "East-Africa", new List<string> { "South-Africa", "North-Africa", "Congo", "Nigeria", "IndianOcean" } },
 
         // --- EUROPE ---
-        { "London", new List<string> { "NorthAtlantic" } },
-        { "Paris", new List<string> { "Berlin", "Rome", "MediterraneanSea", "NorthAtlantic" } },
+        // Imperial-2030-Rules.pdf p. 14 FAQ: armies may cross the Rome-Turkey and Paris-London straits
+        // (Paris-London also participates in Europe's home-province rail network).
+        { "London", new List<string> { "Paris", "NorthAtlantic" } },
+        { "Paris", new List<string> { "Berlin", "Rome", "London", "MediterraneanSea", "NorthAtlantic" } },
         { "Rome", new List<string> { "Paris", "Berlin", "MediterraneanSea", "Turkey", "Ukraine" } },
         { "Berlin", new List<string> { "Paris", "Rome", "Ukraine", "NorthAtlantic", "Murmansk" } },
         { "Ukraine", new List<string> { "Moscow", "Berlin", "Murmansk", "Rome" } },

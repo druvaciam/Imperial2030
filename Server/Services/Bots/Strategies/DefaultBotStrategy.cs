@@ -34,7 +34,6 @@ public class DefaultBotStrategy : BotStrategyBase
     // Production) drops to <= 0, while 1M-2M emergency hops and Exceptional Taxation (which pays +5M
     // personal bonus back) remain viable; winning game-ending Taxation still ignores cost in BotService.
     private const double RondelMoveCostScorePenalty = 30.0;
-    private const string LondonTerritoryId = "London";
 
     public override string Name => "Default";
 
@@ -199,8 +198,7 @@ public class DefaultBotStrategy : BotStrategyBase
                     territory.Id,
                     StringComparison.OrdinalIgnoreCase));
 
-                bool canImportArmy = armies + plannedArmies < NationData.GetMaxArmies(nation)
-                    && !string.Equals(territory.Id, LondonTerritoryId, StringComparison.OrdinalIgnoreCase);
+                bool canImportArmy = armies + plannedArmies < NationData.GetMaxArmies(nation);
                 if (canImportArmy)
                 {
                     int plannedHere = imports.Count(imported => imported.Type == UnitType.Army
@@ -276,7 +274,7 @@ public class DefaultBotStrategy : BotStrategyBase
                 && unit.UnitType == UnitType.Army
                 && unit.Nation != nation
                 && unit.IsHostile)
-            && ((armyAvailable && !string.Equals(territory.Id, LondonTerritoryId, StringComparison.OrdinalIgnoreCase))
+            && (armyAvailable
                 || (fleetAvailable && territory.CityType == CityType.LightBlue)));
     }
 }

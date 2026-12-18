@@ -47,6 +47,9 @@ namespace Imperial2030.Server.Helpers
                 {
                     var currentDef = TerritoryData.AllTerritories.FirstOrDefault(t => t.Id == currentId);
                     bool isCurrentHome = currentDef?.Nation == nation;
+                    // Imperial-2030-Rules.pdf p. 9 & p. 14 FAQ: a hostile army in a home province
+                    // suspends the rail network in that province (cannot enter OR exit it by rail).
+                    bool currentHasHostileUnits = isCurrentHome && game.Units.Any(u => u.TerritoryId == currentId && u.Nation != nation && u.UnitType == UnitType.Army && u.IsHostile);
 
                     foreach (var neighborId in neighbors)
                     {
@@ -54,10 +57,10 @@ namespace Imperial2030.Server.Helpers
                         if (neighborDef == null || neighborDef.Type != TerritoryType.Land) continue;
 
                         bool isNeighborHome = neighborDef.Nation == nation;
-                        bool hasHostileUnits = game.Units.Any(u => u.TerritoryId == neighborId && u.Nation != nation && u.UnitType == UnitType.Army && u.IsHostile);
+                        bool neighborHasHostileUnits = game.Units.Any(u => u.TerritoryId == neighborId && u.Nation != nation && u.UnitType == UnitType.Army && u.IsHostile);
 
                         bool isRailStep = false;
-                        if (isCurrentHome && isNeighborHome && !hasHostileUnits)
+                        if (isCurrentHome && !currentHasHostileUnits && isNeighborHome && !neighborHasHostileUnits)
                         {
                             isRailStep = true;
                         }

@@ -47,7 +47,6 @@ public abstract class BotStrategyBase : IBotStrategy
         return validCities[rng.Next(validCities.Count)].Id;
     }
 
-    private const string LondonTerritoryId = "London";
     private const double PreferArmyProbability = 0.80;
 
     /// <summary>
@@ -101,8 +100,7 @@ public abstract class BotStrategyBase : IBotStrategy
             {
                 if (imported >= maxImport) break;
 
-                bool isLondon = string.Equals(t.Id, LondonTerritoryId, StringComparison.OrdinalIgnoreCase);
-                bool canBuildArmy = currentArmies < NationData.GetMaxArmies(nation) && !isLondon;
+                bool canBuildArmy = currentArmies < NationData.GetMaxArmies(nation);
                 bool canBuildFleet = currentFleets < NationData.GetMaxFleets(nation) && t.CityType == CityType.LightBlue;
 
                 if (!canBuildArmy && !canBuildFleet) continue;

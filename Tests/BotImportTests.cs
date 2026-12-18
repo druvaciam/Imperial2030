@@ -12,52 +12,18 @@ namespace Imperial2030.Tests
     public class BotImportTests
     {
         [Fact]
-        public void NonRlBots_ChooseImports_NeverPlacesArmyInLondon()
+        public void NonRlBots_ChooseImports_WhenOnlyLondonAvailable_CanImportArmyOrFleet()
         {
+            // Imperial-2030-Rules.pdf p. 14 FAQ: Paris-London has a land/rail connection, so armies
+            // imported in London are not stranded and can reinforce Europe's mainland by rail.
             var strategy = new DefaultBotStrategy();
             var game = new Game
             {
                 Id = Guid.NewGuid(),
-                Units = new List<Unit>()
-            };
-
-            var ns = new NationState
-            {
-                Nation = Nation.Europe,
-                Treasury = 10
-            };
-
-            var homeTerritories = TerritoryData.AllTerritories.Where(t => t.Nation == Nation.Europe).ToList();
-
-            // Run import multiple rounds
-            for (int i = 0; i < 5; i++)
-            {
-                var imports = strategy.ChooseImports(game, ns, maxImport: 3, homeTerritories);
-
-                // Assert that NO imported unit placed in London is an Army
-                var londonArmy = imports.FirstOrDefault(x => x.TerritoryId.Equals("London", StringComparison.OrdinalIgnoreCase) && x.Type == UnitType.Army);
-                Assert.True(londonArmy == default, "Non-RL bot placed an Army in London during Import!");
-
-                foreach (var imp in imports)
+                Units = new List<Unit>
                 {
-                    game.Units.Add(new Unit
-                    {
-                        Nation = Nation.Europe,
-                        TerritoryId = imp.TerritoryId,
-                        UnitType = imp.Type
-                    });
+                    new Unit { Nation = Nation.Russia, TerritoryId = "Berlin", UnitType = UnitType.Army, IsHostile = true }
                 }
-            }
-        }
-
-        [Fact]
-        public void NonRlBots_ChooseImports_WhenOnlyLondonAvailable_ImportsFleetNotArmy()
-        {
-            var strategy = new DefaultBotStrategy();
-            var game = new Game
-            {
-                Id = Guid.NewGuid(),
-                Units = new List<Unit>()
             };
 
             var ns = new NationState
@@ -68,14 +34,11 @@ namespace Imperial2030.Tests
 
             var londonOnly = TerritoryData.AllTerritories.Where(t => t.Id.Equals("London", StringComparison.OrdinalIgnoreCase)).ToList();
 
-            var imports = strategy.ChooseImports(game, ns, maxImport: 2, londonOnly);
+            int armyCount = Enumerable.Range(0, 100)
+                .Select(_ => strategy.ChooseImports(game, ns, maxImport: 1, londonOnly).Single())
+                .Count(imp => imp == (UnitType.Army, "London"));
 
-            Assert.NotEmpty(imports);
-            Assert.All(imports, imp =>
-            {
-                Assert.Equal("London", imp.TerritoryId, ignoreCase: true);
-                Assert.Equal(UnitType.Fleet, imp.Type);
-            });
+            Assert.True(armyCount >= 65, $"Expected at least 65% armies in London when Berlin is occupied, got {armyCount}/100.");
         }
 
         [Fact]
@@ -193,7 +156,7 @@ namespace Imperial2030.Tests
 
             int useful = Enumerable.Range(0, 200)
                 .Select(_ => strategy.ChooseImports(game, ns, 1, homes).Single())
-                .Count(import => import.Type == UnitType.Army && import.TerritoryId is "Paris" or "Rome");
+                .Count(import => import.Type == UnitType.Army && import.TerritoryId is "Paris" or "Rome" or "London");
 
             Assert.True(useful >= 150, $"Expected at least 75% useful land reinforcements, got {useful}/200.");
         }
