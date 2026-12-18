@@ -1439,7 +1439,7 @@ else
     private PlayerDto? MyPlayer => game?.Players.FirstOrDefault(p => p.UserId == currentUserId);
     private GameMap? gameMap;
     private bool showGameOverPopup = true;
-    private List<string> availableBotTypes = new() { "Default", "Aggressive", "Friendly", "Greedy", "RL", "Random" };
+    private List<string> availableBotTypes = new() { "Default", "Aggressive", "Friendly", "Greedy", "Random" };
     private string commandInput = string.Empty;
     private Dictionary<Guid, (int Delta, Guid TriggerId, DateTime Timestamp)> _playerCashEffects = new();
     private Dictionary<Nation, (int Delta, Guid TriggerId, DateTime Timestamp)> _nationTreasuryEffects = new();
@@ -1650,6 +1650,10 @@ else
         try
         {
             availableBotTypes = await Http.GetFromJsonAsync<List<string>>("api/games/available-bots") ?? availableBotTypes;
+            if (string.IsNullOrEmpty(selectedBotType) && availableBotTypes.Contains(GameConstants.BestRlBotType))
+            {
+                selectedBotType = GameConstants.BestRlBotType;
+            }
         }
         catch (Exception ex)
         {

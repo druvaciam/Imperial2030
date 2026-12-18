@@ -21,7 +21,7 @@ public sealed record TurnStepResult(TurnStepOutcome Outcome, string? Detail = nu
 
 /// <summary>
 /// Drives one authenticated human seat over the public REST API using a local <see cref="RLBotStrategy"/>
-/// instance (e.g., RL-7). Each player/worker owns its own <see cref="RlTurnDriver"/> instance because
+/// instance (e.g., RL-8). Each player/worker owns its own <see cref="RlTurnDriver"/> instance because
 /// <see cref="RLBotStrategy"/> holds per-decision mutable caches while sharing the underlying ONNX
 /// InferenceSession thread-safely.
 /// </summary>
@@ -331,7 +331,7 @@ public sealed class RlTurnDriver
             var army = game.Units.FirstOrDefault(u => u.Nation == nation && u.UnitType == UnitType.Army && !u.HasMoved);
             if (army == null || _strategy.EndsManeuverPhaseEarly(game, army, myPlayer))
             {
-                // Before ending the Army phase, check if RL-7 wants to destroy any eligible enemy factory.
+                // Before ending the Army phase, check if the local RL bot wants to destroy any eligible enemy factory.
                 foreach (var territoryId in ManeuverEngine.FactoryDestructionCandidates(game, nation, myPlayer))
                 {
                     var key = (gameId, game.TurnCount, nation, territoryId);

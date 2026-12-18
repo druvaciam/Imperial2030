@@ -26,7 +26,7 @@ public sealed record ServerMetricSample(
 
 public sealed record PlayerOutcome(
     string Name,
-    bool IsLocalRl7,
+    bool IsLocalRl,
     string BotLabel,
     int FinalScore,
     int Rank,
@@ -41,9 +41,9 @@ public sealed record GameOutcome(
     double DurationSeconds,
     int TurnCount,
     int PlayerCount,
-    int LocalRl7Count,
+    int LocalRlCount,
     string WinnerName,
-    bool WinnerIsLocalRl7,
+    bool WinnerIsLocalRl,
     List<PlayerOutcome> Players);
 
 public sealed record TimeBucketMetric(
@@ -91,11 +91,12 @@ public sealed record MilestoneSnapshot(
     double OverallP95Ms,
     double OverallP99Ms,
     double OverallMaxMs,
-    int LocalRl7GamesPlayed,
-    int LocalRl7Wins,
-    double LocalRl7WinRatePct,
-    double LocalRl7AvgRank,
-    double LocalRl7AvgScore,
+    string ModelName,
+    int LocalRlGamesPlayed,
+    int LocalRlWins,
+    double LocalRlWinRatePct,
+    double LocalRlAvgRank,
+    double LocalRlAvgScore,
     double ServerBotAvgScore,
     double AvgGameDurationSeconds,
     double AvgTurnsPerGame,
@@ -109,7 +110,13 @@ public sealed class MetricsCollector
 {
     private const int TimeBucketSeconds = 10;
 
+    private readonly string _modelName;
     private readonly DateTime _startedAtUtc = DateTime.UtcNow;
+
+    public MetricsCollector(string modelName = LoadTestConfig.DefaultModelName)
+    {
+        _modelName = string.IsNullOrWhiteSpace(modelName) ? LoadTestConfig.DefaultModelName : modelName;
+    }
     private readonly ConcurrentQueue<HttpSample> _httpSamples = new();
     private readonly ConcurrentQueue<ServerMetricSample> _serverSamples = new();
     private readonly ConcurrentDictionary<Guid, GameOutcome> _completedGames = new();
@@ -168,9 +175,9 @@ public sealed class MetricsCollector
                 return b.Interest * RondelData.GetPowerFactor(power);
             });
             int total = p.Cash + bondScore;
-            bool isLocalRl7 = !p.IsBot && p.UserName.StartsWith(accountPrefix, StringComparison.OrdinalIgnoreCase);
-            string botLabel = isLocalRl7 ? "RL-7 (local)" : p.IsBot ? ExtractLabel(p.UserName) : "Human";
-            return (Player: p, Total: total, BondScore: bondScore, IsLocal: isLocalRl7, Label: botLabel);
+            bool isLocalRl = !p.IsBot && p.UserName.StartsWith(accountPrefix, StringComparison.OrdinalIgnoreCase);
+            string botLabel = isLocalRl ? $"{_modelName} (local)" : p.IsBot ? ExtractLabel(p.UserName) : "Human";
+            return (Player: p, Total: total, BondScore: bondScore, IsLocal: isLocalRl, Label: botLabel);
         })
         .OrderByDescending(x => x.Total)
         .ThenByDescending(x => x.Player.Cash)
@@ -193,7 +200,7 @@ public sealed class MetricsCollector
         string winnerName = !string.IsNullOrWhiteSpace(finalDto.WinnerName)
             ? finalDto.WinnerName
             : players.FirstOrDefault()?.Name ?? "Unknown";
-        bool winnerIsLocal = players.FirstOrDefault()?.IsLocalRl7 == true
+        bool winnerIsLocal = players.FirstOrDefault()?.IsLocalRl == true
             || winnerName.StartsWith(accountPrefix, StringComparison.OrdinalIgnoreCase);
 
         outcome = new GameOutcome(
@@ -204,7 +211,7 @@ public sealed class MetricsCollector
             Math.Max(0.1, (completedAtUtc - startedAtUtc).TotalSeconds),
             DtoToGameMapper.DeriveTurnCount(finalDto),
             finalDto.Players.Count,
-            players.Count(p => p.IsLocalRl7),
+            players.Count(p => p.IsLocalRl),
             winnerName,
             winnerIsLocal,
             players);
@@ -264,9 +271,9 @@ public sealed class MetricsCollector
             })
             .ToList();
 
-        var localPlayerSeats = gameList.SelectMany(g => g.Players.Where(p => p.IsLocalRl7)).ToList();
-        var serverBotSeats = gameList.SelectMany(g => g.Players.Where(p => !p.IsLocalRl7)).ToList();
-        int localWins = gameList.Count(g => g.WinnerIsLocalRl7);
+        var localPlayerSeats = gameList.SelectMany(g => g.Players.Where(p => p.IsLocalRl)).ToList();
+        var serverBotSeats = gameList.SelectMany(g => g.Players.Where(p => !p.IsLocalRl)).ToList();
+        int localWins = gameList.Count(g => g.WinnerIsLocalRl);
         double winRatePct = gameList.Count > 0 ? Math.Round(100.0 * localWins / gameList.Count, 1) : 0;
 
         var competitors = gameList
@@ -303,6 +310,7 @@ public sealed class MetricsCollector
             Percentile(allLatencies, 0.95),
             Percentile(allLatencies, 0.99),
             allLatencies.Length > 0 ? Math.Round(allLatencies[^1], 1) : 0,
+            _modelName,
             gameList.Count,
             localWins,
             winRatePct,

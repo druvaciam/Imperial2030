@@ -3,11 +3,11 @@ namespace Imperial2030.LoadTester;
 public sealed class LoadTestConfig
 {
     public const string DefaultBaseUrl = "https://dgh6mkpmz81a1.cloudfront.net";
-    public const string DefaultModelName = "RL-7";
-    public const string DefaultAccountPrefix = "rl-7_Player";
+    public const string DefaultModelName = "RL-8";
+    public const string DefaultAccountPrefix = "rl-8_Player";
     public const string DefaultEmailDomain = "loadtest.imperial2030.local";
     public const string DefaultPassword = "LoadTest123!";
-    public const string DefaultGameNamePrefix = "LT-RL7-";
+    public const string DefaultGameNamePrefix = "LT-RL8-";
     public const int DefaultAccountCount = 100;
     public const int DefaultTargetGames = 30;
     public const int DefaultChartEveryGames = 10;

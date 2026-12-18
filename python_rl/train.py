@@ -11,6 +11,13 @@ from imperial_env import (
     ImperialEnv,
 )
 from residual_policy import DEFAULT_BLOCKS, DEFAULT_WIDTH, ResidualMaskablePolicy
+from gnn_policy import (
+    DEFAULT_GLOBAL_DIM,
+    DEFAULT_GNN_LAYERS,
+    DEFAULT_NATION_DIM,
+    DEFAULT_NODE_DIM,
+    GnnMaskablePolicy,
+)
 
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecNormalize
 from stable_baselines3.common.callbacks import BaseCallback, CallbackList
@@ -52,12 +59,14 @@ GAMMA = DEFAULT_GAMMA
 # Per-architecture PPO learning-rate schedules. The 2-layer [1024, 1024] MLP stays healthy at
 # 6e-5 -> 2e-5 (RL-5/RL-6 tb_logs: clip_fraction ~0.07-0.09, approx_kl ~0.008-0.011). The 5-layer
 # pre-norm residual tower (resmlp) has ~2.5x the parameters plus LayerNorm before action_net; Adam
-# updates accumulate along the residual stream (x + d1 + d2), so RL-7_0 ran at clip ~0.26 / kl ~0.034
+# updates accumulate along the residual stream (x + d1 + d2), so resmlp ran at clip ~0.26 / kl ~0.034
 # at 6e-5 and still tripped target_kl at epoch 4 (kl ~0.020) at 2.5e-5. 1.5e-5 -> 5e-6 brings resmlp
 # to clip ~0.11 / kl ~0.018. TARGET_KL = 0.02 early-stops remaining PPO epochs on EITHER arch if KL
 # exceeds 1.5 * TARGET_KL (0.030), leaving healthy MLP and resmlp runs untouched while capping spikes.
 MLP_INITIAL_LEARNING_RATE = 6e-5
 MLP_FINAL_LEARNING_RATE = 2e-5
+GNN_INITIAL_LEARNING_RATE = 6e-5
+GNN_FINAL_LEARNING_RATE = 2e-5
 RESMLP_INITIAL_LEARNING_RATE = 1.5e-5
 RESMLP_FINAL_LEARNING_RATE = 5e-6
 TARGET_KL = 0.02
@@ -67,6 +76,8 @@ def learning_rate_bounds_for_arch(arch: str) -> tuple[float, float]:
     """Return (initial_lr, final_lr) tuned for the checkpoint's network architecture."""
     if arch == "resmlp":
         return RESMLP_INITIAL_LEARNING_RATE, RESMLP_FINAL_LEARNING_RATE
+    if arch == "gnn":
+        return GNN_INITIAL_LEARNING_RATE, GNN_FINAL_LEARNING_RATE
     if arch == "mlp":
         return MLP_INITIAL_LEARNING_RATE, MLP_FINAL_LEARNING_RATE
     raise ValueError(f"Unsupported architecture: {arch!r}")
@@ -331,7 +342,7 @@ if __name__ == "__main__":
         "--exclude-opponents",
         type=str,
         default="",
-        help="Comma-separated earlier RL bot names to omit from curriculum and evaluation (e.g. RL-7).",
+        help="Comma-separated earlier RL bot names to omit from curriculum and evaluation (e.g. RL-6).",
     )
     parser.add_argument("--port", type=int, default=DEFAULT_TRAINING_PORT,
                         help=f"Port of the C# training server (default {DEFAULT_TRAINING_PORT}). Match the server's Training__Port when running a second one alongside a real run.")
@@ -343,10 +354,11 @@ if __name__ == "__main__":
                         help="Evaluation games per run: shaping off, fixed opponents, real final score.")
     # mlp by default: the network every generation so far has been trained with. resmlp is untested on
     # this game; try it in a generation where it is the only change, so its effect can be measured.
-    parser.add_argument("--arch", choices=("mlp", "resmlp"), default=None,
-                        help="Network for a NEW model (default mlp): mlp = the [1024, 1024] MLP RL-2..RL-5 use; "
-                             "resmlp = actor and critic each Linear + 2 residual blocks (residual_policy.py), "
-                             "untested on this game. A resumed model keeps the network it was created with.")
+    parser.add_argument("--arch", choices=("mlp", "resmlp", "gnn"), default=None,
+                        help="Network for a NEW model (default mlp): mlp = the [1024, 1024] MLP RL-2..RL-6/RL-8 use; "
+                             "resmlp = Linear + 2 residual blocks (residual_policy.py); "
+                             "gnn = relational 62-territory map GNN + nation encoder (gnn_policy.py). "
+                             "A resumed model keeps the network it was created with.")
     parser.add_argument("--six-players-only", action="store_true",
                         help="Train on six-player games only (default: 3-6 players, six most often).")
     parser.add_argument(
@@ -602,6 +614,14 @@ if __name__ == "__main__":
         if arch == "resmlp":
             policy_class = ResidualMaskablePolicy
             policy_kwargs = dict(width=DEFAULT_WIDTH, blocks=DEFAULT_BLOCKS)
+        elif arch == "gnn":
+            policy_class = GnnMaskablePolicy
+            policy_kwargs = dict(
+                node_dim=DEFAULT_NODE_DIM,
+                nation_dim=DEFAULT_NATION_DIM,
+                global_dim=DEFAULT_GLOBAL_DIM,
+                gnn_layers=DEFAULT_GNN_LAYERS,
+            )
         else:
             policy_class = "MlpPolicy"
             policy_kwargs = dict(

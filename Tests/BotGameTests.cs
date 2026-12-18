@@ -583,8 +583,8 @@ namespace Imperial2030.Tests
         [Theory]
         [InlineData("RL-5")]
         [InlineData("RL-6")]
-        [InlineData("RL-7")]
         [InlineData("RL-8")]
+        [InlineData("RL-9")]
         public async Task TestRLBotWinRate(string testBotType)
         {
             int rlWins = 0;

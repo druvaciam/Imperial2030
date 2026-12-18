@@ -174,19 +174,72 @@ class CloudSyncTests(unittest.TestCase):
             self.assertEqual("https://example.invalid/api/TrainingStatus", captured[0][0])
             self.assertEqual("Completed", captured[0][1]["Status"])
 
-    def test_exclude_opponents_omits_rl7_from_rl8_curriculum_and_evaluation(self):
+    def test_exclude_opponents_omits_specified_bot_from_curriculum_and_evaluation(self):
         self.assertEqual(
-            ("RL", "RL-2", "RL-3", "RL-4", "RL-5", "RL-6"),
-            previous_rl_opponents("RL-8", exclude=("RL-7",)),
+            ("RL-2", "RL-3", "RL-4", "RL-5"),
+            previous_rl_opponents("RL-8", exclude=("RL-6",)),
         )
         self.assertEqual(
-            ("RL", "RL-2", "RL-3", "RL-4", "RL-5", "RL-6", "Default"),
-            evaluation_opponents("RL-8", exclude=("RL-7",)),
+            ("RL-2", "RL-3", "RL-4", "RL-5", "Default"),
+            evaluation_opponents("RL-8", exclude=("RL-6",)),
         )
-        curriculum = OpponentCurriculum("RL-8", exclude=("RL-7",))
+        curriculum = OpponentCurriculum("RL-8", exclude=("RL-6",))
         _, full_pool = curriculum.stage_at(1.0)
-        self.assertNotIn("RL-7", full_pool)
-        self.assertIn("RL-6", full_pool)
+        self.assertNotIn("RL-6", full_pool)
+        self.assertIn("RL-5", full_pool)
+
+    def test_train_aws_download_uses_recursive_copy_so_equal_sized_onnx_weights_are_not_skipped(self):
+        import argparse
+        import importlib.util
+
+        repo_root = Path(__file__).resolve().parents[1]
+        spec = importlib.util.spec_from_file_location("train_aws", repo_root / "deploy" / "aws-training" / "train_aws.py")
+        train_aws = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(train_aws)
+
+        aws_calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            py_dir = Path(tmp) / "python_rl"
+            srv_dir = Path(tmp) / "Server"
+            py_dir.mkdir()
+            srv_dir.mkdir()
+            (py_dir / "RL-8.onnx").write_bytes(b"new-graph")
+            (py_dir / "RL-8.onnx.data").write_bytes(b"new-weights")
+
+            orig_run_aws = train_aws.run_aws
+            orig_get_account_id = train_aws.get_account_id
+            orig_py_dir = train_aws.PYTHON_RL_DIR
+            orig_srv_dir = train_aws.SERVER_DIR
+            try:
+                train_aws.PYTHON_RL_DIR = py_dir
+                train_aws.SERVER_DIR = srv_dir
+                train_aws.get_account_id = lambda: "123456789012"
+                train_aws.run_aws = lambda args, region=None, check=True: aws_calls.append((list(args), region))
+                rc = train_aws.cmd_download(
+                    argparse.Namespace(
+                        bucket="test-bucket",
+                        s3_prefix="models",
+                        bot_type="RL-8",
+                        region="eu-central-1",
+                        to_server=True,
+                    )
+                )
+            finally:
+                train_aws.run_aws = orig_run_aws
+                train_aws.get_account_id = orig_get_account_id
+                train_aws.PYTHON_RL_DIR = orig_py_dir
+                train_aws.SERVER_DIR = orig_srv_dir
+
+            self.assertEqual(0, rc)
+            self.assertEqual(1, len(aws_calls))
+            cmd_args, region = aws_calls[0]
+            self.assertEqual("eu-central-1", region)
+            self.assertEqual(
+                ["s3", "cp", "--recursive", "s3://test-bucket/models/RL-8/best/", str(py_dir)],
+                cmd_args,
+            )
+            self.assertEqual(b"new-graph", (srv_dir / "RL-8.onnx").read_bytes())
+            self.assertEqual(b"new-weights", (srv_dir / "RL-8.onnx.data").read_bytes())
 
 
 if __name__ == "__main__":

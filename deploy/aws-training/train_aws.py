@@ -6,7 +6,7 @@ trainer that auto-terminates when finished, and downloads best checkpoints + ONN
 
 Usage:
   python deploy/aws-training/train_aws.py setup
-  python deploy/aws-training/train_aws.py launch --bot-type RL-8 --exclude-opponents RL-7
+  python deploy/aws-training/train_aws.py launch --bot-type RL-8
   python deploy/aws-training/train_aws.py status --bot-type RL-8
   python deploy/aws-training/train_aws.py download --bot-type RL-8 --to-server
   python deploy/aws-training/train_aws.py stop
@@ -257,10 +257,7 @@ def warn_missing_predecessor_onnx(bot_type: str, exclude_csv: str) -> None:
     needed = previous_rl_opponents(bot_type, exclude=excluded)
     missing: list[str] = []
     for bot in needed:
-        if bot == "RL":
-            if not ((SERVER_DIR / "RL.onnx").is_file() or (SERVER_DIR / "imperial_ppo_bot.onnx").is_file()):
-                missing.append("RL")
-        elif not (SERVER_DIR / f"{bot}.onnx").is_file():
+        if not (SERVER_DIR / f"{bot}.onnx").is_file():
             missing.append(bot)
     if missing:
         print(
@@ -585,8 +582,12 @@ def cmd_download(args: argparse.Namespace) -> int:
     account_id = get_account_id()
     bucket = args.bucket or default_bucket_name(account_id)
     src = f"s3://{bucket}/{args.s3_prefix.strip('/')}/{args.bot_type}/best/"
-    print(f"Syncing {src} -> {PYTHON_RL_DIR}")
-    run_aws(["s3", "sync", src, str(PYTHON_RL_DIR)], region=args.region)
+    print(f"Downloading {src} -> {PYTHON_RL_DIR}")
+    # Use `s3 cp --recursive` instead of `s3 sync`: for S3 -> local downloads, `s3 sync` skips
+    # files whose byte size is unchanged unless `--exact-timestamps` is passed, which silently
+    # leaves stale `.onnx` / `.onnx.data` / `_vec_normalize_best.pkl` weights on disk because
+    # checkpoints of the same architecture have identical byte lengths.
+    run_aws(["s3", "cp", "--recursive", src, str(PYTHON_RL_DIR)], region=args.region)
 
     if args.to_server:
         for fname in (f"{args.bot_type}.onnx", f"{args.bot_type}.onnx.data"):
@@ -644,7 +645,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_launch.add_argument("--max-hours", type=int, default=DEFAULT_MAX_HOURS, help=f"Auto-shutdown cap in hours (default {DEFAULT_MAX_HOURS}).")
     p_launch.add_argument("--eval-every", type=int, default=DEFAULT_EVAL_EVERY, help=f"Eval interval in steps (default {DEFAULT_EVAL_EVERY:,}).")
     p_launch.add_argument("--eval-episodes", type=int, default=DEFAULT_EVAL_EPISODES, help=f"Eval games per run (default {DEFAULT_EVAL_EPISODES}).")
-    p_launch.add_argument("--exclude-opponents", default="", help="Comma-separated earlier RL bots to exclude (e.g. RL-7).")
+    p_launch.add_argument("--exclude-opponents", default="", help="Comma-separated earlier RL bots to exclude (e.g. RL-6).")
     p_launch.add_argument("--extra-train-args", default="", help="Extra CLI args forwarded to train.py.")
     p_launch.add_argument("--seed-from-local", action="store_true", help="Upload local python_rl/<bot>* checkpoint to S3 before launch.")
     p_launch.add_argument("--skip-bundle-build", action="store_true", help="Reuse existing s3://<bucket>/bundles/latest.tar.gz.")

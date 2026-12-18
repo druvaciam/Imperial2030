@@ -47,7 +47,7 @@ public class ConcurrencyBugTests : IClassFixture<CustomWebApplicationFactory<Pro
     [Fact]
     public async Task JoinGame_ConcurrentJoins_NeverExceedMaxPlayers()
     {
-        // Reproduces LT-RL7-21: concurrent POST /api/games/{id}/join requests bypassing
+        // Reproduces a load-test race: concurrent POST /api/games/{id}/join requests bypassing
         // `game.Players.Count >= game.MaxPlayers` and seating > 6 players in a 6-player lobby.
         string hostId = $"host-{Guid.NewGuid():N}";
         await EnsureUserAsync(hostId);

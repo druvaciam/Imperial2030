@@ -342,7 +342,6 @@ public class TcpTrainingServer : BackgroundService
             CurrentTurnNation = Nation.Russia
         };
 
-        var availableBots = new[] { "Default", "Aggressive", "Friendly", "Greedy", "Random", "RL" };
         var opponentsList = req.Opponents != null && req.Opponents.Any() ? req.Opponents.ToArray() : new[] { "Random", "Default" };
         var rng = new Random();
         var players = new List<Player>();

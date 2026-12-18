@@ -71,4 +71,9 @@ public static class GameConstants
     // live-spectator limits are reached, parsed by GameRoom.razor for localized user feedback.
     public const string ObserverLimitGamePrefix = "OBSERVER_LIMIT_GAME:";
     public const string ObserverLimitServerPrefix = "OBSERVER_LIMIT_SERVER:";
+
+    // Bot-type alias pointing to the server's currently designated strongest RL ONNX model
+    // (selected by default in the game lobby UI and used as a fallback when an in-progress
+    // game references an RL model no longer present on the server).
+    public const string BestRlBotType = "RL-Best";
 }

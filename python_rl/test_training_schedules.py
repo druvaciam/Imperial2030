@@ -179,7 +179,7 @@ class TrainingScheduleTests(unittest.TestCase):
 
     def test_checkpoint_metadata_detects_resmlp_and_mlp_architectures(self):
         with tempfile.TemporaryDirectory() as directory:
-            resmlp_path = Path(directory) / "RL-7.zip"
+            resmlp_path = Path(directory) / "resmlp_model.zip"
             with ZipFile(resmlp_path, "w") as checkpoint:
                 checkpoint.writestr("data", json.dumps({
                     "num_timesteps": 200_000,

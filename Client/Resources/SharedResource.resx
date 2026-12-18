@@ -144,7 +144,7 @@
   <data name="BotType_Aggressive" xml:space="preserve"><value>Aggressive</value></data>
   <data name="BotType_Friendly" xml:space="preserve"><value>Friendly</value></data>
   <data name="BotType_Greedy" xml:space="preserve"><value>Greedy</value></data>
-  <data name="BotType_RL" xml:space="preserve"><value>RL</value></data>
+  <data name="BotType_RL-Best" xml:space="preserve"><value>RL-Best</value></data>
   <data name="BotType_Random" xml:space="preserve"><value>Random</value></data>
 
   <!-- Territories: home provinces -->

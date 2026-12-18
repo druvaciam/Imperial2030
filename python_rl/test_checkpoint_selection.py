@@ -96,12 +96,12 @@ class BestSelectionTests(unittest.TestCase):
 
 class EvaluationOpponentTests(unittest.TestCase):
     def test_a_later_generation_is_measured_against_every_earlier_one_and_the_default_bot(self):
-        self.assertEqual(("RL", "RL-2", "RL-3", "RL-4", "Default"), evaluation_opponents("RL-5"))
+        self.assertEqual(("RL-2", "RL-3", "RL-4", "Default"), evaluation_opponents("RL-5"))
 
-    def test_the_first_generation_is_measured_against_the_heuristics(self):
-        suite = evaluation_opponents("RL")
+    def test_the_earliest_active_generation_is_measured_against_the_heuristics(self):
+        suite = evaluation_opponents("RL-2")
         self.assertIn("Default", suite)
-        self.assertNotIn("RL", suite)
+        self.assertNotIn("RL-2", suite)
 
 
 

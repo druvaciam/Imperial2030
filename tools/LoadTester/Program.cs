@@ -298,7 +298,7 @@ public sealed class LoadTestRunner
             _localSeatsByGame[gameId] = 1;
 
             // Pre-seat the required bot enemies (e.g. RL-6, RL-5, Default) immediately on creation
-            // so other RL-7 player threads cannot crowd them out during the lobby wait window.
+            // so other local RL player threads cannot crowd them out during the lobby wait window.
             var preSeatedBots = new List<string>();
             for (int i = 0; i < _config.MinBotEnemies; i++)
             {
@@ -393,7 +393,7 @@ public sealed class LoadTestRunner
             return false;
         }
 
-        Console.WriteLine($"[Game] Started {gameName} ({gameId.ToString()[..8]}) after {waitSec}s wait: {currentHumans} local RL-7 + {addedBots.Count} bots [{string.Join(",", addedBots)}]");
+        Console.WriteLine($"[Game] Started {gameName} ({gameId.ToString()[..8]}) after {waitSec}s wait: {currentHumans} local {_config.ModelName} + {addedBots.Count} bots [{string.Join(",", addedBots)}]");
         return true;
     }
 
@@ -500,7 +500,7 @@ public sealed class LoadTestRunner
                     if (_metrics.TryRecordCompletedGame(dto, gameStartedAtUtc, _config.AccountPrefix, out var outcome))
                     {
                         int totalDone = _metrics.CompletedGameCount;
-                        Console.WriteLine($"[Done {totalDone}/{_config.TargetGames}] {outcome.GameName} finished in {outcome.DurationSeconds:0.0}s ({outcome.TurnCount} turns) | Winner: {outcome.WinnerName} (RL-7={outcome.WinnerIsLocalRl7})");
+                        Console.WriteLine($"[Done {totalDone}/{_config.TargetGames}] {outcome.GameName} finished in {outcome.DurationSeconds:0.0}s ({outcome.TurnCount} turns) | Winner: {outcome.WinnerName} ({_config.ModelName}={outcome.WinnerIsLocalRl})");
                         CheckMilestone(totalDone);
                     }
                     break;
@@ -603,7 +603,7 @@ public static class LoadTesterApp
             cts.Cancel();
         };
 
-        var metrics = new MetricsCollector();
+        var metrics = new MetricsCollector(config.ModelName);
         using var api = new ApiClient(config.BaseUrl, metrics);
         var runner = new LoadTestRunner(config, metrics, api);
 

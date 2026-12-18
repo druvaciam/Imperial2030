@@ -11,14 +11,14 @@
 # --- 1. One-time AWS setup (S3 bucket + IAM instance profile) ---
 python deploy/aws-training/train_aws.py setup
 
-# --- 2. Launch RL-8 on Free Plan (MLP, Spot m7i-flex.large 2 vCPU 8 GiB, excluding RL-7) ---
-python deploy/aws-training/train_aws.py launch --bot-type RL-8 --arch mlp --instance-type m7i-flex.large --spot --n-envs 2 --total-timesteps 20000000 --max-hours 72 --exclude-opponents RL-7
+# --- 2. Launch RL-8 on Free Plan (MLP, Spot m7i-flex.large 2 vCPU 8 GiB) ---
+python deploy/aws-training/train_aws.py launch --bot-type RL-8 --arch mlp --instance-type m7i-flex.large --spot --n-envs 2 --total-timesteps 20000000 --max-hours 72
 
 # Paid Plan alternative (16 vCPU ARM64 Spot):
-#   python deploy/aws-training/train_aws.py launch --bot-type RL-8 --arch mlp --instance-type c7g.4xlarge --spot --n-envs 12 --total-timesteps 20000000 --max-hours 24 --exclude-opponents RL-7
+#   python deploy/aws-training/train_aws.py launch --bot-type RL-8 --arch mlp --instance-type c7g.4xlarge --spot --n-envs 12 --total-timesteps 20000000 --max-hours 24
 
 # Resume after Spot interruption or time cap (re-uses S3 latest/ & best/ automatically; add --skip-bundle-build if code unchanged):
-python deploy/aws-training/train_aws.py launch --bot-type RL-8 --arch mlp --instance-type m7i-flex.large --spot --n-envs 2 --total-timesteps 20000000 --max-hours 72 --exclude-opponents RL-7 --skip-bundle-build
+python deploy/aws-training/train_aws.py launch --bot-type RL-8 --arch mlp --instance-type m7i-flex.large --spot --n-envs 2 --total-timesteps 20000000 --max-hours 72 --skip-bundle-build
 
 # --- 3. Monitor running trainer ---
 python deploy/aws-training/train_aws.py status --bot-type RL-8

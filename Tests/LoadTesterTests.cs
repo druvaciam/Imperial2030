@@ -35,7 +35,7 @@ public class LoadTesterTests : IClassFixture<RealAuthWebApplicationFactory<Progr
         var dto = new GameDetailDto
         {
             Id = Guid.NewGuid(),
-            Name = "LT-RL7-1",
+            Name = "LT-RL8-1",
             Status = GameStatus.InProgress,
             TurnCount = 12,
             CurrentTurnNation = Nation.China,
@@ -51,8 +51,8 @@ public class LoadTesterTests : IClassFixture<RealAuthWebApplicationFactory<Progr
             {
                 new()
                 {
-                    Id = p1Id, UserId = "u1", UserName = "rl-7_Player1", IsHost = true, Cash = 9, IsBot = false,
-                    Bonds = new List<BondDto> { new() { Id = b1Id, Nation = Nation.China, Cost = 4, Interest = 2, HolderName = "rl-7_Player1" } }
+                    Id = p1Id, UserId = "u1", UserName = "rl-8_Player1", IsHost = true, Cash = 9, IsBot = false,
+                    Bonds = new List<BondDto> { new() { Id = b1Id, Nation = Nation.China, Cost = 4, Interest = 2, HolderName = "rl-8_Player1" } }
                 },
                 new() { Id = p2Id, UserId = "bot-1", UserName = "Bot Alpha (RL-6)", IsHost = false, Cash = 5, IsBot = true }
             },
@@ -74,7 +74,7 @@ public class LoadTesterTests : IClassFixture<RealAuthWebApplicationFactory<Progr
             }
         };
 
-        var game = DtoToGameMapper.Map(dto, "RL-7");
+        var game = DtoToGameMapper.Map(dto, "RL-8");
 
         Assert.Equal(dto.Id, game.Id);
         Assert.Equal(ManeuverPhase.Armies, game.CurrentManeuverPhase);
@@ -89,7 +89,7 @@ public class LoadTesterTests : IClassFixture<RealAuthWebApplicationFactory<Progr
         Assert.Equal(p1Id, china.ControllerId);
         Assert.NotNull(china.Controller);
         Assert.Equal("RL-6", game.Players.Single(p => p.Id == p2Id).BotType);
-        Assert.Equal("RL-7", game.Players.Single(p => p.Id == p1Id).BotType);
+        Assert.Equal("RL-8", game.Players.Single(p => p.Id == p1Id).BotType);
         Assert.Single(game.PendingBattleDefenders, Nation.China);
         Assert.Single(game.PendingSwissBankResponders, p2Id);
     }
@@ -165,7 +165,7 @@ public class LoadTesterTests : IClassFixture<RealAuthWebApplicationFactory<Progr
             var metrics = new MetricsCollector();
             using var api = new ApiClient(httpClient, metrics);
 
-            string userName = $"rl-7_Test_{Guid.NewGuid():N}"[..20];
+            string userName = $"rl-8_Test_{Guid.NewGuid():N}"[..20];
             string email = $"{userName}@test.local";
             var reg = await api.RegisterAsync(userName, email, LoadTestConfig.DefaultPassword, CancellationToken.None);
             Assert.True(reg.Ok, $"Register failed: {reg.StatusCode} {reg.Error}");
@@ -175,7 +175,7 @@ public class LoadTesterTests : IClassFixture<RealAuthWebApplicationFactory<Progr
             var session = AccountProvisioner.ParseJwtSession(userName, login.Data!.Token!);
             Assert.False(string.IsNullOrWhiteSpace(session.UserId));
 
-            var create = await api.CreateGameAsync("LT-RL7-E2E", maxPlayers: 4, session.Token, CancellationToken.None);
+            var create = await api.CreateGameAsync("LT-RL8-E2E", maxPlayers: 4, session.Token, CancellationToken.None);
             Assert.True(create.Ok && create.Data != null, $"Create failed: {create.StatusCode} {create.Error}");
             var gameId = create.Data!.Id;
 
@@ -188,8 +188,8 @@ public class LoadTesterTests : IClassFixture<RealAuthWebApplicationFactory<Progr
             var start = await api.StartGameAsync(gameId, session.Token, CancellationToken.None);
             Assert.True(start.Ok, $"Start failed: {start.StatusCode} {start.Error}");
 
-            // Use RL-7 if present locally (copied from Server/), otherwise RL-6/Default in CI.
-            string modelName = File.Exists(Path.Combine(AppContext.BaseDirectory, "RL-7.onnx")) ? "RL-7" : "RL-6";
+            // Use RL-8 if present locally (copied from Server/), otherwise RL-6/Default in CI.
+            string modelName = File.Exists(Path.Combine(AppContext.BaseDirectory, "RL-8.onnx")) ? "RL-8" : "RL-6";
             var driver = new RlTurnDriver(api, modelName);
 
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));

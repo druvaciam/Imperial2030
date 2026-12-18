@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using Imperial2030.Server.Services;
+using Imperial2030.Shared.Constants;
 using Xunit;
 
 namespace Imperial2030.Tests
@@ -29,55 +30,75 @@ namespace Imperial2030.Tests
         private void WriteModel(string fileName) => File.WriteAllText(Path.Combine(_modelDirectory, fileName), "");
 
         [Fact]
-        public void Available_AlwaysOffersTheBuiltInStrategies()
+        public void Available_AlwaysOffersTheBuiltInStrategies_AndOmitsRlBestWhenNoModelsExist()
         {
             var catalog = new BotTypeCatalog(modelDirectory: _modelDirectory);
 
             Assert.Equal(new[] { "Default", "Aggressive", "Friendly", "Greedy", "Random" },
-                         catalog.Available.Take(5).ToArray());
+                         catalog.Available.ToArray());
+            Assert.DoesNotContain(GameConstants.BestRlBotType, catalog.Available);
         }
 
         [Theory]
         [InlineData("RL.onnx")]
         [InlineData("imperial_ppo_bot.onnx")]
-        public void Available_OffersRL_WhenEitherDefaultModelIsPresent(string fileName)
+        [InlineData("something-else.onnx")]
+        public void Available_IgnoresLegacyPlainRlAndUnrelatedOnnxFiles(string fileName)
         {
             WriteModel(fileName);
 
             var catalog = new BotTypeCatalog(modelDirectory: _modelDirectory);
 
-            Assert.Contains("RL", catalog.Available);
+            Assert.Equal(BotTypeCatalog.BuiltInBotTypes, catalog.Available.ToArray());
+            Assert.DoesNotContain("RL", catalog.Available);
+            Assert.DoesNotContain(GameConstants.BestRlBotType, catalog.Available);
         }
 
         [Fact]
-        public void Available_ListsAdditionalRLModels_AndIgnoresUnrelatedOnnxFiles()
+        public void Available_OffersRlBestAndVersionedModelsInNumericOrder()
         {
-            WriteModel("RL.onnx");
-            WriteModel("RL-3.onnx");
+            WriteModel("RL-10.onnx");
+            WriteModel("RL-2.onnx");
+            WriteModel("RL-5.onnx");
             WriteModel("something-else.onnx");
 
             var catalog = new BotTypeCatalog(modelDirectory: _modelDirectory);
 
-            Assert.Contains("RL", catalog.Available);
-            Assert.Contains("RL-3", catalog.Available);
-            Assert.DoesNotContain("something-else", catalog.Available);
-            // "RL" itself must not be listed twice - once from the default-model check, once from the scan.
-            Assert.Equal(1, catalog.Available.Count(t => t == "RL"));
+            Assert.Equal(
+                new[] { "Default", "Aggressive", "Friendly", "Greedy", "Random", GameConstants.BestRlBotType, "RL-2", "RL-5", "RL-10" },
+                catalog.Available.ToArray());
+        }
+
+        [Fact]
+        public void ResolveBestRlModelPath_PrefersConfiguredTargetAndFallsBackToHighestGeneration()
+        {
+            Assert.Null(BotTypeCatalog.ResolveBestRlModelPath(_modelDirectory));
+
+            WriteModel("RL-3.onnx");
+            WriteModel("RL-8.onnx");
+            Assert.Equal(Path.Combine(_modelDirectory, "RL-8.onnx"), BotTypeCatalog.ResolveBestRlModelPath(_modelDirectory));
+
+            WriteModel($"{BotTypeCatalog.BestRlModelTarget}.onnx");
+            Assert.Equal(
+                Path.Combine(_modelDirectory, $"{BotTypeCatalog.BestRlModelTarget}.onnx"),
+                BotTypeCatalog.ResolveBestRlModelPath(_modelDirectory));
         }
 
         [Fact]
         public void Available_ScansTheDirectoryOnlyOnce()
         {
-            WriteModel("RL-7.onnx");
+            WriteModel("RL-99.onnx");
 
             var catalog = new BotTypeCatalog(modelDirectory: _modelDirectory);
-            Assert.Contains("RL-7", catalog.Available);
+            Assert.Contains(GameConstants.BestRlBotType, catalog.Available);
+            Assert.Contains("RL-99", catalog.Available);
 
             // Delete the model out from under the catalog. A cached catalog still reports it; one that
             // re-scans per call would not - which is the whole point.
-            File.Delete(Path.Combine(_modelDirectory, "RL-7.onnx"));
+            File.Delete(Path.Combine(_modelDirectory, "RL-99.onnx"));
 
-            Assert.Contains("RL-7", catalog.Available);
+            Assert.Contains(GameConstants.BestRlBotType, catalog.Available);
+            Assert.Contains("RL-99", catalog.Available);
         }
 
         [Fact]
@@ -86,6 +107,7 @@ namespace Imperial2030.Tests
             var catalog = new BotTypeCatalog(modelDirectory: Path.Combine(_modelDirectory, "does-not-exist"));
 
             Assert.Contains("Default", catalog.Available);
+            Assert.DoesNotContain(GameConstants.BestRlBotType, catalog.Available);
             Assert.DoesNotContain("RL", catalog.Available);
         }
     }

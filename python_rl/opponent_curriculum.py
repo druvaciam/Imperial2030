@@ -33,6 +33,8 @@ _NEWEST_RL_SEATS = (6, 4, 2)
 # fraction of episodes forces the policy to self-fund Tax/Investor when opponents don't.
 DEFAULT_HEURISTIC_TABLE_PROBABILITY = 0.20
 _HEURISTIC_TABLE_SEAT_WEIGHTS = {"Default": 2}
+# Retired generation numbers with no shipped ONNX model in Server/ (gen 1 = legacy plain "RL", gen 7).
+_RETIRED_GENERATIONS = frozenset({1, 7})
 
 
 def choose_episode_opponents(
@@ -75,7 +77,11 @@ def previous_rl_opponents(bot_type: str, exclude: tuple[str, ...] | list[str] = 
         return ()
 
     excluded = {name.strip().upper() for name in exclude if name and name.strip()}
-    candidates = ("RL",) + tuple(f"RL-{generation}" for generation in range(2, target_generation))
+    candidates = tuple(
+        ("RL" if generation == 1 else f"RL-{generation}")
+        for generation in range(1, target_generation)
+        if generation not in _RETIRED_GENERATIONS
+    )
     return tuple(bot for bot in candidates if bot.upper() not in excluded)
 
 

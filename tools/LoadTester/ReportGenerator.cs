@@ -36,7 +36,7 @@ public static class ReportGenerator
         Console.WriteLine($"Accounts provisioned: {s.ProvisionedAccounts} | Active games now: {s.ActiveGamesNow}");
         Console.WriteLine($"HTTP: {s.TotalRequests} req ({s.OverallRps:0.00} req/s) | Errors: {s.TotalErrors} (429: {s.Total429}, 5xx/net: {s.Total5xx})");
         Console.WriteLine($"Latency (ms): p50={s.OverallP50Ms:0.0} | p95={s.OverallP95Ms:0.0} | p99={s.OverallP99Ms:0.0} | max={s.OverallMaxMs:0.0}");
-        Console.WriteLine($"RL-7 Performance: wins={s.LocalRl7Wins}/{s.LocalRl7GamesPlayed} ({s.LocalRl7WinRatePct:0.0}%) | avg rank={s.LocalRl7AvgRank:0.00} | RL-7 avg score={s.LocalRl7AvgScore:0.0} vs bots={s.ServerBotAvgScore:0.0}");
+        Console.WriteLine($"{s.ModelName} Performance: wins={s.LocalRlWins}/{s.LocalRlGamesPlayed} ({s.LocalRlWinRatePct:0.0}%) | avg rank={s.LocalRlAvgRank:0.00} | {s.ModelName} avg score={s.LocalRlAvgScore:0.0} vs bots={s.ServerBotAvgScore:0.0}");
         Console.WriteLine($"Game stats: avg duration={s.AvgGameDurationSeconds:0.0}s | avg turns={s.AvgTurnsPerGame:0.0}");
 
         if (s.Competitors.Count > 0)
@@ -104,9 +104,9 @@ public static class ReportGenerator
         AppendCard(sb, "Latency p50 / p95", $"{s.OverallP50Ms:0} / {s.OverallP95Ms:0} ms", s.OverallP95Ms > 1000 ? "warn" : "good");
         AppendCard(sb, "Latency p99 / max", $"{s.OverallP99Ms:0} / {s.OverallMaxMs:0} ms", s.OverallP99Ms > 2000 ? "warn" : "");
         AppendCard(sb, "HTTP Errors (5xx)", $"{s.TotalErrors} ({s.Total5xx})", errClass);
-        AppendCard(sb, "RL-7 Win Rate", $"{s.LocalRl7Wins}/{s.LocalRl7GamesPlayed} ({s.LocalRl7WinRatePct:0.0}%)", "good");
-        AppendCard(sb, "RL-7 Avg Rank", $"{s.LocalRl7AvgRank:0.00}", "");
-        AppendCard(sb, "Avg Score (RL-7 vs Bots)", $"{s.LocalRl7AvgScore:0.0} vs {s.ServerBotAvgScore:0.0}", "");
+        AppendCard(sb, $"{s.ModelName} Win Rate", $"{s.LocalRlWins}/{s.LocalRlGamesPlayed} ({s.LocalRlWinRatePct:0.0}%)", "good");
+        AppendCard(sb, $"{s.ModelName} Avg Rank", $"{s.LocalRlAvgRank:0.00}", "");
+        AppendCard(sb, $"Avg Score ({s.ModelName} vs Bots)", $"{s.LocalRlAvgScore:0.0} vs {s.ServerBotAvgScore:0.0}", "");
         sb.AppendLine("</div>");
 
         sb.AppendLine("<div class=\"grid2\">");
@@ -185,12 +185,12 @@ public static class ReportGenerator
         sb.AppendLine("</tbody></table></div>");
 
         sb.AppendLine("<div class=\"panel\" style=\"margin-top:16px;\"><h2>Completed Games</h2>");
-        sb.AppendLine("<table><thead><tr><th>#</th><th>Game</th><th class=\"num\">Duration</th><th class=\"num\">Turns</th><th class=\"num\">Players (RL-7)</th><th>Winner</th><th>Top Scores</th></tr></thead><tbody>");
+        sb.AppendLine($"<table><thead><tr><th>#</th><th>Game</th><th class=\"num\">Duration</th><th class=\"num\">Turns</th><th class=\"num\">Players ({WebUtility.HtmlEncode(s.ModelName)})</th><th>Winner</th><th>Top Scores</th></tr></thead><tbody>");
         for (int i = 0; i < s.Games.Count; i++)
         {
             var g = s.Games[i];
             var top = string.Join(", ", g.Players.Take(3).Select(p => $"{p.Name}:{p.FinalScore}"));
-            sb.AppendLine($"<tr><td class=\"num\">{i + 1}</td><td>{WebUtility.HtmlEncode(g.GameName)}</td><td class=\"num\">{g.DurationSeconds:0.0}s</td><td class=\"num\">{g.TurnCount}</td><td class=\"num\">{g.PlayerCount} ({g.LocalRl7Count})</td><td>{WebUtility.HtmlEncode(g.WinnerName)}</td><td>{WebUtility.HtmlEncode(top)}</td></tr>");
+            sb.AppendLine($"<tr><td class=\"num\">{i + 1}</td><td>{WebUtility.HtmlEncode(g.GameName)}</td><td class=\"num\">{g.DurationSeconds:0.0}s</td><td class=\"num\">{g.TurnCount}</td><td class=\"num\">{g.PlayerCount} ({g.LocalRlCount})</td><td>{WebUtility.HtmlEncode(g.WinnerName)}</td><td>{WebUtility.HtmlEncode(top)}</td></tr>");
         }
         sb.AppendLine("</tbody></table></div>");
 

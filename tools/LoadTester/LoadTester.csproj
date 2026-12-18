@@ -18,12 +18,12 @@
     <ProjectReference Include="..\..\Shared\Imperial2030.Shared.csproj" />
   </ItemGroup>
 
-  <!-- Copy local RL-7 (and any other RL-*.onnx) models from Server/ when present so RLBotStrategy finds them in AppContext.BaseDirectory -->
+  <!-- Copy local ONNX models from Server/ when present so RLBotStrategy finds them in AppContext.BaseDirectory -->
   <ItemGroup>
-    <Content Include="..\..\Server\RL-7.onnx" Link="RL-7.onnx" Condition="Exists('..\..\Server\RL-7.onnx')">
+    <Content Include="..\..\Server\*.onnx" Link="%(Filename)%(Extension)">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="..\..\Server\RL-7.onnx.data" Link="RL-7.onnx.data" Condition="Exists('..\..\Server\RL-7.onnx.data')">
+    <Content Include="..\..\Server\*.onnx.data" Link="%(Filename)%(Extension)">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>
