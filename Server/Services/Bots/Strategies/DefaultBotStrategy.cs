@@ -22,7 +22,10 @@ public class DefaultBotStrategy : BotStrategyBase
     private const int ThreatenedUnitTypeImportWeight = 30;
     private const int BaseImportWeight = 10;
     private const int LowerUnitCountImportWeight = 10;
-    private const int NeededHomeDefenderScoreBonus = 160;
+    // Above open-neutral capture (+110..119) so a single threatened defender holds its home city
+    // against routine expansion, but below enemy-factory strikes (+160..169) so active counterattacks
+    // still break passive turtling.
+    private const int NeededHomeDefenderScoreBonus = 120;
     private const int MaximumEmergencyRondelScore = 150;
     private const int MaximumUnitsAboveFactoryCount = 3;
     private const double RondelSelectionTemperature = 10.0;
@@ -78,9 +81,14 @@ public class DefaultBotStrategy : BotStrategyBase
             StringComparison.OrdinalIgnoreCase);
         int defendersAfterMove = homeDefense.FriendlyArmyDefenders + (moverAlreadyDefendsDestination ? 0 : 1);
 
-        // Sequential maneuver releases surplus armies first. Once earlier moves leave only enough units
-        // to match reachable attackers, the last needed defender becomes much more likely to remain.
-        return homeDefense.LandThreat > 0 && defendersAfterMove <= homeDefense.LandThreat
+        int targetGarrison = homeDefense.ThreateningArmyOccupiers > 0
+            ? homeDefense.LandThreat
+            : Math.Min(homeDefense.LandThreat, MaxPassiveHomeGarrisonPerProvince);
+
+        // Sequential maneuver releases surplus armies first. Keep at most one passive defender per
+        // threatened unoccupied home province (matching occupiers if already invaded) so multi-front
+        // or overseas threats don't pin an entire army at home while offensive targets sit open.
+        return targetGarrison > 0 && defendersAfterMove <= targetGarrison
             ? score + NeededHomeDefenderScoreBonus
             : score;
     }

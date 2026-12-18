@@ -20,7 +20,7 @@ active_model_path = model_path_best if os.path.exists(model_path_best) else mode
 
 if os.path.exists(active_model_path):
     print(f"Loading Trained MaskablePPO Model from {active_model_path}...")
-    model = MaskablePPO.load(active_model_path)
+    model = MaskablePPO.load(active_model_path, device="cpu")
 else:
     print("Warning: Model not found. Will return random actions.")
 

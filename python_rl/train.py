@@ -1,4 +1,5 @@
 import numpy as np
+import torch
 from sb3_contrib import MaskablePPO
 from stable_baselines3.common.env_checker import check_env
 from stable_baselines3.common.monitor import Monitor
@@ -10,6 +11,13 @@ from imperial_env import (
     ImperialEnv,
 )
 from residual_policy import DEFAULT_BLOCKS, DEFAULT_WIDTH, ResidualMaskablePolicy
+from gnn_policy import (
+    DEFAULT_GLOBAL_DIM,
+    DEFAULT_GNN_LAYERS,
+    DEFAULT_NATION_DIM,
+    DEFAULT_NODE_DIM,
+    GnnMaskablePolicy,
+)
 
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecNormalize
 from stable_baselines3.common.callbacks import BaseCallback, CallbackList
@@ -35,11 +43,66 @@ from training_schedules import (
     read_checkpoint_schedule_metadata,
     save_schedule_state,
 )
+from cloud_sync import (
+    DEFAULT_S3_PREFIX,
+    CloudSyncConfig,
+    notify_training_status,
+    sync_best_checkpoint,
+    sync_latest_checkpoint,
+)
 
 
 # One discount for everything that needs it: PPO's returns, VecNormalize's return statistics (it
 # defaulted to 0.99 while PPO used 0.995), and the server's potential-based score shaping.
 GAMMA = DEFAULT_GAMMA
+
+# Per-architecture PPO learning-rate schedules. The 2-layer [1024, 1024] MLP stays healthy at
+# 6e-5 -> 2e-5 (RL-5/RL-6 tb_logs: clip_fraction ~0.07-0.09, approx_kl ~0.008-0.011). The 5-layer
+# pre-norm residual tower (resmlp) has ~2.5x the parameters plus LayerNorm before action_net; Adam
+# updates accumulate along the residual stream (x + d1 + d2), so resmlp ran at clip ~0.26 / kl ~0.034
+# at 6e-5 and still tripped target_kl at epoch 4 (kl ~0.020) at 2.5e-5. 1.5e-5 -> 5e-6 brings resmlp
+# to clip ~0.11 / kl ~0.018. TARGET_KL = 0.02 early-stops remaining PPO epochs on EITHER arch if KL
+# exceeds 1.5 * TARGET_KL (0.030), leaving healthy MLP and resmlp runs untouched while capping spikes.
+MLP_INITIAL_LEARNING_RATE = 6e-5
+MLP_FINAL_LEARNING_RATE = 2e-5
+GNN_INITIAL_LEARNING_RATE = 6e-5
+GNN_FINAL_LEARNING_RATE = 2e-5
+RESMLP_INITIAL_LEARNING_RATE = 1.5e-5
+RESMLP_FINAL_LEARNING_RATE = 5e-6
+TARGET_KL = 0.02
+
+
+def learning_rate_bounds_for_arch(arch: str) -> tuple[float, float]:
+    """Return (initial_lr, final_lr) tuned for the checkpoint's network architecture."""
+    if arch == "resmlp":
+        return RESMLP_INITIAL_LEARNING_RATE, RESMLP_FINAL_LEARNING_RATE
+    if arch == "gnn":
+        return GNN_INITIAL_LEARNING_RATE, GNN_FINAL_LEARNING_RATE
+    if arch == "mlp":
+        return MLP_INITIAL_LEARNING_RATE, MLP_FINAL_LEARNING_RATE
+    raise ValueError(f"Unsupported architecture: {arch!r}")
+
+
+def resolve_torch_device(requested: str = "auto", *, is_available=None, device_count=None) -> str:
+    """Resolve --device safely across Windows/Linux.
+
+    On Windows PyTorch with CUDA_VISIBLE_DEVICES="", torch.cuda.is_available() can still return True
+    while torch.cuda.device_count() == 0, which makes SB3's get_device("auto") select "cuda" and crash
+    when deserializing a checkpoint. Checking both avoids that failure.
+    """
+    check_available = torch.cuda.is_available if is_available is None else is_available
+    check_count = torch.cuda.device_count if device_count is None else device_count
+    has_cuda = bool(check_available() and check_count() > 0)
+
+    if requested == "auto":
+        return "cuda" if has_cuda else "cpu"
+    if requested == "cpu":
+        return "cpu"
+    if requested == "cuda":
+        if not has_cuda:
+            raise ValueError("Requested --device cuda, but no CUDA devices are visible (check CUDA_VISIBLE_DEVICES and PyTorch CUDA install).")
+        return "cuda"
+    raise ValueError(f"Unsupported device: {requested!r} (expected 'auto', 'cpu', or 'cuda')")
 
 
 def make_env(bot_type, opponents_list, port, player_count_weights,
@@ -259,6 +322,8 @@ class CurriculumCallback(BaseCallback):
 if __name__ == "__main__":
     import os
     import argparse
+    import signal
+    import time
 
     parser = argparse.ArgumentParser(description="Train the Imperial 2030 RL Bot.")
     parser.add_argument("--reset", action="store_true", help="Start training from scratch, ignoring any existing saved model.")
@@ -273,6 +338,12 @@ if __name__ == "__main__":
         type=str,
         help="Fixed comma-separated opponent pool; overrides the automatic stage-based curriculum.",
     )
+    parser.add_argument(
+        "--exclude-opponents",
+        type=str,
+        default="",
+        help="Comma-separated earlier RL bot names to omit from curriculum and evaluation (e.g. RL-6).",
+    )
     parser.add_argument("--port", type=int, default=DEFAULT_TRAINING_PORT,
                         help=f"Port of the C# training server (default {DEFAULT_TRAINING_PORT}). Match the server's Training__Port when running a second one alongside a real run.")
     # Measured on RL-6: 20 evaluation games cost ~15 s against ~70 min per 1M training steps, so
@@ -283,10 +354,11 @@ if __name__ == "__main__":
                         help="Evaluation games per run: shaping off, fixed opponents, real final score.")
     # mlp by default: the network every generation so far has been trained with. resmlp is untested on
     # this game; try it in a generation where it is the only change, so its effect can be measured.
-    parser.add_argument("--arch", choices=("mlp", "resmlp"), default=None,
-                        help="Network for a NEW model (default mlp): mlp = the [1024, 1024] MLP RL-2..RL-5 use; "
-                             "resmlp = actor and critic each Linear + 2 residual blocks (residual_policy.py), "
-                             "untested on this game. A resumed model keeps the network it was created with.")
+    parser.add_argument("--arch", choices=("mlp", "resmlp", "gnn"), default=None,
+                        help="Network for a NEW model (default mlp): mlp = the [1024, 1024] MLP RL-2..RL-6/RL-8 use; "
+                             "resmlp = Linear + 2 residual blocks (residual_policy.py); "
+                             "gnn = relational 62-territory map GNN + nation encoder (gnn_policy.py). "
+                             "A resumed model keeps the network it was created with.")
     parser.add_argument("--six-players-only", action="store_true",
                         help="Train on six-player games only (default: 3-6 players, six most often).")
     parser.add_argument(
@@ -297,13 +369,40 @@ if __name__ == "__main__":
              f"(default {DEFAULT_HEURISTIC_TABLE_PROBABILITY:.2f}; 0 disables; ignored with --opponents).",
     )
     parser.add_argument("--n-envs", type=int, default=4, help="Number of parallel training environments (separate OS processes, each with its own TCP session to the C# server). 1 falls back to a single in-process env.")
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto",
+                        help="PyTorch device for PPO (default auto: uses cuda when a CUDA device is visible, otherwise cpu).")
+    parser.add_argument("--total-timesteps", type=int, default=10_000_000, help="Number of timesteps to train in this run (default 10,000,000).")
+    parser.add_argument("--s3-bucket", type=str, default=None, help="Optional S3 bucket for uploading best and periodic latest checkpoints.")
+    parser.add_argument("--s3-prefix", type=str, default=DEFAULT_S3_PREFIX, help=f"S3 key prefix under --s3-bucket (default {DEFAULT_S3_PREFIX}).")
+    parser.add_argument("--s3-latest-sync-every", type=int, default=100_000, help="Timesteps between syncing latest checkpoint files to S3 (0 disables periodic sync; final sync still runs).")
+    parser.add_argument("--export-onnx-on-best", action="store_true", help="Run export_onnx.py whenever a new best checkpoint is crowned and upload .onnx/.onnx.data if --s3-bucket is set.")
+    parser.add_argument("--notify-url", type=str, default=os.environ.get("IMPERIAL_NOTIFY_URL", ""), help="Optional notifications Lambda base URL (API key read from IMPERIAL_NOTIFY_KEY env var).")
+    parser.add_argument("--instance-type", type=str, default=os.environ.get("IMPERIAL_INSTANCE_TYPE", ""), help="Optional host label included in notification emails (e.g. c7g.4xlarge).")
     args = parser.parse_args()
 
     if not 0.0 <= args.heuristic_table_prob <= 1.0:
         parser.error("--heuristic-table-prob must be between 0.0 and 1.0")
+    if args.total_timesteps <= 0:
+        parser.error("--total-timesteps must be positive")
+    try:
+        resolved_device = resolve_torch_device(args.device)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     fixed_opponents = (tuple(opponent.strip() for opponent in args.opponents.split(",") if opponent.strip())
                        if args.opponents else None)
+    excluded_opponents = tuple(
+        opponent.strip() for opponent in args.exclude_opponents.split(",") if opponent.strip()
+    )
+    cloud_config = CloudSyncConfig(
+        s3_bucket=(args.s3_bucket or "").strip() or None,
+        s3_prefix=args.s3_prefix,
+        notify_url=(args.notify_url or "").strip() or None,
+        notify_key=os.environ.get("IMPERIAL_NOTIFY_KEY", "").strip() or None,
+        export_onnx_on_best=args.export_onnx_on_best,
+        instance_type=args.instance_type.strip(),
+    )
+    train_start_monotonic = time.monotonic()
 
     MODEL_BASENAME = args.bot_type
     MODEL_PATH = f"{MODEL_BASENAME}.zip"
@@ -341,9 +440,8 @@ if __name__ == "__main__":
     # pressure for longer to collect enough samples, rather than collapsing onto the well-understood actions.
     INITIAL_ENT_COEF = 0.05
     FINAL_ENT_COEF = 0.005
-    INITIAL_LEARNING_RATE = 6e-5
-    FINAL_LEARNING_RATE = 2e-5
-    TOTAL_TIMESTEPS = 10_000_000
+    SCHEDULE_PHASE_TIMESTEPS = 10_000_000
+    TOTAL_TIMESTEPS = args.total_timesteps
 
     schedule_state_needs_write = False
     if is_resume:
@@ -352,11 +450,13 @@ if __name__ == "__main__":
         except (OSError, KeyError, TypeError, ValueError) as error:
             raise RuntimeError(f"Could not read schedule metadata from {MODEL_PATH}: {error}") from error
         saved_model_timesteps = checkpoint_metadata.model_timesteps
+        active_arch = checkpoint_metadata.arch
+        INITIAL_LEARNING_RATE, FINAL_LEARNING_RATE = learning_rate_bounds_for_arch(active_arch)
 
         if args.restart_schedules:
             schedule_state = TrainingScheduleState(
-                learning_rate_phase=SchedulePhase(saved_model_timesteps, TOTAL_TIMESTEPS),
-                entropy_phase=SchedulePhase(saved_model_timesteps, TOTAL_TIMESTEPS),
+                learning_rate_phase=SchedulePhase(saved_model_timesteps, SCHEDULE_PHASE_TIMESTEPS),
+                entropy_phase=SchedulePhase(saved_model_timesteps, SCHEDULE_PHASE_TIMESTEPS),
             )
             schedule_state_needs_write = True
             print(f"Restarting learning-rate/entropy schedules at checkpoint step "
@@ -371,7 +471,7 @@ if __name__ == "__main__":
             else:
                 learning_rate_phase = infer_legacy_learning_rate_phase(
                     checkpoint_metadata,
-                    default_duration_timesteps=TOTAL_TIMESTEPS,
+                    default_duration_timesteps=SCHEDULE_PHASE_TIMESTEPS,
                     initial_value=INITIAL_LEARNING_RATE,
                     final_value=FINAL_LEARNING_RATE,
                 )
@@ -381,13 +481,13 @@ if __name__ == "__main__":
                         <= max(INITIAL_ENT_COEF, FINAL_ENT_COEF)):
                     entropy_phase = infer_legacy_phase(
                         model_timesteps=saved_model_timesteps,
-                        duration_timesteps=TOTAL_TIMESTEPS,
+                        duration_timesteps=SCHEDULE_PHASE_TIMESTEPS,
                         saved_value=saved_ent_coef,
                         initial_value=INITIAL_ENT_COEF,
                         final_value=FINAL_ENT_COEF,
                     )
                 else:
-                    entropy_phase = SchedulePhase(saved_model_timesteps, TOTAL_TIMESTEPS)
+                    entropy_phase = SchedulePhase(saved_model_timesteps, SCHEDULE_PHASE_TIMESTEPS)
 
                 schedule_state = TrainingScheduleState(
                     learning_rate_phase=learning_rate_phase,
@@ -410,10 +510,14 @@ if __name__ == "__main__":
                       f"({entropy_phase.progress(saved_model_timesteps):.1%}).")
     else:
         saved_model_timesteps = 0
+        active_arch = args.arch or "mlp"
+        INITIAL_LEARNING_RATE, FINAL_LEARNING_RATE = learning_rate_bounds_for_arch(active_arch)
         schedule_state = TrainingScheduleState(
-            learning_rate_phase=SchedulePhase(0, TOTAL_TIMESTEPS),
-            entropy_phase=SchedulePhase(0, TOTAL_TIMESTEPS),
+            learning_rate_phase=SchedulePhase(0, SCHEDULE_PHASE_TIMESTEPS),
+            entropy_phase=SchedulePhase(0, SCHEDULE_PHASE_TIMESTEPS),
         )
+
+    print(f"Policy arch: {active_arch} (LR {INITIAL_LEARNING_RATE:.1e} -> {FINAL_LEARNING_RATE:.1e}, target_kl={TARGET_KL})")
 
     current_learning_rate = schedule_state.learning_rate_phase.value(
         saved_model_timesteps,
@@ -426,7 +530,12 @@ if __name__ == "__main__":
         FINAL_ENT_COEF,
     )
 
-    opponent_curriculum = None if fixed_opponents is not None else OpponentCurriculum(args.bot_type)
+    opponent_curriculum = (
+        None if fixed_opponents is not None
+        else OpponentCurriculum(args.bot_type, exclude=excluded_opponents)
+    )
+    if excluded_opponents:
+        print(f"Excluding opponents: {', '.join(excluded_opponents)}")
     curriculum_progress = CumulativeSchedule(CURRICULUM_TIMESTEPS).progress(saved_model_timesteps)
     if fixed_opponents is not None:
         initial_opponents = fixed_opponents
@@ -489,9 +598,10 @@ if __name__ == "__main__":
             "gamma": GAMMA,
             "n_epochs": 6,
             "max_grad_norm": 0.5,
+            "target_kl": TARGET_KL,
             "tensorboard_log": TENSORBOARD_LOG_DIR,
         }
-        model = MaskablePPO.load(MODEL_PATH, env=vec_env, custom_objects=custom_objects, verbose=1)
+        model = MaskablePPO.load(MODEL_PATH, env=vec_env, custom_objects=custom_objects, device=resolved_device, verbose=1)
         if schedule_state_needs_write:
             # Commit an explicit restart or deterministic legacy migration only after the model loads.
             save_schedule_state(SCHEDULE_STATE_PATH, schedule_state, model.num_timesteps)
@@ -504,6 +614,14 @@ if __name__ == "__main__":
         if arch == "resmlp":
             policy_class = ResidualMaskablePolicy
             policy_kwargs = dict(width=DEFAULT_WIDTH, blocks=DEFAULT_BLOCKS)
+        elif arch == "gnn":
+            policy_class = GnnMaskablePolicy
+            policy_kwargs = dict(
+                node_dim=DEFAULT_NODE_DIM,
+                nation_dim=DEFAULT_NATION_DIM,
+                global_dim=DEFAULT_GLOBAL_DIM,
+                gnn_layers=DEFAULT_GNN_LAYERS,
+            )
         else:
             policy_class = "MlpPolicy"
             policy_kwargs = dict(
@@ -531,24 +649,41 @@ if __name__ == "__main__":
             gamma=GAMMA,
             n_epochs=6,
             max_grad_norm=0.5,
+            target_kl=TARGET_KL,
             tensorboard_log=TENSORBOARD_LOG_DIR,
+            device=resolved_device,
             verbose=1
         )
+
+    stop_reason: list[str] = []
+
+    def _request_graceful_stop(signum, _frame):
+        sig_name = signal.Signals(signum).name if hasattr(signal, "Signals") else str(signum)
+        if not stop_reason:
+            stop_reason.append(f"Signal {sig_name}")
+            print(f"[signal] Received {sig_name}; will save latest checkpoint and stop cleanly...")
+
+    signal.signal(signal.SIGTERM, _request_graceful_stop)
+    signal.signal(signal.SIGINT, _request_graceful_stop)
 
     class SaveOnStepCallback(BaseCallback):
         """Saves the latest checkpoint for resuming. Which checkpoint is the best is EvaluationCallback's job."""
 
-        def __init__(self, save_freq, save_path, schedule_state, schedule_state_path, verbose=1):
+        def __init__(self, save_freq, save_path, schedule_state, schedule_state_path, s3_sync_every=0, verbose=1):
             super().__init__(verbose)
             self.save_freq = save_freq
             self.save_path = save_path
             self.schedule_state = schedule_state
             self.schedule_state_path = schedule_state_path
+            self.s3_sync_every = max(0, int(s3_sync_every))
+            self._last_s3_sync_step = saved_model_timesteps
 
         def _init_callback(self):
             os.makedirs(self.save_path, exist_ok=True)
 
         def _on_step(self):
+            if stop_reason:
+                return False
             if self.n_calls % self.save_freq == 0:
                 self.model.save(os.path.join(self.save_path, MODEL_BASENAME))
                 self.training_env.save(VEC_NORM_PATH)
@@ -561,6 +696,15 @@ if __name__ == "__main__":
                     mean_reward = (np.mean([ep_info["r"] for ep_info in self.model.ep_info_buffer])
                                    if len(self.model.ep_info_buffer) > 0 else float("nan"))
                     print(f"Saved latest checkpoint at step {self.num_timesteps}, mean training reward {mean_reward:.2f}")
+                if (cloud_config.s3_bucket
+                        and self.s3_sync_every > 0
+                        and self.num_timesteps - self._last_s3_sync_step >= self.s3_sync_every):
+                    sync_latest_checkpoint(
+                        cloud_config,
+                        MODEL_BASENAME,
+                        (MODEL_PATH, VEC_NORM_PATH, SCHEDULE_STATE_PATH, PATHS.best_eval),
+                    )
+                    self._last_s3_sync_step = self.num_timesteps
             return True
 
     class EvaluationCallback(BaseCallback):
@@ -573,12 +717,12 @@ if __name__ == "__main__":
         comparable across curriculum stages: an early easy-curriculum peak could hold the slot for good.
         """
 
-        def __init__(self, eval_every, episodes, port, verbose=1):
+        def __init__(self, eval_every, episodes, port, excluded=(), verbose=1):
             super().__init__(verbose)
             self.eval_every = eval_every
             self.episodes = episodes
             self.port = port
-            self.opponents = evaluation_opponents(MODEL_BASENAME)
+            self.opponents = evaluation_opponents(MODEL_BASENAME, exclude=excluded)
             self.record = load_eval_record(PATHS.best_eval)
             self._env = None
             self._last_eval = None
@@ -595,12 +739,18 @@ if __name__ == "__main__":
             env = self._env_for_evaluation()
             results = []
             for episode in range(self.episodes):
+                if stop_reason:
+                    print(f"[eval] Interrupted by {stop_reason[0]} after {episode}/{self.episodes} games; aborting eval to save and exit.")
+                    return None
                 # The last game comes back whole and replaces {bot}_eval_game.json: import it in the game
                 # (Import) to watch how the model plays.
                 last = save_game and episode == self.episodes - 1
                 obs, info = env.reset(options={"record_game": last})
                 done = False
                 while not done:
+                    if stop_reason:
+                        print(f"[eval] Interrupted by {stop_reason[0]} mid-game ({episode + 1}/{self.episodes}); aborting eval to save and exit.")
+                        return None
                     action, _ = policy.predict(obs, action_masks=env.action_masks(), deterministic=True)
                     obs, _, done, _, info = env.step(int(action))
                 if "final_margin" in info:
@@ -627,8 +777,10 @@ if __name__ == "__main__":
             # pooled with the record, so a lucky score is diluted rather than the bar for good.
             if self.eval_every > 0 and os.path.exists(PATHS.best_model + ".zip"):
                 print(f"[eval] re-measuring {PATHS.best_model}.zip against {', '.join(self.opponents)}...")
-                existing = MaskablePPO.load(PATHS.best_model)
+                existing = MaskablePPO.load(PATHS.best_model, device=resolved_device)
                 fresh = self._play(existing, existing.num_timesteps, save_game=False)
+                if fresh is None:
+                    return
                 comparable = self.record is not None and list(self.record.opponents) == list(self.opponents)
                 if comparable:
                     print(f"[eval] fresh games: mean margin {fresh.mean_margin:+.2f}, won {fresh.win_rate:.0%}")
@@ -638,29 +790,46 @@ if __name__ == "__main__":
                       f"won {self.record.win_rate:.0%} of {self.record.episodes}")
 
         def _on_step(self) -> bool:
+            if stop_reason:
+                return False
             if self.eval_every <= 0 or self.num_timesteps - self._last_eval < self.eval_every:
                 return True
             self._last_eval = self.num_timesteps
 
             result = self._play(self.model, self.num_timesteps)
+            if result is None:
+                return False
             self.logger.record("eval/mean_margin", result.mean_margin)
             self.logger.record("eval/win_rate", result.win_rate)
             if is_better(result, self.record) and self.record is not None:
                 # Confirm before crowning: a fluke 40 games usually falls back once 40 more are added.
                 print(f"[eval] step {self.num_timesteps:,}: mean margin {result.mean_margin:+.2f} beats "
                       f"{self.record.mean_margin:+.2f} - playing {self.episodes} more games to confirm...")
-                result = combine(result, self._play(self.model, self.num_timesteps, save_game=False))
+                confirm = self._play(self.model, self.num_timesteps, save_game=False)
+                if confirm is None:
+                    return False
+                result = combine(result, confirm)
                 if not is_better(result, self.record):
                     print(f"[eval] did not hold up: mean margin {result.mean_margin:+.2f} over "
                           f"{result.episodes} games (best {self.record.mean_margin:+.2f})")
                     return True
             if is_better(result, self.record):
+                previous_margin = self.record.mean_margin if self.record is not None else None
                 self.record = result
                 self.model.save(PATHS.best_model)
                 self.training_env.save(PATHS.best_vec_normalize)
                 save_eval_record(PATHS.best_eval, result)
                 print(f"*** [eval] new best at step {self.num_timesteps:,}: mean margin {result.mean_margin:+.2f}, "
                       f"won {result.win_rate:.0%} of {result.episodes} against {', '.join(self.opponents)} ***")
+                if cloud_config.enabled:
+                    sync_best_checkpoint(
+                        cloud_config,
+                        MODEL_BASENAME,
+                        PATHS,
+                        result,
+                        previous_margin,
+                        elapsed_minutes=(time.monotonic() - train_start_monotonic) / 60.0,
+                    )
             else:
                 print(f"[eval] step {self.num_timesteps:,}: mean margin {result.mean_margin:+.2f} "
                       f"(best {self.record.mean_margin:+.2f}), won {result.win_rate:.0%}")
@@ -687,6 +856,7 @@ if __name__ == "__main__":
         save_path="./",
         schedule_state=schedule_state,
         schedule_state_path=SCHEDULE_STATE_PATH,
+        s3_sync_every=args.s3_latest_sync_every,
     )
     if args.reset and os.path.exists(PATHS.best_eval):
         os.remove(PATHS.best_eval)
@@ -695,6 +865,7 @@ if __name__ == "__main__":
         eval_every=args.eval_every,
         episodes=args.eval_episodes,
         port=args.port,
+        excluded=excluded_opponents,
     )
     curriculum_callback = CurriculumCallback(
         total_timesteps=CURRICULUM_TIMESTEPS,
@@ -705,11 +876,18 @@ if __name__ == "__main__":
 
     # Apply the schedule before checkpointing so the model value and sidecar describe the same step.
     callback = CallbackList([schedule_callback, curriculum_callback, save_callback, evaluation_callback])
-    
-    model.learn(total_timesteps=TOTAL_TIMESTEPS, reset_num_timesteps=False, callback=callback, tb_log_name=args.bot_type)
 
-    print("Saving Final Model and VecNormalize statistics...")
-    model.save(MODEL_BASENAME)
-    vec_env.save(VEC_NORM_PATH)
-    save_schedule_state(SCHEDULE_STATE_PATH, schedule_state, model.num_timesteps)
-    print("Training Complete!")
+    try:
+        model.learn(total_timesteps=TOTAL_TIMESTEPS, reset_num_timesteps=False, callback=callback, tb_log_name=args.bot_type)
+    finally:
+        print("Saving Final Model and VecNormalize statistics...")
+        model.save(MODEL_BASENAME)
+        vec_env.save(VEC_NORM_PATH)
+        save_schedule_state(SCHEDULE_STATE_PATH, schedule_state, model.num_timesteps)
+        if cloud_config.s3_bucket:
+            sync_latest_checkpoint(
+                cloud_config,
+                MODEL_BASENAME,
+                (MODEL_PATH, VEC_NORM_PATH, SCHEDULE_STATE_PATH, PATHS.best_eval),
+            )
+    print("Training Complete!" if not stop_reason else f"Training stopped cleanly ({stop_reason[0]}).")

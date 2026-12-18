@@ -63,7 +63,9 @@ public static class GameLifecycle
     /// </summary>
     public static StartOutcome Start(ApplicationDbContext? context, Game game, Dictionary<Nation, Guid>? forcedDistribution, string startedBy, List<PlayerRosterEntry>? roster = null)
     {
-        if (game.Players.Count < 2) return StartOutcome.Fail("Need at least 2 players to start.");
+        if (game.Players.Count < GameConstants.MinPlayers) return StartOutcome.Fail($"Need at least {GameConstants.MinPlayers} players to start.");
+        int allowedMax = Math.Min(GameConstants.MaxPlayers, game.MaxPlayers > 0 ? game.MaxPlayers : GameConstants.MaxPlayers);
+        if (game.Players.Count > allowedMax) return StartOutcome.Fail($"Cannot start a game with {game.Players.Count} players (maximum is {allowedMax}).");
         if (game.NationStates.Any() || game.Bonds.Any()) return StartOutcome.Fail("Game is already set up.");
 
         // Seating order is Player.Id order everywhere (PlayerHelper.GetOrderedPlayers).

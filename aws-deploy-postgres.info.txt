@@ -8,7 +8,7 @@
 # EC2 Instance:    i-032fd3bc63eaeff5d (t4g.small, Ubuntu 24.04 ARM64, CpuCredits=standard, IMDSv2)
 # EC2 Public IP:   54.93.68.118
 # EC2 Public DNS:  ec2-54-93-68-118.eu-central-1.compute.amazonaws.com
-# Security Group:  sg-0ad181cd44325969c
+# Security Group:  sg-0ad181cd44325969c (SSH port 22 allowed from 37.47.0.0/16)
 # SSH Key:         ~/.ssh/imperial2030-aws.pem
 # Email Lambda:    imperial2030-notifications (python3.13, arm64)
 # Lambda URL:      https://gdi7i7ciq25w5d3skpcatlhcze0vmcrn.lambda-url.eu-central-1.on.aws

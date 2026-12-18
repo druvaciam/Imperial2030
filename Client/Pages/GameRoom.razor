@@ -628,6 +628,17 @@ else
                 </div>
             </div>
         }
+        else if (MyPlayer == null && !string.IsNullOrEmpty(observerLimitMessage))
+        {
+            <div class="turn-alert-wrapper">
+                <div class="turn-alert-overlay" style="background: linear-gradient(135deg, rgba(192, 57, 43, 0.95) 0%, rgba(150, 40, 27, 0.95) 100%); --alert-color: rgba(192, 57, 43, 0.95);">
+                    <div class="alert-content">
+                        <h3><i class="bi bi-eye-slash-fill me-2"></i>@L["Alert_ObserverLimitTitle"]</h3>
+                        <small>@observerLimitMessage</small>
+                    </div>
+                </div>
+            </div>
+        }
         else if (MyPlayer == null)
         {
             <div class="turn-alert-wrapper">
@@ -1424,10 +1435,11 @@ else
     private bool IsHost = false;
     private string? currentUserId;
     private int observerCount = 0;
+    private string? observerLimitMessage;
     private PlayerDto? MyPlayer => game?.Players.FirstOrDefault(p => p.UserId == currentUserId);
     private GameMap? gameMap;
     private bool showGameOverPopup = true;
-    private List<string> availableBotTypes = new() { "Default", "Aggressive", "Friendly", "Greedy", "RL", "Random" };
+    private List<string> availableBotTypes = new() { "Default", "Aggressive", "Friendly", "Greedy", "Random" };
     private string commandInput = string.Empty;
     private Dictionary<Guid, (int Delta, Guid TriggerId, DateTime Timestamp)> _playerCashEffects = new();
     private Dictionary<Nation, (int Delta, Guid TriggerId, DateTime Timestamp)> _nationTreasuryEffects = new();
@@ -1621,7 +1633,7 @@ else
             try { await Http.PostAsync($"api/games/replay/{sessionToStop}/stop", null); }
             catch { /* best-effort cleanup — the session will still be reachable/evictable server-side */ }
         }
-        await LoadGame();
+        await LoadGame(fullRefresh: true);
     }
 
     protected override async Task OnInitializedAsync()
@@ -1638,6 +1650,10 @@ else
         try
         {
             availableBotTypes = await Http.GetFromJsonAsync<List<string>>("api/games/available-bots") ?? availableBotTypes;
+            if (string.IsNullOrEmpty(selectedBotType) && availableBotTypes.Contains(GameConstants.BestRlBotType))
+            {
+                selectedBotType = GameConstants.BestRlBotType;
+            }
         }
         catch (Exception ex)
         {
@@ -1654,7 +1670,32 @@ else
                     options.AccessTokenProvider = () => Task.FromResult((string?)token);
                 }
             })
+            .WithAutomaticReconnect()
             .Build();
+
+        hubConnection.Reconnected += async _ =>
+        {
+            try
+            {
+                observerCount = await hubConnection.InvokeAsync<int>("JoinGameGroup", GameId.ToString(), MyPlayer == null);
+                observerLimitMessage = null;
+                await InvokeAsync(async () =>
+                {
+                    await LoadGame();
+                    StateHasChanged();
+                });
+            }
+            catch (Microsoft.AspNetCore.SignalR.HubException ex)
+            {
+                observerLimitMessage = FormatObserverLimitMessage(ex.Message);
+                await hubConnection.StopAsync();
+                await InvokeAsync(StateHasChanged);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"SignalR game room reconnect sync failed: {ex.Message}");
+            }
+        };
 
         hubConnection.On<Guid>("GameUpdated", async (id) =>
         {
@@ -1724,7 +1765,43 @@ else
             OnShowToastAction(RenderToast(toast), isError));
 
         await hubConnection.StartAsync();
-        observerCount = await hubConnection.InvokeAsync<int>("JoinGameGroup", GameId.ToString(), MyPlayer == null);
+        try
+        {
+            observerCount = await hubConnection.InvokeAsync<int>("JoinGameGroup", GameId.ToString(), MyPlayer == null);
+            observerLimitMessage = null;
+        }
+        catch (Microsoft.AspNetCore.SignalR.HubException ex)
+        {
+            observerLimitMessage = FormatObserverLimitMessage(ex.Message);
+            await hubConnection.StopAsync();
+            await ShowToast(observerLimitMessage, isError: true);
+            StateHasChanged();
+        }
+    }
+
+    private string FormatObserverLimitMessage(string hubErrorMessage)
+    {
+        if (TryExtractLimitCode(hubErrorMessage, GameConstants.ObserverLimitGamePrefix, out int perGameLimit))
+        {
+            return L["Alert_ObserverLimitGame", perGameLimit];
+        }
+        if (TryExtractLimitCode(hubErrorMessage, GameConstants.ObserverLimitServerPrefix, out int serverLimit))
+        {
+            return L["Alert_ObserverLimitServer", serverLimit];
+        }
+        return L["Alert_ObserverLimitGeneric"];
+    }
+
+    private static bool TryExtractLimitCode(string message, string prefix, out int limit)
+    {
+        limit = 0;
+        if (string.IsNullOrEmpty(message)) return false;
+        int idx = message.IndexOf(prefix, StringComparison.Ordinal);
+        if (idx < 0) return false;
+        string tail = message[(idx + prefix.Length)..].Trim();
+        int end = 0;
+        while (end < tail.Length && char.IsDigit(tail[end])) end++;
+        return end > 0 && int.TryParse(tail[..end], out limit);
     }
 
     // Diffs `newState` against whatever `game` currently holds and records the resulting animation
@@ -1829,14 +1906,37 @@ else
         _nationTaxChanges.Clear();
     }
 
-    private async Task LoadGame()
+    private async Task LoadGame(bool fullRefresh = false)
     {
         try
         {
-            var newGame = await Http.GetFromJsonAsync<GameDetailDto>($"api/games/{GameId}");
+            bool useIncremental = !fullRefresh && !isReplayMode && game != null && game.Id == GameId && game.Actions.Count > 0;
+            long? sinceActionIndex = useIncremental ? game!.Actions.Max(a => a.OrderIndex) : null;
+            string url = sinceActionIndex.HasValue
+                ? $"api/games/{GameId}?sinceActionIndex={sinceActionIndex.Value}"
+                : $"api/games/{GameId}";
+
+            var newGame = await Http.GetFromJsonAsync<GameDetailDto>(url);
 
             if (newGame != null)
             {
+                if (useIncremental && game != null)
+                {
+                    // Merge only newly received delta actions onto the existing history so GameTerminal
+                    // keeps the full log without downloading hundreds of unchanged entries every move.
+                    var existingIds = game.Actions.Select(a => a.Id).ToHashSet();
+                    var merged = new List<GameActionDto>(game.Actions.Count + newGame.Actions.Count);
+                    merged.AddRange(game.Actions);
+                    foreach (var action in newGame.Actions)
+                    {
+                        if (existingIds.Add(action.Id))
+                        {
+                            merged.Add(action);
+                        }
+                    }
+                    newGame.Actions = merged;
+                }
+
                 UpdateDisplayedNation(newGame.CurrentTurnNation);
                 CaptureStateChangeAnimations(newGame);
             }

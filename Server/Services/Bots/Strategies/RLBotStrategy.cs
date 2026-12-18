@@ -236,24 +236,24 @@ public class RLBotStrategy : BotStrategyBase
 
     private readonly ILogger _logger;
 
-    // logger is optional: this strategy is constructed by bot-type name (BotService.GetStrategy), not
-    // resolved from DI, so callers without one fall back to a no-op sink.
-    public RLBotStrategy(string botType = "RL", ILogger? logger = null)
+    /// <summary>Resolved ONNX model file path loaded by this strategy (null when no model is loaded). Exposed for tests.</summary>
+    internal string? LoadedModelPath { get; private set; }
+
+    // logger and modelDirectory are optional: this strategy is constructed by bot-type name
+    // (BotService.GetStrategy), not resolved from DI, so callers without them default to a no-op
+    // sink and AppContext.BaseDirectory.
+    public RLBotStrategy(string botType = GameConstants.BestRlBotType, ILogger? logger = null, string? modelDirectory = null)
     {
         _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
         Name = botType;
         try
         {
-            string basePath = AppContext.BaseDirectory;
-            string modelFilename = $"{botType}.onnx";
-            if (botType.Equals("RL", StringComparison.OrdinalIgnoreCase) && !File.Exists(Path.Combine(basePath, modelFilename)))
-            {
-                modelFilename = "imperial_ppo_bot.onnx";
-            }
-            string onnxPath = Path.Combine(basePath, modelFilename);
+            string basePath = modelDirectory ?? AppContext.BaseDirectory;
+            string? onnxPath = ResolveModelPath(botType, basePath);
 
-            if (File.Exists(onnxPath))
+            if (onnxPath != null && File.Exists(onnxPath))
             {
+                string loadedFilename = Path.GetFileName(onnxPath);
                 _onnxSession = _sessionCache.GetOrAdd(onnxPath, path =>
                 {
                     // Default SessionOptions let ONNX Runtime fan a single inference call out across every
@@ -270,19 +270,54 @@ public class RLBotStrategy : BotStrategyBase
                         InterOpNumThreads = 1
                     };
                     var session = new InferenceSession(path, options);
-                    _logger.LogInformation("Loaded ONNX model: {ModelFilename}", modelFilename);
+                    _logger.LogInformation("Loaded ONNX model: {ModelFilename}", loadedFilename);
                     return session;
                 });
+                LoadedModelPath = onnxPath;
             }
             else
             {
-                _logger.LogWarning("ONNX model {ModelFilename} not found at {OnnxPath}. Inference will be disabled.", modelFilename, onnxPath);
+                _logger.LogWarning("ONNX model {ModelFilename} not found in {BasePath} (and no {BestAlias} fallback available). Inference will be disabled.",
+                    $"{botType}.onnx", basePath, GameConstants.BestRlBotType);
             }
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error loading ONNX model for {BotType}", botType);
         }
+    }
+
+    private string? ResolveModelPath(string botType, string basePath)
+    {
+        if (botType.Equals(GameConstants.BestRlBotType, StringComparison.OrdinalIgnoreCase))
+        {
+            return BotTypeCatalog.ResolveBestRlModelPath(basePath);
+        }
+
+        string requestedFilename = $"{botType}.onnx";
+        string requestedPath = Path.Combine(basePath, requestedFilename);
+        if (File.Exists(requestedPath))
+        {
+            return requestedPath;
+        }
+
+        // If an in-progress game references an RL model that is no longer deployed on this server
+        // (e.g. removed "RL" or "RL-7"), fall back to RL-Best so the game can continue with real
+        // neural-network play instead of dropping to random valid actions. Non-RL synthetic test
+        // names (e.g. "StateVectorParity-NoModel") intentionally skip the fallback.
+        if (botType.StartsWith("RL", StringComparison.OrdinalIgnoreCase))
+        {
+            string? fallbackPath = BotTypeCatalog.ResolveBestRlModelPath(basePath);
+            if (fallbackPath != null)
+            {
+                _logger.LogWarning(
+                    "ONNX model {RequestedModel} not found at {RequestedPath}; falling back to {BestAlias} ({FallbackModel}).",
+                    requestedFilename, requestedPath, GameConstants.BestRlBotType, Path.GetFileName(fallbackPath));
+                return fallbackPath;
+            }
+        }
+
+        return null;
     }
 
     private float[]? _lastState = null;

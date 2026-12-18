@@ -126,6 +126,10 @@
   <data name="Alert_YourTurnToAct" xml:space="preserve"><value>It is your turn to act</value></data>
   <data name="Alert_ObserverMode" xml:space="preserve"><value>OBSERVER MODE</value></data>
   <data name="Alert_Watching" xml:space="preserve"><value>You are watching this game</value></data>
+  <data name="Alert_ObserverLimitTitle" xml:space="preserve"><value>LIVE SPECTATORS FULL</value></data>
+  <data name="Alert_ObserverLimitGame" xml:space="preserve"><value>This game has reached the limit of {0} live spectators. Live updates are paused.</value></data>
+  <data name="Alert_ObserverLimitServer" xml:space="preserve"><value>The server has reached its limit of {0} live spectators. Live updates are paused.</value></data>
+  <data name="Alert_ObserverLimitGeneric" xml:space="preserve"><value>Live spectator limit reached. Live updates are paused.</value></data>
 
   <!-- Game over -->
   <data name="GameOver_Title" xml:space="preserve"><value>GAME OVER</value></data>

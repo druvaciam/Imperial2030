@@ -1,23 +1,49 @@
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using Imperial2030.Server.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Imperial2030.Server.Services;
+
+public enum ObserverRejectionReason
+{
+    None = 0,
+    PerGameLimitReached = 1,
+    ServerLimitReached = 2
+}
 
 public class PresenceTracker
 {
     private readonly ConcurrentDictionary<string, string> _connectionUsers = new();
     private readonly ConcurrentDictionary<string, int> _userConnections = new();
 
-    // gameId -> (userId -> connection count)
+    // gameId -> (observerKey -> connection count) for distinct-viewer UI badge counts.
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, int>> _gameObservers = new();
-    // connectionId -> list of gameIds observed
-    private readonly ConcurrentDictionary<string, HashSet<string>> _connectionObservedGames = new();
+    // All observer admission state below is guarded exclusively by _observerAdmissionLock:
+    //   _connectionObservedGames: connectionId -> (gameId -> observerKey)
+    //   _gameObserverConnectionCounts / _totalObserverConnections: live per-game & global connection caps.
+    private readonly object _observerAdmissionLock = new();
+    private readonly Dictionary<string, Dictionary<string, string>> _connectionObservedGames = new();
+    private readonly Dictionary<string, int> _gameObserverConnectionCounts = new();
+    private int _totalObserverConnections;
 
     // gameId -> (userId -> connection count)
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, int>> _gamePlayers = new();
     // connectionId -> list of gameIds played
     private readonly ConcurrentDictionary<string, HashSet<string>> _connectionPlayedGames = new();
+
+    public ObserverLimits Limits { get; }
+
+    public PresenceTracker() : this(ObserverLimits.FromCurrentHardware())
+    {
+    }
+
+    [ActivatorUtilitiesConstructor]
+    public PresenceTracker(ObserverLimits limits)
+    {
+        Limits = limits ?? throw new ArgumentNullException(nameof(limits));
+    }
 
     public void UserConnected(string userId, string connectionId)
     {
@@ -29,25 +55,38 @@ public class PresenceTracker
     {
         var observerUpdates = new Dictionary<string, int>();
         var playerUpdates = new Dictionary<string, List<string>>(); // gameId -> list of userIds that disconnected play status
+
+        // Release any observed games even for anonymous connections that never registered in _connectionUsers.
+        List<KeyValuePair<string, string>>? observedEntries = null;
+        lock (_observerAdmissionLock)
+        {
+            if (_connectionObservedGames.Remove(connectionId, out var observedGames))
+            {
+                observedEntries = observedGames.ToList();
+                foreach (var entry in observedEntries)
+                {
+                    DecrementObserverConnectionCountLocked(entry.Key);
+                }
+            }
+        }
+
+        if (observedEntries != null)
+        {
+            foreach (var (gameId, observerKey) in observedEntries)
+            {
+                if (_gameObservers.TryGetValue(gameId, out var observers))
+                {
+                    DecrementOrRemove(observers, observerKey);
+                    observerUpdates[gameId] = observers.Count(kvp => kvp.Value > 0);
+                    DropIfEmpty(_gameObservers, gameId, observers);
+                }
+            }
+        }
+
         if (_connectionUsers.TryRemove(connectionId, out var userId))
         {
             DecrementOrRemove(_userConnections, userId);
 
-            if (_connectionObservedGames.TryRemove(connectionId, out var games))
-            {
-                HashSet<string> gamesToUpdate;
-                lock (games) { gamesToUpdate = new HashSet<string>(games); }
-
-                foreach (var gameId in gamesToUpdate)
-                {
-                    if (_gameObservers.TryGetValue(gameId, out var observers))
-                    {
-                        DecrementOrRemove(observers, userId);
-                        observerUpdates[gameId] = observers.Count(kvp => kvp.Value > 0);
-                        DropIfEmpty(_gameObservers, gameId, observers);
-                    }
-                }
-            }
             if (_connectionPlayedGames.TryRemove(connectionId, out var playedGames))
             {
                 HashSet<string> gamesToUpdate;
@@ -70,33 +109,104 @@ public class PresenceTracker
         return (observerUpdates, playerUpdates);
     }
 
-    public int AddObserver(string gameId, string userId, string connectionId)
+    /// <summary>
+    /// Atomically admits an observer connection if both the per-game and server-wide connection
+    /// limits allow it. Idempotent when the same <paramref name="connectionId"/> is already watching
+    /// <paramref name="gameId"/>.
+    /// </summary>
+    public bool TryAddObserver(
+        string gameId,
+        string observerKey,
+        string connectionId,
+        out int observerCount,
+        out ObserverRejectionReason rejectionReason)
     {
-        _connectionObservedGames.AddOrUpdate(connectionId,
-            _ => new HashSet<string> { gameId },
-            (_, set) => { lock (set) { set.Add(gameId); } return set; });
+        lock (_observerAdmissionLock)
+        {
+            if (_connectionObservedGames.TryGetValue(connectionId, out var existing) && existing.ContainsKey(gameId))
+            {
+                observerCount = GetObserverCount(gameId);
+                rejectionReason = ObserverRejectionReason.None;
+                return true;
+            }
+
+            int gameCount = _gameObserverConnectionCounts.GetValueOrDefault(gameId, 0);
+            if (gameCount >= Limits.MaxObserversPerGame)
+            {
+                observerCount = GetObserverCount(gameId);
+                rejectionReason = ObserverRejectionReason.PerGameLimitReached;
+                return false;
+            }
+
+            if (_totalObserverConnections >= Limits.MaxTotalObservers)
+            {
+                observerCount = GetObserverCount(gameId);
+                rejectionReason = ObserverRejectionReason.ServerLimitReached;
+                return false;
+            }
+
+            if (existing == null)
+            {
+                existing = new Dictionary<string, string>();
+                _connectionObservedGames[connectionId] = existing;
+            }
+            existing[gameId] = observerKey;
+            _gameObserverConnectionCounts[gameId] = gameCount + 1;
+            _totalObserverConnections++;
+        }
 
         var observers = _gameObservers.GetOrAdd(gameId, _ => new ConcurrentDictionary<string, int>());
-        observers.AddOrUpdate(userId, 1, (_, count) => count + 1);
+        observers.AddOrUpdate(observerKey, 1, (_, count) => count + 1);
 
-        return observers.Count(kvp => kvp.Value > 0);
+        observerCount = observers.Count(kvp => kvp.Value > 0);
+        rejectionReason = ObserverRejectionReason.None;
+        return true;
+    }
+
+    public int AddObserver(string gameId, string userId, string connectionId)
+    {
+        TryAddObserver(gameId, userId, connectionId, out int count, out _);
+        return count;
     }
 
     public int RemoveObserver(string gameId, string userId, string connectionId)
     {
-        if (_connectionObservedGames.TryGetValue(connectionId, out var set))
+        TryRemoveObserver(gameId, connectionId, out int remaining);
+        return remaining;
+    }
+
+    public bool TryRemoveObserver(string gameId, string connectionId, out int remainingObservers)
+    {
+        string? removedKey = null;
+        lock (_observerAdmissionLock)
         {
-            lock (set) { set.Remove(gameId); }
+            if (_connectionObservedGames.TryGetValue(connectionId, out var observed)
+                && observed.Remove(gameId, out removedKey))
+            {
+                DecrementObserverConnectionCountLocked(gameId);
+                if (observed.Count == 0)
+                {
+                    _connectionObservedGames.Remove(connectionId);
+                }
+            }
+        }
+
+        if (removedKey == null)
+        {
+            remainingObservers = GetObserverCount(gameId);
+            return false;
         }
 
         if (_gameObservers.TryGetValue(gameId, out var observers))
         {
-            DecrementOrRemove(observers, userId);
-            int remaining = observers.Count(kvp => kvp.Value > 0);
+            DecrementOrRemove(observers, removedKey);
+            remainingObservers = observers.Count(kvp => kvp.Value > 0);
             DropIfEmpty(_gameObservers, gameId, observers);
-            return remaining;
+            return true;
         }
-        return 0;
+
+        remainingObservers = 0;
+        return true;
     }
 
     public int GetObserverCount(string gameId)
@@ -106,6 +216,25 @@ public class PresenceTracker
             return observers.Count(kvp => kvp.Value > 0);
         }
         return 0;
+    }
+
+    public int GetObserverConnectionCount(string gameId)
+    {
+        lock (_observerAdmissionLock)
+        {
+            return _gameObserverConnectionCounts.GetValueOrDefault(gameId, 0);
+        }
+    }
+
+    public int TotalObserverConnectionCount
+    {
+        get
+        {
+            lock (_observerAdmissionLock)
+            {
+                return _totalObserverConnections;
+            }
+        }
     }
 
     public void AddActivePlayer(string gameId, string userId, string connectionId)
@@ -152,8 +281,49 @@ public class PresenceTracker
     /// </summary>
     public void RemoveGame(string gameId)
     {
+        lock (_observerAdmissionLock)
+        {
+            if (_gameObserverConnectionCounts.Remove(gameId, out int removedCount))
+            {
+                _totalObserverConnections = System.Math.Max(0, _totalObserverConnections - removedCount);
+            }
+
+            List<string>? emptyConnections = null;
+            foreach (var kvp in _connectionObservedGames)
+            {
+                if (kvp.Value.Remove(gameId) && kvp.Value.Count == 0)
+                {
+                    emptyConnections ??= new List<string>();
+                    emptyConnections.Add(kvp.Key);
+                }
+            }
+            if (emptyConnections != null)
+            {
+                foreach (var connId in emptyConnections)
+                {
+                    _connectionObservedGames.Remove(connId);
+                }
+            }
+        }
+
         _gameObservers.TryRemove(gameId, out _);
         _gamePlayers.TryRemove(gameId, out _);
+    }
+
+    private void DecrementObserverConnectionCountLocked(string gameId)
+    {
+        if (_gameObserverConnectionCounts.TryGetValue(gameId, out int current))
+        {
+            if (current <= 1)
+            {
+                _gameObserverConnectionCounts.Remove(gameId);
+            }
+            else
+            {
+                _gameObserverConnectionCounts[gameId] = current - 1;
+            }
+        }
+        _totalObserverConnections = System.Math.Max(0, _totalObserverConnections - 1);
     }
 
     // --- Diagnostics -------------------------------------------------------------------------------

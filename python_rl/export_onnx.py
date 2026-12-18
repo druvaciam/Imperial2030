@@ -7,6 +7,7 @@ from sb3_contrib import MaskablePPO
 from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 from imperial_env import ImperialEnv
 import residual_policy  # noqa: F401 - models trained with --arch resmlp refer to its classes by module name
+import gnn_policy  # noqa: F401 - models trained with --arch gnn refer to its classes by module name
 
 import argparse
 
@@ -23,7 +24,9 @@ if not os.path.exists(model_path + ".zip"):
     exit(1)
 
 print(f"Loading {model_path}...")
-model = MaskablePPO.load(model_path)
+# Always load on CPU so GPU-trained checkpoints export cleanly on both CPU-only and CUDA machines
+# (dummy_input is on CPU, and ONNX export traces on CPU).
+model = MaskablePPO.load(model_path, device="cpu")
 
 # Wrapper class to just extract logits for the ONNX graph
 class OnnxablePolicy(torch.nn.Module):
@@ -42,10 +45,17 @@ class OnnxablePolicy(torch.nn.Module):
         return logits
 
 onnx_policy = OnnxablePolicy(model.policy)
+onnx_policy.eval()
 
-# Create a dummy tensor of the correct shape (batch_size, obs_dim)
+# Trace with batch=2 instead of batch=1 so PyTorch's dynamo ONNX exporter keeps the batch
+# dimension truly dynamic instead of 0/1-specializing reshapes/expands to batch=1.
 obs_dim = model.observation_space.shape[0]
-dummy_input = torch.randn(1, obs_dim)
+dummy_input = torch.randn(2, obs_dim)
+
+# Opset 18 matches PyTorch's dynamo ONNX exporter default and supports LayerNormalization
+# (introduced in opset 17, required by ResidualMaskablePolicy / --arch resmlp).
+# Server uses Microsoft.ML.OnnxRuntime 1.28.0, which natively supports opset 18+.
+ONNX_OPSET_VERSION = 18
 
 onnx_path = f"{args.bot_type}.onnx"
 print(f"Exporting ONNX model to {onnx_path}...")
@@ -53,7 +63,7 @@ torch.onnx.export(
     onnx_policy,
     dummy_input,
     onnx_path,
-    opset_version=14,
+    opset_version=ONNX_OPSET_VERSION,
     input_names=["input"],
     output_names=["output"],
     dynamic_axes={"input": {0: "batch_size"}, "output": {0: "batch_size"}}

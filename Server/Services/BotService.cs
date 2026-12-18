@@ -1,3 +1,4 @@
+using Imperial2030.Server.Configuration;
 using Imperial2030.Server.Data;
 using Imperial2030.Server.Engine;
 using Imperial2030.Server.Models;
@@ -18,19 +19,58 @@ public class BotService
     private readonly IHubContext<Imperial2030.Server.Hubs.GameHub> _hubContext;
     private readonly IEnumerable<Bots.IBotStrategy> _botStrategies;
     private readonly ILogger<BotService> _logger;
-    public const int BotDelayMs = 5000;
+    private readonly IGameLockManager _gameLocks;
+    private readonly GameSnapshotCache? _snapshotCache;
+    private readonly CancellationToken _stoppingToken;
+    private readonly ManualResetEventSlim _loopsDrained = new(initialState: true);
+    private int _activeLoops;
+    private volatile bool _isStopping;
+
+    public const int BotDelayMs = BotTimingOptions.DefaultTurnDelayMs;
+    public const int DefaultUnitActionDelayMs = BotTimingOptions.DefaultUnitActionDelayMs;
+    public static readonly TimeSpan DefaultDrainTimeout = TimeSpan.FromSeconds(15);
 
     private const int FactoryCost = GameConstants.FactoryCost;
     private const int ImportUnitCost = GameConstants.ImportUnitCost;
+    public int TurnDelayMs { get; set; }
+    public int UnitActionDelayMs { get; set; }
     public bool SkipDelays { get; set; } = false;
 
-    public BotService(IServiceScopeFactory scopeFactory, IHubContext<Imperial2030.Server.Hubs.GameHub> hubContext, IEnumerable<Bots.IBotStrategy> botStrategies, ILogger<BotService> logger)
+    public BotService(
+        IServiceScopeFactory scopeFactory,
+        IHubContext<Imperial2030.Server.Hubs.GameHub> hubContext,
+        IEnumerable<Bots.IBotStrategy> botStrategies,
+        ILogger<BotService> logger,
+        IGameLockManager? gameLocks = null,
+        GameSnapshotCache? snapshotCache = null,
+        BotTimingOptions? timingOptions = null,
+        IHostApplicationLifetime? hostLifetime = null)
     {
         _scopeFactory = scopeFactory;
         _hubContext = hubContext;
         _botStrategies = botStrategies;
         _logger = logger;
+        _gameLocks = gameLocks ?? GameLockManager.Shared;
+        _snapshotCache = snapshotCache;
+        var timing = timingOptions ?? new BotTimingOptions();
+        TurnDelayMs = timing.TurnDelayMs;
+        UnitActionDelayMs = timing.UnitActionDelayMs;
+        _stoppingToken = hostLifetime?.ApplicationStopping ?? CancellationToken.None;
+        hostLifetime?.ApplicationStopping.Register(() => BeginDrain(DefaultDrainTimeout));
     }
+
+    /// <summary>
+    /// Stops accepting new bot triggers and waits up to <paramref name="timeout"/> for any in-flight
+    /// bot steps to finish committing cleanly (used on SIGTERM during ECS scale-in or container restarts).
+    /// </summary>
+    internal bool BeginDrain(TimeSpan timeout)
+    {
+        _isStopping = true;
+        return _loopsDrained.Wait(timeout);
+    }
+
+    private Task DelayTurnStepAsync() =>
+        !SkipDelays && TurnDelayMs > 0 ? Task.Delay(TurnDelayMs, _stoppingToken) : Task.CompletedTask;
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Bots.IBotStrategy> _rlStrategies = new();
 
@@ -73,17 +113,25 @@ public class BotService
         }
     }
 
-    public void TriggerBotTurn(Guid gameId, int delayMs = BotDelayMs)
+    public void TriggerBotTurn(Guid gameId, int? delayMs = null)
     {
+        if (_isStopping) return;
+
+        int effectiveDelayMs = delayMs ?? TurnDelayMs;
         _ = Task.Run(async () =>
         {
             try
             {
-                if (!SkipDelays && delayMs > 0)
+                if (!SkipDelays && effectiveDelayMs > 0)
                 {
-                    await Task.Delay(delayMs);
+                    await Task.Delay(effectiveDelayMs, _stoppingToken);
                 }
+                if (_isStopping) return;
                 await TryPlayBotTurnAsync(gameId);
+            }
+            catch (OperationCanceledException) when (_isStopping)
+            {
+                // Graceful shutdown / scale-in drain.
             }
             catch (Exception ex)
             {
@@ -118,14 +166,21 @@ public class BotService
 
     public async Task TryPlayBotTurnAsync(Guid gameId, bool singleTurnOnly = false)
     {
+        if (_isStopping) return;
+
         // Recorded BEFORE the slot is claimed, so a loop that is already running is guaranteed to see it.
         _pendingBotWakeups[gameId] = true;
 
         if (!_activeBotGames.TryAdd(gameId, true)) return;
 
+        if (Interlocked.Increment(ref _activeLoops) == 1)
+        {
+            _loopsDrained.Reset();
+        }
+
         try
         {
-            while (true)
+            while (!_isStopping)
             {
                 // Consumed at the START of the pass that will service it, so a request arriving DURING
                 // this pass leaves a fresh mark behind instead of being swallowed by this one.
@@ -156,24 +211,26 @@ public class BotService
                                 // instant, followed by a dead pause with nothing to watch. Same placement and
                                 // reasoning as the Swiss Bank branch below. One delay per action either way,
                                 // so overall pacing is unchanged — only where the beat falls.
-                                await Task.Delay(BotDelayMs);
+                                await DelayTurnStepAsync();
+                            }
 
-                                // The wait means `game` may be stale (a human Swiss Bank investor could have
-                                // acted meanwhile, ending the phase or moving it to a different player), so
-                                // reload and re-resolve before deciding — again mirroring Swiss Bank.
+                            using (await _gameLocks.AcquireAsync(gameId))
+                            {
+                                // Reload under the per-game lock so a concurrent human action (e.g. pause or
+                                // another investor step) cannot race this mutation.
                                 game = await ReloadGameAsync(ctx, game);
-                                if (game == null) break;
+                                if (game == null || game.Status != GameStatus.InProgress || game.IsPaused) break;
                                 actor = game.IsInvestorTurn && game.ActingPlayerId.HasValue
                                     ? game.Players.FirstOrDefault(p => p.Id == game.ActingPlayerId.Value)
                                     : null;
-                            }
 
-                            if (actor != null && actor.IsBot)
-                            {
-                                await BotInvestorAction(ctx, game, actor);
-                                await SaveChangesAsync(ctx);
-                                await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
-                                botActed = true;
+                                if (actor != null && actor.IsBot)
+                                {
+                                    await BotInvestorAction(ctx, game, actor);
+                                    await SaveChangesAsync(ctx);
+                                    await BroadcastGameUpdatedAsync(gameId);
+                                    botActed = true;
+                                }
                             }
                         }
                         catch (Bots.Strategies.RlTrainingPauseException)
@@ -186,8 +243,22 @@ public class BotService
                 {
                     try
                     {
-                        await HandleBotBattleResponse(ctx, game);
-                        botActed = true;
+                        bool responded = false;
+                        using (await _gameLocks.AcquireAsync(gameId))
+                        {
+                            game = await ReloadGameAsync(ctx, game);
+                            if (game == null || game.Status != GameStatus.InProgress || game.IsPaused) break;
+                            if (game.PendingBattleDefenders.Any())
+                            {
+                                await HandleBotBattleResponse(ctx, game, delayAfter: false);
+                                responded = true;
+                                botActed = true;
+                            }
+                        }
+                        if (responded && !SkipDelays)
+                        {
+                            await DelayTurnStepAsync();
+                        }
                     }
                     catch (Bots.Strategies.RlTrainingPauseException)
                     {
@@ -205,18 +276,25 @@ public class BotService
                     {
                         try
                         {
-                            if (!SkipDelays) await Task.Delay(BotDelayMs); // add some delay before bot responds
+                            await DelayTurnStepAsync(); // add some delay before bot responds
 
-                            game = await ReloadGameAsync(ctx, game);
-                            if (game == null) break;
+                            using (await _gameLocks.AcquireAsync(gameId))
+                            {
+                                game = await ReloadGameAsync(ctx, game);
+                                if (game == null || game.Status != GameStatus.InProgress || game.IsPaused) break;
+                                if (game.PendingSwissBankForceNation == null) continue;
 
-                            botResponders = game.PendingSwissBankResponders
-                                .Select(id => game.Players.FirstOrDefault(p => p.Id == id))
-                                .Where(p => p != null && p.IsBot)
-                                .ToList()!;
+                                botResponders = game.PendingSwissBankResponders
+                                    .Select(id => game.Players.FirstOrDefault(p => p.Id == id))
+                                    .Where(p => p != null && p.IsBot)
+                                    .ToList()!;
 
-                            await HandleBotSwissBankResponse(ctx, game, botResponders);
-                            botActed = true;
+                                if (botResponders.Any())
+                                {
+                                    await HandleBotSwissBankResponse(ctx, game, botResponders);
+                                    botActed = true;
+                                }
+                            }
                         }
                         catch (Bots.Strategies.RlTrainingPauseException)
                         {
@@ -250,12 +328,21 @@ public class BotService
                     }
                     else if (nationState != null && nationState.ControllerId == null)
                     {
-                        // Uncontrolled nation: automatically advance to next nation
-                        game.AdvanceTurn();
-                        GameLogger.LogAutoSkipManeuverPhase(ctx, game, "Turn", nationState.Nation, GameConstants.SystemPlayerName);
-                        await SaveChangesAsync(ctx);
-                        await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
-                        botActed = true;
+                        using (await _gameLocks.AcquireAsync(gameId))
+                        {
+                            game = await ReloadGameAsync(ctx, game);
+                            if (game == null || game.Status != GameStatus.InProgress || game.IsPaused) break;
+                            nationState = game.NationStates.FirstOrDefault(ns => ns.Nation == game.CurrentTurnNation);
+                            if (nationState != null && nationState.ControllerId == null)
+                            {
+                                // Uncontrolled nation: automatically advance to next nation
+                                game.AdvanceTurn();
+                                GameLogger.LogAutoSkipManeuverPhase(ctx, game, "Turn", nationState.Nation, GameConstants.SystemPlayerName);
+                                await SaveChangesAsync(ctx);
+                                await BroadcastGameUpdatedAsync(gameId);
+                                botActed = true;
+                            }
+                        }
                     }
                 }
 
@@ -266,6 +353,10 @@ public class BotService
                 if (!botActed && !_pendingBotWakeups.ContainsKey(gameId)) break;
             }
         }
+        catch (OperationCanceledException) when (_isStopping)
+        {
+            // Graceful shutdown / scale-in drain.
+        }
         catch (ObjectDisposedException)
         {
             // Ignore during application shutdown or test teardown
@@ -273,13 +364,17 @@ public class BotService
         finally
         {
             _activeBotGames.TryRemove(gameId, out _);
+            if (Interlocked.Decrement(ref _activeLoops) == 0)
+            {
+                _loopsDrained.Set();
+            }
         }
 
         // The slot is free now. A request that landed between the last check above and that release saw
         // the slot still taken and returned, so nothing is running to service it - start a fresh loop.
         // This cannot spin: each pass consumes the mark, so an unprompted re-entry finds nothing to do
         // and leaves without setting it again.
-        if (!singleTurnOnly && _pendingBotWakeups.ContainsKey(gameId))
+        if (!singleTurnOnly && !_isStopping && _pendingBotWakeups.ContainsKey(gameId))
         {
             TriggerBotTurn(gameId, delayMs: 0);
         }
@@ -294,37 +389,53 @@ public class BotService
 
         if (!nationState.HasMovedThisTurn)
         {
-            // Step 1: Choose rondel slot
-            targetSlot = ChooseRondelSlot(game, nationState, controller);
-
-            var move = RondelEngine.MoveNation(ctx, game, nation, targetSlot);
-            if (!move.Ok)
+            bool shouldPause = false;
+            using (ctx != null ? await _gameLocks.AcquireAsync(gameId) : null)
             {
-                // ChooseRondelSlot only offers legal, affordable slots; a rejection is a bug in the selection.
-                throw new InvalidOperationException($"Bot {controller.BotName} chose an illegal rondel move for {nation} to slot {targetSlot}: {move.Error}");
+                if (ctx != null)
+                {
+                    game = await ReloadGameAsync(ctx, game);
+                    if (game == null || game.Status != GameStatus.InProgress || game.IsPaused) return;
+                    nationState = game.NationStates.First(ns => ns.Nation == nation);
+                    if (nationState.HasMovedThisTurn || nationState.ControllerId == null) return;
+                    controller = game.Players.First(p => p.Id == nationState.ControllerId);
+                    if (!controller.IsBot) return;
+                }
+
+                // Step 1: Choose rondel slot
+                targetSlot = ChooseRondelSlot(game, nationState, controller);
+
+                var move = RondelEngine.MoveNation(ctx, game, nation, targetSlot);
+                if (!move.Ok)
+                {
+                    // ChooseRondelSlot only offers legal, affordable slots; a rejection is a bug in the selection.
+                    throw new InvalidOperationException($"Bot {controller.BotName} chose an illegal rondel move for {nation} to slot {targetSlot}: {move.Error}");
+                }
+
+                await SaveChangesAsync(ctx);
+                await BroadcastGameUpdatedAsync(gameId);
+
+                if (move.SwissBankForcedStop || game.IsInvestorTurn)
+                {
+                    shouldPause = true;
+                }
             }
 
-            await SaveChangesAsync(ctx);
-            await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
-
-            if (move.SwissBankForcedStop)
+            if (shouldPause)
             {
-                return; // PAUSE bot turn until the Swiss Bank responders answer
-            }
-
-            if (game.IsInvestorTurn)
-            {
-                // Pause Bot turn until Investor Phase resolves
+                // PAUSE bot turn until Swiss Bank responders or Investor Phase resolves
                 return;
             }
 
-            if (!SkipDelays) await Task.Delay(BotDelayMs);
+            await DelayTurnStepAsync();
 
             // Reload game state since we might have waited
             game = await ReloadGameAsync(ctx, game);
-            if (game == null) return;
+            if (game == null || game.Status != GameStatus.InProgress || game.IsPaused) return;
             nationState = game.NationStates.First(ns => ns.Nation == nation);
+            if (nationState.ControllerId == null) return;
             controller = game.Players.First(p => p.Id == nationState.ControllerId);
+            if (!controller.IsBot) return;
         }
         else
         {
@@ -332,56 +443,75 @@ public class BotService
         }
 
         // Step 2: Execute rondel action
+        int actionCountBeforeSlot;
+        bool shouldEndTurn;
+        bool slotActionWasLogged;
 
-        // Watched so the pause below can be skipped when the slot logged nothing worth reading.
-        int actionCountBeforeSlot = game.Actions.Count;
-
-        switch (targetSlot)
+        bool lockSlot = ctx != null && !RondelData.IsManeuverSlot(targetSlot);
+        using (lockSlot ? await _gameLocks.AcquireAsync(gameId) : null)
         {
-            case RondelData.TaxationSlot: await BotTaxation(ctx, game, nationState, controller); break;
-            case RondelData.FactorySlot: await BotBuildFactory(ctx, game, nationState, controller); break;
-            case RondelData.ProductionSlot1:
-            case RondelData.ProductionSlot2: await BotProduction(ctx, game, nationState); break;
-            case RondelData.ManeuverSlot1:
-            case RondelData.ManeuverSlot2: await BotManeuver(ctx, game, nationState, controller); break;
-            case RondelData.ImportSlot: await BotImport(ctx, game, nationState); break;
-            case RondelData.InvestorSlot: break; // Investor handled separately
+            if (lockSlot)
+            {
+                game = await ReloadGameAsync(ctx, game);
+                if (game == null || game.Status != GameStatus.InProgress || game.IsPaused) return;
+                nationState = game.NationStates.First(ns => ns.Nation == nation);
+                if (nationState.ControllerId == null) return;
+                controller = game.Players.First(p => p.Id == nationState.ControllerId);
+                if (!controller.IsBot) return;
+            }
+
+            // Watched so the pause below can be skipped when the slot logged nothing worth reading.
+            actionCountBeforeSlot = game.Actions.Count;
+
+            switch (targetSlot)
+            {
+                case RondelData.TaxationSlot: await BotTaxation(ctx, game, nationState, controller); break;
+                case RondelData.FactorySlot: await BotBuildFactory(ctx, game, nationState, controller); break;
+                case RondelData.ProductionSlot1:
+                case RondelData.ProductionSlot2: await BotProduction(ctx, game, nationState); break;
+                case RondelData.ManeuverSlot1:
+                case RondelData.ManeuverSlot2: await BotManeuver(ctx, game, nationState, controller); break;
+                case RondelData.ImportSlot: await BotImport(ctx, game, nationState); break;
+                case RondelData.InvestorSlot: break; // Investor handled separately
+            }
+
+            await SaveChangesAsync(ctx);
+            await BroadcastGameUpdatedAsync(gameId);
+
+            // If not taxation (which auto-advances), not in maneuver, and not mid-Import/Build decision, end turn
+            bool importPending = targetSlot == RondelData.ImportSlot && !nationState.HasImportedThisTurn;
+            bool buildPending = targetSlot == RondelData.FactorySlot && !nationState.HasBuiltThisTurn;
+            slotActionWasLogged = game.Actions.Count > actionCountBeforeSlot;
+            shouldEndTurn = targetSlot != RondelData.TaxationSlot && game.Status == GameStatus.InProgress && game.CurrentManeuverPhase == ManeuverPhase.None && !importPending && !buildPending;
         }
 
-        await SaveChangesAsync(ctx);
-        await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
-
-        // If not taxation (which auto-advances), not in maneuver, and not mid-Import/Build decision, end turn
-        bool importPending = targetSlot == RondelData.ImportSlot && !nationState.HasImportedThisTurn;
-        bool buildPending = targetSlot == RondelData.FactorySlot && !nationState.HasBuiltThisTurn;
-        bool slotActionWasLogged = game.Actions.Count > actionCountBeforeSlot;
-
-        if (targetSlot != RondelData.TaxationSlot && game.Status == GameStatus.InProgress && game.CurrentManeuverPhase == ManeuverPhase.None && !importPending && !buildPending)
+        if (shouldEndTurn)
         {
             // Only wait if there is something on screen to have read. The delay exists to let a viewer
             // take in what the bot just did; with no log entry it is dead time, and it stacked with the
             // post-rondel delay above to make a single silent turn take twice as long as a busy one.
-            if (!SkipDelays && slotActionWasLogged) await Task.Delay(BotDelayMs);
-            game = await ReloadGameAsync(ctx, game);
-            if (game == null) return;
-            nationState = game.NationStates.First(ns => ns.Nation == nation);
+            if (slotActionWasLogged) await DelayTurnStepAsync();
 
-            // Advance turn
-            var endTurn = TurnEngine.EndTurn(ctx, game);
-            if (!endTurn.Ok)
+            using (ctx != null ? await _gameLocks.AcquireAsync(gameId) : null)
             {
-                // The condition above established the turn is finishable; a rejection is a bug in that condition.
-                throw new InvalidOperationException($"Bot {controller.BotName} could not end {nation}'s turn: {endTurn.Error}");
+                game = await ReloadGameAsync(ctx, game);
+                if (game == null || game.Status != GameStatus.InProgress || game.IsPaused) return;
+                nationState = game.NationStates.First(ns => ns.Nation == nation);
+
+                // Advance turn
+                var endTurn = TurnEngine.EndTurn(ctx, game);
+                if (!endTurn.Ok)
+                {
+                    // The condition above established the turn is finishable; a rejection is a bug in that condition.
+                    throw new InvalidOperationException($"Bot {controller.BotName} could not end {nation}'s turn: {endTurn.Error}");
+                }
+                await SaveChangesAsync(ctx);
+                await BroadcastGameUpdatedAsync(gameId);
             }
-            await SaveChangesAsync(ctx);
-            await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
         }
 
         // Check if next turn is also a bot
-        if (!SkipDelays)
-        {
-            await Task.Delay(BotDelayMs);
-        }
+        await DelayTurnStepAsync();
     }
 
     internal int ChooseRondelSlot(Game game, NationState ns, Player controller)
@@ -601,12 +731,16 @@ public class BotService
         }
     }
 
-    private async Task BotUnitActionDelay(ApplicationDbContext? ctx, Game game, int delayMs = 2000)
+    private async Task BotUnitActionDelay(ApplicationDbContext? ctx, Game game, int? delayMs = null)
     {
         if (SkipDelays) return;
+        int effectiveDelayMs = delayMs ?? UnitActionDelayMs;
         if (ctx != null) await SaveChangesAsync(ctx);
-        await _hubContext.Clients.Group(game.Id.ToString()).SendAsync("GameUpdated", game.Id);
-        await Task.Delay(delayMs);
+        await BroadcastGameUpdatedAsync(game.Id);
+        if (effectiveDelayMs > 0)
+        {
+            await Task.Delay(effectiveDelayMs, _stoppingToken);
+        }
     }
 
     // internal, not private, so Tests can drive a single maneuver phase directly (InternalsVisibleTo
@@ -795,7 +929,7 @@ public class BotService
                 ctx.Entry(game).State = EntityState.Modified;
             }
             await SaveChangesAsync(ctx);
-            await _hubContext.Clients.Group(game.Id.ToString()).SendAsync("GameUpdated", game.Id);
+            await BroadcastGameUpdatedAsync(game.Id);
             await _hubContext.Clients.Group(game.Id.ToString()).SendAsync("GameEnded", game.Id);
 
             // Resolve INotificationService to send email
@@ -901,10 +1035,13 @@ public class BotService
         }
 
         await SaveChangesAsync(ctx);
-        await _hubContext.Clients.Group(game.Id.ToString()).SendAsync("GameUpdated", game.Id);
+        await BroadcastGameUpdatedAsync(game.Id);
     }
 
-    public async Task HandleBotBattleResponse(ApplicationDbContext? ctx, Game game)
+    public Task HandleBotBattleResponse(ApplicationDbContext? ctx, Game game)
+        => HandleBotBattleResponse(ctx, game, delayAfter: true);
+
+    private async Task HandleBotBattleResponse(ApplicationDbContext? ctx, Game game, bool delayAfter)
     {
         BattleResponseOutcome? closedOutcome = null;
         foreach (var defNation in game.PendingBattleDefenders.ToList())
@@ -962,10 +1099,10 @@ public class BotService
         }
 
         await SaveChangesAsync(ctx);
-        await _hubContext.Clients.Group(game.Id.ToString()).SendAsync("GameUpdated", game.Id);
-        if (!SkipDelays)
+        await BroadcastGameUpdatedAsync(game.Id);
+        if (delayAfter)
         {
-            await Task.Delay(BotDelayMs);
+            await DelayTurnStepAsync();
         }
     }
 
@@ -991,13 +1128,13 @@ public class BotService
             if (result.MoveResolved)
             {
                 await SaveChangesAsync(ctx);
-                await _hubContext.Clients.Group(game.Id.ToString()).SendAsync("GameUpdated", game.Id);
+                await BroadcastGameUpdatedAsync(game.Id);
                 return;
             }
         }
 
         await SaveChangesAsync(ctx);
-        await _hubContext.Clients.Group(game.Id.ToString()).SendAsync("GameUpdated", game.Id);
+        await BroadcastGameUpdatedAsync(game.Id);
     }
 
     private async Task<Game?> LoadGame(ApplicationDbContext? ctx, Guid gameId)
@@ -1006,6 +1143,12 @@ public class BotService
         return await ctx.LoadGameGraphAsync(gameId);
     }
 
+
+    private async Task BroadcastGameUpdatedAsync(Guid gameId)
+    {
+        _snapshotCache?.Invalidate(gameId);
+        await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
+    }
 
     private async Task SaveChangesAsync(ApplicationDbContext? ctx)
     {

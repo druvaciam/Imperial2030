@@ -144,7 +144,7 @@
   <data name="BotType_Aggressive" xml:space="preserve"><value>Агрэсіўны</value></data>
   <data name="BotType_Friendly" xml:space="preserve"><value>Мірны</value></data>
   <data name="BotType_Greedy" xml:space="preserve"><value>Прагны</value></data>
-  <data name="BotType_RL" xml:space="preserve"><value>RL</value></data>
+  <data name="BotType_RL-Best" xml:space="preserve"><value>RL-Best</value></data>
   <data name="BotType_Random" xml:space="preserve"><value>Выпадковы</value></data>
 
   <!-- Territories: home provinces -->

@@ -1,0 +1,15 @@
+{
+  "mean_margin": -2.41875,
+  "win_rate": 0.53125,
+  "episodes": 160,
+  "timesteps": 9100000,
+  "opponents": [
+    "RL-2",
+    "RL-3",
+    "RL-4",
+    "RL-5",
+    "RL-6",
+    "RL-8",
+    "Default"
+  ]
+}

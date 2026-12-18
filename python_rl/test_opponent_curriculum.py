@@ -13,10 +13,10 @@ class OpponentCurriculumTests(unittest.TestCase):
     def test_rl4_adds_only_earlier_rl_generations(self):
         curriculum = OpponentCurriculum("RL-4")
 
-        self.assertEqual(("RL", "RL-2", "RL-3"), previous_rl_opponents("RL-4"))
+        self.assertEqual(("RL-2", "RL-3"), previous_rl_opponents("RL-4"))
         self.assertNotIn("RL-4", curriculum.opponents_at(1.0))
         self.assertEqual(
-            ("Random", "Default", "Friendly", "Aggressive", "Greedy", "RL", "RL-2", "RL-3"),
+            ("Random", "Default", "Friendly", "Aggressive", "Greedy", "RL-2", "RL-3"),
             curriculum.opponents_at(1.0),
         )
 
@@ -41,15 +41,18 @@ class OpponentCurriculumTests(unittest.TestCase):
             ("Random", "Default", "Friendly", "Aggressive", "Greedy"),
             curriculum.opponents_at(0.74),
         )
-        self.assertEqual("RL", curriculum.opponents_at(0.75)[-1])
-        self.assertEqual("RL-2", curriculum.opponents_at(0.825)[-1])
+        self.assertEqual("RL-2", curriculum.opponents_at(0.75)[-1])
         self.assertEqual("RL-3", curriculum.opponents_at(0.90)[-1])
 
     def test_each_target_excludes_itself_and_future_generations(self):
         self.assertEqual((), previous_rl_opponents("RL"))
-        self.assertEqual(("RL",), previous_rl_opponents("RL-2"))
-        self.assertEqual(("RL", "RL-2"), previous_rl_opponents("rl-3"))
+        self.assertEqual((), previous_rl_opponents("RL-2"))
+        self.assertEqual(("RL-2",), previous_rl_opponents("rl-3"))
         self.assertEqual((), previous_rl_opponents("CustomBot"))
+
+    def test_retired_generations_are_skipped_by_default_for_later_generations(self):
+        self.assertEqual(("RL-2", "RL-3", "RL-4", "RL-5", "RL-6"), previous_rl_opponents("RL-8"))
+        self.assertEqual(("RL-2", "RL-3", "RL-4", "RL-5", "RL-6", "RL-8"), previous_rl_opponents("RL-9"))
 
     def test_progress_is_clamped(self):
         curriculum = OpponentCurriculum("RL-2")
@@ -67,7 +70,7 @@ class SeatWeightTests(unittest.TestCase):
         share = {bot: seats.count(bot) / len(seats) for bot in set(seats)}
         self.assertGreater(share["RL-5"], share["RL-4"])
         self.assertGreater(share["RL-4"], share["RL-3"])
-        self.assertGreater(share["RL-3"], share["RL"])
+        self.assertGreater(share["RL-3"], share["RL-2"])
         self.assertGreater(share["RL-5"] + share["RL-4"], 0.5)
         self.assertEqual(share["Random"], share["Default"])  # heuristics keep equal seats
 

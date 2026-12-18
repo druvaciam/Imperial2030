@@ -10,6 +10,9 @@ public abstract class BotStrategyBase : IBotStrategy
     private const int RedundantNeutralStackScorePenalty = 20;
     private const int StrandedNeutralStayPenalty = 75;
     private const int StrandedExitToObjectiveStagingBonus = 20;
+    private const int UncontrolledOpenNeutralBonus = 100;
+    private const int ContestedNeutralBonus = 75;
+    protected const int MaxPassiveHomeGarrisonPerProvince = 1;
     protected const int OwnHomeIdlePenalty = 50;
     private const double DefaultBaseRondelMoveCostPenalty = 2.0;
 
@@ -220,7 +223,10 @@ public abstract class BotStrategyBase : IBotStrategy
 
         bool isHomeProvince = def != null && def.Nation.HasValue;
         bool uncontrolled = !isHomeProvince && (ts == null || ts.Controller == null || !friendlyNations.Contains(ts.Controller.Value));
-        if (uncontrolled && !hasEnemy) score += 100;
+        if (uncontrolled)
+        {
+            score += hasEnemy ? ContestedNeutralBonus : UncontrolledOpenNeutralBonus;
+        }
 
         bool notFriendlyHome = def?.Nation == null || !friendlyNations.Contains(def.Nation.Value);
         if (notFriendlyHome)
@@ -277,7 +283,11 @@ public abstract class BotStrategyBase : IBotStrategy
             StringComparison.OrdinalIgnoreCase);
         int defendersAfterMove = homeDefense.FriendlyArmyDefenders + (moverAlreadyDefendsDestination ? 0 : 1);
 
-        return (homeDefense.LandThreat > 0 && defendersAfterMove <= homeDefense.LandThreat)
+        int targetLandGarrison = homeDefense.ThreateningArmyOccupiers > 0
+            ? homeDefense.LandThreat
+            : Math.Min(homeDefense.LandThreat, MaxPassiveHomeGarrisonPerProvince);
+
+        return (targetLandGarrison > 0 && defendersAfterMove <= targetLandGarrison)
             || (homeDefense.AdjacentEnemyFleets > 0 && defendersAfterMove <= 1);
     }
 

@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
 using System.Text;
@@ -34,13 +35,36 @@ if (OperatingSystem.IsWindows())
 
 builder.Services.AddControllersWithViews();
 builder.Services.AddRazorPages();
-builder.Services.AddSignalR();
+var redisOptions = Imperial2030.Server.Configuration.RedisOptions.FromConfiguration(builder.Configuration);
+builder.Services.AddSingleton(redisOptions);
+var signalRBuilder = builder.Services.AddSignalR();
+if (redisOptions.IsEnabled)
+{
+    var redisConfig = StackExchange.Redis.ConfigurationOptions.Parse(redisOptions.ConnectionString!);
+    redisConfig.AbortOnConnectFail = false;
+    var redisMux = StackExchange.Redis.ConnectionMultiplexer.Connect(redisConfig);
+    builder.Services.AddSingleton<StackExchange.Redis.IConnectionMultiplexer>(redisMux);
+
+    signalRBuilder.AddStackExchangeRedis(redisOptions.ConnectionString!, options =>
+    {
+        options.Configuration.ChannelPrefix = StackExchange.Redis.RedisChannel.Literal($"{redisOptions.ChannelPrefix}:signalr:");
+        options.Configuration.AbortOnConnectFail = false;
+    });
+
+    builder.Services.AddDataProtection()
+        .SetApplicationName("Imperial2030")
+        .PersistKeysToStackExchangeRedis(redisMux, $"{redisOptions.ChannelPrefix}:dp-keys");
+}
+var observerLimits = Imperial2030.Server.Configuration.ObserverLimits.FromConfiguration(builder.Configuration);
+builder.Services.AddSingleton(observerLimits);
 builder.Services.AddSingleton<Imperial2030.Server.Services.PresenceTracker>();
 builder.Services.AddSingleton<Imperial2030.Server.Services.Bots.IBotStrategy, Imperial2030.Server.Services.Bots.Strategies.DefaultBotStrategy>();
 builder.Services.AddSingleton<Imperial2030.Server.Services.Bots.IBotStrategy, Imperial2030.Server.Services.Bots.Strategies.AggressiveBotStrategy>();
 builder.Services.AddSingleton<Imperial2030.Server.Services.Bots.IBotStrategy, Imperial2030.Server.Services.Bots.Strategies.FriendlyBotStrategy>();
 builder.Services.AddSingleton<Imperial2030.Server.Services.Bots.IBotStrategy, Imperial2030.Server.Services.Bots.Strategies.GreedyBotStrategy>();
 builder.Services.AddSingleton<Imperial2030.Server.Services.Bots.IBotStrategy, Imperial2030.Server.Services.Bots.Strategies.RandomBotStrategy>();
+var botTimingOptions = Imperial2030.Server.Configuration.BotTimingOptions.FromConfiguration(builder.Configuration);
+builder.Services.AddSingleton(botTimingOptions);
 builder.Services.AddSingleton<Imperial2030.Server.Services.BotService>();
 builder.Services.AddScoped<Imperial2030.Server.Services.GameReplayService>();
 // Caps are bound from configuration so an operator can retune them (or open them back up) with an
@@ -148,6 +172,23 @@ builder.Services.AddSingleton<Imperial2030.Server.Services.UserExistenceCache>()
 // Scans the deployment directory for exported .onnx bot models exactly once, instead of on every
 // AddBot and every anonymous hit on the available-bots endpoint.
 builder.Services.AddSingleton<Imperial2030.Server.Services.BotTypeCatalog>();
+
+// Serializes concurrent mutating requests targeting the same gameId (lobby joins, battle responses, bot turns).
+// Uses distributed Redis locks when Redis:ConnectionString is configured, or fast in-process locks on single-node hosts.
+if (redisOptions.IsEnabled)
+{
+    builder.Services.AddSingleton<Imperial2030.Server.Services.IGameLockManager, Imperial2030.Server.Services.RedisGameLockManager>();
+    builder.Services.AddSingleton<Imperial2030.Server.Services.ISnapshotInvalidationBus, Imperial2030.Server.Services.RedisSnapshotInvalidationBus>();
+}
+else
+{
+    builder.Services.AddSingleton<Imperial2030.Server.Services.GameLockManager>();
+    builder.Services.AddSingleton<Imperial2030.Server.Services.IGameLockManager>(sp =>
+        sp.GetRequiredService<Imperial2030.Server.Services.GameLockManager>());
+}
+
+// Caches caller-neutral game board snapshots + recent action tails for GET /api/games/{id}, invalidated on every write.
+builder.Services.AddSingleton<Imperial2030.Server.Services.GameSnapshotCache>();
 
 builder.Services.AddAuthentication(options =>
 {
@@ -288,6 +329,7 @@ app.UseAuthentication();
 app.UseAuthorization();
 
 
+app.MapGet("/health", () => Results.Ok(new { status = "ok" })).AllowAnonymous();
 app.MapRazorPages();
 app.MapControllers();
 app.MapHub<Imperial2030.Server.Hubs.GameHub>("/gamehub");
@@ -295,9 +337,27 @@ app.MapFallbackToFile("index.html");
 
 using (var scope = app.Services.CreateScope())
 {
+    var startupLogger = scope.ServiceProvider.GetRequiredService<ILogger<Program>>();
+    startupLogger.LogInformation(
+        "Observer limits configured: {MaxPerGame}/game, {MaxTotal} total (detected {Cpus} vCPU, {MemMiB} MiB RAM)",
+        observerLimits.MaxObserversPerGame,
+        observerLimits.MaxTotalObservers,
+        observerLimits.DetectedProcessorCount,
+        observerLimits.DetectedAvailableMemoryMiB);
+    startupLogger.LogInformation(
+        "Bot timing configured: TurnDelayMs={TurnDelayMs}, UnitActionDelayMs={UnitActionDelayMs}",
+        botTimingOptions.TurnDelayMs,
+        botTimingOptions.UnitActionDelayMs);
+    if (redisOptions.IsEnabled)
+    {
+        startupLogger.LogInformation(
+            "Redis multi-instance backplane enabled (prefix={Prefix}): SignalR, distributed game locks, snapshot cache invalidation, DataProtection.",
+            redisOptions.ChannelPrefix);
+    }
+
     await Imperial2030.Server.Data.StartupMaintenance.RunAsync(
         scope.ServiceProvider,
-        scope.ServiceProvider.GetRequiredService<ILogger<Program>>());
+        startupLogger);
 }
 
 app.Run();

@@ -39,39 +39,21 @@ Because the C# server requires native execution for low latency and zero depende
 1. **Run the Export Script**: In the `python_rl` directory, execute the export script. This script loads the trained `.zip` model and `.pkl` statistics, and traces the PyTorch neural network into an ONNX graph.
    ```bash
    cd python_rl
-   python export_onnx.py --bot-type RL
+   python export_onnx.py --bot-type RL-9
    ```
-   This will generate three files:
-   - `RL.onnx`: The ONNX neural network graph structure.
-   - `RL.onnx.data`: The external neural network weights (generated because the model is large/uses specific opsets).
+   This will generate two files:
+   - `RL-9.onnx`: The ONNX neural network graph structure.
+   - `RL-9.onnx.data`: The external neural network weights (generated because the model is large/uses specific opsets).
 
 2. **Copy the Artifacts to the C# Server**:
    Copy the generated files from `python_rl` into the `Server` directory:
    ```bash
-   cp python_rl/RL.onnx Server/
-   cp python_rl/RL.onnx.data Server/
+   cp python_rl/RL-9.onnx Server/
+   cp python_rl/RL-9.onnx.data Server/
    ```
 
 3. **Verify the C# Project**:
-   Ensure that these files are configured to be copied to the output directory in `Imperial2030.Server.csproj`. *Note: we preserve the legacy `imperial_ppo_bot.onnx` logic for older models, but new models use the exact `--bot-type` name you provided!*
-   ```xml
-   <ItemGroup>
-     <!-- Legacy RL Model -->
-     <Content Include="imperial_ppo_bot.onnx">
-       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-     </Content>
-     <Content Include="imperial_ppo_bot.onnx.data">
-       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-     </Content>
-     <!-- New RL Models (e.g. RL, RL-2) -->
-     <Content Include="RL-2.onnx">
-       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-     </Content>
-     <Content Include="RL-2.onnx.data">
-       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-     </Content>
-   </ItemGroup>
-   ```
+   `Imperial2030.Server.csproj` automatically copies all `*.onnx` and `*.onnx.data` files in `Server/` to the output directory (`PreserveNewest`). `BotTypeCatalog` discovers versioned `RL-*.onnx` models at startup and exposes `RL-Best` (currently mapped to `RL-9.onnx`). If an existing game references a removed/missing `RL` or `RL-*` model, `RLBotStrategy` automatically falls back to `RL-Best`.
 
 ## 3. Native C# Execution
 

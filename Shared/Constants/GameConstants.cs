@@ -13,6 +13,10 @@ public static class GameConstants
     // has to truncate to fit) can't drift out of sync with the column and start failing inserts.
     public const int MaxGameNameLength = 50;
 
+    // Imperial-2030-Rules.pdf p.4: "2 to 6 players" (6 nation flag cards).
+    public const int MinPlayers = 2;
+    public const int MaxPlayers = 6;
+
     // A nation reaching this many power points ends the game immediately (Imperial 2030 rules, "Object of
     // the Game / End of the Game"), and it is also the top of the scoring track, so power is clamped here.
     public const int MaxPowerPoints = 25;
@@ -54,7 +58,7 @@ public static class GameConstants
     /// </summary>
     public const string NotGuestPolicy = "NotGuest";
 
-    // Lobby pagination bounds. DefaultLobbyPageSize (24) divides evenly across the 1-, 2-, and 3-column
+    // Lobby pagination bounds. DefaultLobbyPageSize (24) divides evenly across the 1-, 2-, 3-, and 4-column
     // Bootstrap card grids in Lobby.razor so full pages never leave a ragged trailing row.
     public const int DefaultLobbyPageSize = 24;
     public const int MaxLobbyPageSize = 100;
@@ -62,4 +66,14 @@ public static class GameConstants
     // Bounded length for Game.Status (stored via enum-to-string conversion). SQL Server refuses to index
     // nvarchar(max) columns, so bounding the column enables the (Status, CreatedAt) composite index.
     public const int MaxGameStatusLength = 32;
+
+    // Structured HubException prefixes returned by GameHub.JoinGameGroup when hardware-scaled
+    // live-spectator limits are reached, parsed by GameRoom.razor for localized user feedback.
+    public const string ObserverLimitGamePrefix = "OBSERVER_LIMIT_GAME:";
+    public const string ObserverLimitServerPrefix = "OBSERVER_LIMIT_SERVER:";
+
+    // Bot-type alias pointing to the server's currently designated strongest RL ONNX model
+    // (selected by default in the game lobby UI and used as a fallback when an in-progress
+    // game references an RL model no longer present on the server).
+    public const string BestRlBotType = "RL-Best";
 }
