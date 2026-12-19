@@ -1714,12 +1714,25 @@
         return null;
     }
 
+    [Parameter] public int VisualResetToken { get; set; }
+    private int _lastVisualResetToken;
+
     private List<RecentBattle> recentBattles = new();
     private List<RecentFactoryDestruction> recentFactoryDestructions = new();
     private List<Unit> previousUnits = new();
 
     protected override void OnParametersSet()
     {
+        if (VisualResetToken != _lastVisualResetToken)
+        {
+            _lastVisualResetToken = VisualResetToken;
+            recentMoves.Clear();
+            recentBattles.Clear();
+            recentFactoryDestructions.Clear();
+            previousUnits.Clear();
+            selectedUnitId = null;
+            validDestinations.Clear();
+        }
         if (Game != null && Game.Units != null)
         {
             if (previousUnits.Count > 0)

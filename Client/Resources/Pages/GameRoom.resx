@@ -57,6 +57,7 @@
   <data name="Players_Vp" xml:space="preserve"><value>{0} VP</value></data>
   <data name="Players_RemoveBot" xml:space="preserve"><value>Remove bot</value></data>
   <data name="Players_InvestorCard" xml:space="preserve"><value>INVESTOR CARD</value></data>
+  <data name="Players_Winner" xml:space="preserve"><value>WINNER</value></data>
 
   <!-- Investor panel -->
   <data name="Investor_Title" xml:space="preserve"><value>Investor Phase</value></data>
@@ -209,4 +210,6 @@
   <data name="Replay_Slower" xml:space="preserve"><value>Slower</value></data>
   <data name="Replay_Faster" xml:space="preserve"><value>Faster</value></data>
   <data name="Replay_SpeedMultiplier" xml:space="preserve"><value>{0}×</value></data>
+  <data name="Replay_ActionLabel" xml:space="preserve"><value>Action</value></data>
+  <data name="Replay_JumpToAction" xml:space="preserve"><value>Jump to action number</value></data>
 </root>

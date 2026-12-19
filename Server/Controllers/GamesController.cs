@@ -913,6 +913,19 @@ public class GamesController : ControllerBase
         return Ok();
     }
 
+    /// <summary>
+    /// Jumps a replay session directly to the requested 0-based action index (clamped server-side to
+    /// the session's action range) and returns the index actually applied once its snapshot is ready.
+    /// </summary>
+    [HttpPost("replay/{replaySessionId}/seek")]
+    [AllowAnonymous]
+    public async Task<IActionResult> SeekReplay(Guid replaySessionId, [FromQuery] int actionIndex, [FromServices] Imperial2030.Server.Services.ReplaySessionManager replaySessionManager)
+    {
+        var applied = await replaySessionManager.SeekAsync(replaySessionId, actionIndex);
+        if (applied == null) return NotFound();
+        return Ok(new { ActionIndex = applied.Value });
+    }
+
     [HttpPost("replay/{replaySessionId}/stop")]
     [AllowAnonymous]
     public async Task<IActionResult> StopReplay(Guid replaySessionId, [FromServices] Imperial2030.Server.Services.ReplaySessionManager replaySessionManager)

@@ -13,6 +13,7 @@ public class ReplaySession
 {
     public required Guid Id { get; init; }
     public required Guid SourceGameId { get; init; }
+    public string SourceGameName { get; init; } = "Replay";
     public required Guid ReplayGameId { get; init; }
     public required ApplicationDbContext Context { get; set; }
     public required List<GameActionDto> Actions { get; init; }
@@ -27,11 +28,18 @@ public class ReplaySession
 
     public bool IsPaused { get; set; }
     public bool IsComplete { get; set; }
+    public bool IsStopped { get; set; }
     public string? ErrorMessage { get; set; }
     public GameDetailDto? LatestSnapshot { get; set; }
     public CancellationTokenSource Cts { get; set; } = new();
     public Task? LoopTask { get; set; }
     public DateTime LastAccessedUtc { get; set; } = DateTime.UtcNow;
+
+    /// <summary>
+    /// Serializes lifecycle transitions (Seek, Reset, Stop) on this session so two concurrent requests
+    /// cannot interleave stopping the background loop and disposing/re-seeding the InMemory DbContext.
+    /// </summary>
+    internal SemaphoreSlim LifecycleLock { get; } = new(1, 1);
 
     /// <summary>
     /// Who asked for this session, for per-caller admission accounting. Opaque to this class — the
@@ -80,6 +88,12 @@ public class ReplaySessionManager : IDisposable
 
     // How often the loop re-checks a paused session for resumption.
     private const int PauseCheckMs = 200;
+
+    // Fast-forwarded actions during SeekAsync execute within milliseconds and would otherwise all carry
+    // fresh UtcNow timestamps, causing GameMap's 11-second recent-action lookback to draw every
+    // historical move arrow and battle at once. Backdating them keeps OrderIndex intact while keeping
+    // the jumped-to snapshot visually clean.
+    private static readonly TimeSpan FastForwardActionBackdate = TimeSpan.FromHours(1);
 
     // How long a session may go untouched before it's evicted. StopAsync (the viewer clicking "Exit Replay",
     // or GameRoom.razor's DisposeAsync on navigating away) is only ever best-effort: a closed laptop, a
@@ -248,6 +262,7 @@ public class ReplaySessionManager : IDisposable
             {
                 Id = replaySessionId,
                 SourceGameId = sourceGame.Id,
+                SourceGameName = sourceGame.Name,
                 ReplayGameId = replayGameId,
                 Context = replayContext,
                 Actions = orderedActions,
@@ -297,6 +312,97 @@ public class ReplaySessionManager : IDisposable
     {
         if (!_sessions.TryGetValue(replaySessionId, out var session)) return false;
 
+        await session.LifecycleLock.WaitAsync();
+        try
+        {
+            if (session.IsStopped) return false;
+            session.LastAccessedUtc = DateTime.UtcNow;
+
+            await RestartContextAsync(session);
+
+            // session.PacingMs is deliberately left alone: Reset restarts the playback, not the viewer's
+            // chosen speed.
+            session.CurrentActionIndex = -1;
+            session.IsPaused = false;
+            session.IsComplete = false;
+            session.ErrorMessage = null;
+            session.LatestSnapshot = null;
+            session.Cts = new CancellationTokenSource();
+
+            session.LoopTask = RunReplayLoopAsync(session);
+            return true;
+        }
+        finally
+        {
+            session.LifecycleLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Jumps a replay session directly to <paramref name="targetActionIndex"/> (0-based, clamped to
+    /// <c>[0, Actions.Count - 1]</c>), returning the clamped index once the board snapshot at that action
+    /// is captured, or <c>null</c> when the session does not exist.
+    ///
+    /// Preserves <see cref="ReplaySession.PacingMs"/>. If the session was paused or already complete,
+    /// it stays paused at the target action (unless seeking to the final action, which completes); if
+    /// it was actively playing, playback continues from the target action.
+    /// </summary>
+    public async Task<int?> SeekAsync(Guid replaySessionId, int targetActionIndex)
+    {
+        if (!_sessions.TryGetValue(replaySessionId, out var session)) return null;
+
+        await session.LifecycleLock.WaitAsync();
+        try
+        {
+            if (session.IsStopped) return null;
+            session.LastAccessedUtc = DateTime.UtcNow;
+
+            if (session.Actions.Count == 0) return 0;
+
+            int clamped = Math.Clamp(targetActionIndex, 0, session.Actions.Count - 1);
+            bool stayPaused = (session.IsPaused || session.IsComplete) && clamped < session.Actions.Count - 1;
+
+            await RestartContextAsync(session);
+
+            session.CurrentActionIndex = -1;
+            session.IsPaused = stayPaused;
+            session.IsComplete = false;
+            session.ErrorMessage = null;
+            session.LatestSnapshot = null;
+            session.Cts = new CancellationTokenSource();
+
+            var seekReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            session.LoopTask = RunReplayLoopAsync(session, seekTargetIndex: clamped, seekReady: seekReady);
+
+            await seekReady.Task;
+            return clamped;
+        }
+        finally
+        {
+            session.LifecycleLock.Release();
+        }
+    }
+
+    public async Task<bool> StopAsync(Guid replaySessionId)
+    {
+        if (!_sessions.TryRemove(replaySessionId, out var session)) return false;
+
+        await session.LifecycleLock.WaitAsync();
+        try
+        {
+            session.IsStopped = true;
+            await StopLoopAsync(session);
+            session.Context.Dispose();
+            return true;
+        }
+        finally
+        {
+            session.LifecycleLock.Release();
+        }
+    }
+
+    private async Task RestartContextAsync(ReplaySession session)
+    {
         await StopLoopAsync(session);
         session.Context.Dispose();
 
@@ -306,27 +412,7 @@ public class ReplaySessionManager : IDisposable
         // A fresh InMemory store name — reusing the old one could resurrect stale data if disposal hasn't
         // fully released it yet.
         session.Context = CreateInMemoryContext(Guid.NewGuid());
-        await SeedGameAsync(session.Context, session.ReplayGameId, "Replay", setupMeta);
-
-        // session.PacingMs is deliberately left alone: Reset restarts the playback, not the viewer's
-        // chosen speed.
-        session.CurrentActionIndex = -1;
-        session.IsPaused = false;
-        session.IsComplete = false;
-        session.ErrorMessage = null;
-        session.LatestSnapshot = null;
-        session.Cts = new CancellationTokenSource();
-
-        session.LoopTask = RunReplayLoopAsync(session);
-        return true;
-    }
-
-    public async Task<bool> StopAsync(Guid replaySessionId)
-    {
-        if (!_sessions.TryRemove(replaySessionId, out var session)) return false;
-        await StopLoopAsync(session);
-        session.Context.Dispose();
-        return true;
+        await SeedGameAsync(session.Context, session.ReplayGameId, session.SourceGameName, setupMeta);
     }
 
     private static ApplicationDbContext CreateInMemoryContext(Guid uniqueSeed)
@@ -362,10 +448,11 @@ public class ReplaySessionManager : IDisposable
         }
     }
 
-    private async Task RunReplayLoopAsync(ReplaySession session)
+    private async Task RunReplayLoopAsync(ReplaySession session, int? seekTargetIndex = null, TaskCompletionSource<bool>? seekReady = null)
     {
         var replayService = new GameReplayService();
         var token = session.Cts.Token;
+        int lastActionIndex = session.Actions.Count - 1;
 
         try
         {
@@ -375,6 +462,41 @@ public class ReplaySessionManager : IDisposable
                 {
                     token.ThrowIfCancellationRequested();
                     session.CurrentActionIndex = index;
+
+                    // Fast-forwarding to a sought action: skip intermediate snapshot captures and pacing
+                    // delays so jumping hundreds of actions completes in a fraction of a second.
+                    if (seekTargetIndex.HasValue && index < seekTargetIndex.Value)
+                    {
+                        return;
+                    }
+
+                    // Landing directly on the sought target: always capture a snapshot (even when the
+                    // target action itself is informational/skipped), unblock SeekAsync once ready, and
+                    // honor paused vs playing state without delaying a paused viewer on resume.
+                    if (seekTargetIndex.HasValue && index == seekTargetIndex.Value)
+                    {
+                        seekTargetIndex = null;
+                        await BackdateFastForwardedActionsAsync(session);
+                        await CaptureSnapshotAsync(session);
+
+                        // When seeking to the final action, let ReplayActionsAsync return so IsComplete
+                        // is marked before unblocking SeekAsync.
+                        if (index >= lastActionIndex)
+                        {
+                            return;
+                        }
+
+                        seekReady?.TrySetResult(true);
+                        if (session.IsPaused)
+                        {
+                            await WaitWhilePausedAsync(session, token);
+                        }
+                        else
+                        {
+                            await WaitForNextStepAsync(session, token);
+                        }
+                        return;
+                    }
 
                     // Skipped entries (JoinGame/LeaveGame/StartGame/Investor/InvestorBonus, and a derived
                     // Battle/FlagPlacement the replayed move already produced) are purely
@@ -390,6 +512,7 @@ public class ReplaySessionManager : IDisposable
                 });
 
             session.IsComplete = true;
+            session.IsPaused = false;
             if (!result.Success)
             {
                 session.ErrorMessage = $"Replay stopped at action #{result.FailedActionOrderIndex} ({result.FailedActionType}): {result.ErrorMessage}";
@@ -402,12 +525,24 @@ public class ReplaySessionManager : IDisposable
         }
         catch (OperationCanceledException)
         {
-            // Expected: Stop/Reset cancels the token deliberately.
+            // Expected: Stop/Reset/Seek cancels the token deliberately.
         }
         catch (Exception ex)
         {
             session.ErrorMessage = ex.Message;
             _logger.LogError(ex, "[ReplaySession {Id}] Replay loop failed", session.Id);
+        }
+        finally
+        {
+            seekReady?.TrySetResult(true);
+        }
+    }
+
+    private static async Task WaitWhilePausedAsync(ReplaySession session, CancellationToken token)
+    {
+        while (session.IsPaused)
+        {
+            await Task.Delay(PauseCheckMs, token);
         }
     }
 
@@ -437,6 +572,19 @@ public class ReplaySessionManager : IDisposable
         {
             await Task.Delay(PauseCheckMs, token);
         }
+    }
+
+    private static async Task BackdateFastForwardedActionsAsync(ReplaySession session)
+    {
+        var backdatedUtc = DateTime.UtcNow - FastForwardActionBackdate;
+        var logged = await session.Context.GameActions
+            .Where(a => a.GameId == session.ReplayGameId)
+            .ToListAsync();
+        foreach (var action in logged)
+        {
+            action.Timestamp = backdatedUtc;
+        }
+        await session.Context.SaveChangesAsync();
     }
 
     private static async Task CaptureSnapshotAsync(ReplaySession session)
