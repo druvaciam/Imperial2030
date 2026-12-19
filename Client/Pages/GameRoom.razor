@@ -161,13 +161,22 @@ else
                                 </span>
                     }
                     </div>
+                    @{
+                        var winnerPlayerId = GetWinnerPlayerId();
+                    }
                     <ul class="list-group list-group-flush bg-transparent">
                     @foreach (var player in game.Players.OrderBy(p => p.Id))
                     {
-                                <li class="list-group-item bg-transparent text-white d-flex flex-column @(IsPlayerActive(player) ? "active-player-highlight" : (game.InvestorCardHolderId == player.Id ? "" : "px-0")) @(game.InvestorCardHolderId == player.Id ? "border border-info rounded my-2 p-2" : "")" style="@(game.InvestorCardHolderId == player.Id ? "border-width: 2px !important;" : "")">
+                                bool isWinner = winnerPlayerId.HasValue && winnerPlayerId.Value == player.Id;
+                                bool hasInvestorCard = game.InvestorCardHolderId == player.Id;
+                                <li class="list-group-item bg-transparent text-white d-flex flex-column @(isWinner ? "winner-player-highlight rounded my-2 p-2" : (IsPlayerActive(player) ? "active-player-highlight" : (hasInvestorCard ? "" : "px-0"))) @(!isWinner && hasInvestorCard ? "border border-info rounded my-2 p-2" : "")" style="@(!isWinner && hasInvestorCard ? "border-width: 2px !important;" : "")">
                                     <div class="d-flex justify-content-between align-items-center w-100">
                                         <span class="d-flex align-items-center gap-1 flex-grow-1" style="min-width: 0; padding-right: 4px;">
-                                @if (player.IsBot)
+                                @if (isWinner)
+                                {
+                                                <span class="flex-shrink-0" title="@L["Players_Winner"]">👑</span>
+                                }
+                                else if (player.IsBot)
                                 {
                                                 <span class="flex-shrink-0" title="@L["Players_BotPlayer"]">🤖</span>
                                 }
@@ -177,7 +186,7 @@ else
                                                       style="width: 10px; height: 10px; background-color: @(player.IsOnline ? (player.IsActiveInGame ? "#28a745" : "#ffc107") : "#dc3545");"
                                                       title="@(player.IsOnline ? (player.IsActiveInGame ? L["Players_InGame"].Value : L["Players_Online"].Value) : L["Players_Offline"].Value)"></span>
                                 }
-                                        <span class="text-truncate" style="font-size: 0.85em;" title="@player.UserName">@player.UserName</span>
+                                        <span class="text-truncate @(isWinner ? "fw-bold text-warning" : "")" style="font-size: 0.85em;" title="@player.UserName">@player.UserName</span>
                                         <span class="ms-1 flex-shrink-0 fw-bold" style="font-size: 0.85em; white-space: nowrap; color: #ced4da;" title="@L["Players_ControlledNations"]">@GetPlayerControlledNationsString(player)</span>
                                     </span>
                                     <div class="d-flex align-items-center justify-content-end gap-1 flex-shrink-0">
@@ -197,7 +206,13 @@ else
                                 }
                                     </div>
                                     </div>
-                                    @if (game.InvestorCardHolderId == player.Id)
+                                    @if (isWinner)
+                                    {
+                                        <div class="w-100 mt-2 text-center fw-bold winner-player-banner">
+                                            👑 @L["Players_Winner"]
+                                        </div>
+                                    }
+                                    @if (hasInvestorCard)
                                     {
                                         <div class="w-100 mt-2 text-center text-info fw-bold" style="background-color: rgba(23, 162, 184, 0.1); padding: 2px 0; border-radius: 4px; font-size: 0.85em; letter-spacing: 1px;">
                                             @L["Players_InvestorCard"]
@@ -581,10 +596,47 @@ else
                 <div class="turn-alert-overlay" style="background: linear-gradient(135deg, rgba(155, 89, 182, 0.95) 0%, rgba(108, 52, 131, 0.95) 100%); --alert-color: rgba(155, 89, 182, 0.95);">
                     <div class="alert-content">
                         <h3><i class="bi bi-film me-2"></i>@L["Replay_Banner"]</h3>
-                        <small>
+                        <small class="replay-banner-progress">
                             @if (replayState != null)
                             {
-                                @L["Replay_Progress", replayState.CurrentActionIndex + 1, replayState.TotalActions, replayState.IsPaused ? L["Replay_Paused"].Value : replayState.IsComplete ? L["Replay_Complete"].Value : ""]
+                                <span>@L["Replay_ActionLabel"]</span>
+                                <form class="replay-jump-form" @onsubmit="SeekReplayToInputAsync" @onsubmit:preventDefault>
+                                    <input type="text"
+                                           inputmode="numeric"
+                                           class="replay-jump-input"
+                                           aria-label="@L["Replay_JumpToAction"]"
+                                           title="@L["Replay_JumpToAction"]"
+                                           value="@DisplayedReplayJumpText"
+                                           disabled="@isSeekingReplay"
+                                           @onfocus="BeginEditingReplayJump"
+                                           @oninput="OnReplayJumpInput"
+                                           @onblur="EndEditingReplayJump"
+                                           @onkeydown="OnReplayJumpKeyDown" />
+                                    <span class="replay-jump-total">/ @replayState.TotalActions</span>
+                                    <button type="submit"
+                                            class="replay-jump-btn"
+                                            title="@L["Replay_JumpToAction"]"
+                                            aria-label="@L["Replay_JumpToAction"]"
+                                            disabled="@isSeekingReplay"
+                                            @onmousedown:preventDefault>
+                                        @if (isSeekingReplay)
+                                        {
+                                            <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+                                        }
+                                        else
+                                        {
+                                            <i class="bi bi-arrow-return-left"></i>
+                                        }
+                                    </button>
+                                </form>
+                                @if (replayState.IsPaused)
+                                {
+                                    <span>@L["Replay_Paused"]</span>
+                                }
+                                else if (replayState.IsComplete)
+                                {
+                                    <span>@L["Replay_Complete"]</span>
+                                }
                             }
                             else
                             {
@@ -664,13 +716,13 @@ else
                             </div>
                         </div>
                     }
-                              <GameMap @ref="gameMap" Game="@game" IsMyTurn="@IsMyTurn()" IsObserver="@(MyPlayer == null)" ShowToastAction="OnShowToastAction" NewUnitIds="@(_newUnitTimestamps.Keys.ToHashSet())" NewFactoryIds="@(_newFactoryTimestamps.Keys.ToHashSet())" PowerBlinkNations="@(_nationPowerChanges.Keys.ToHashSet())" TaxBlinkNations="@(_nationTaxChanges.Keys.ToHashSet())" />
+                              <GameMap @ref="gameMap" Game="@game" IsMyTurn="@IsMyTurn()" IsObserver="@(MyPlayer == null)" ShowToastAction="OnShowToastAction" NewUnitIds="@(_newUnitTimestamps.Keys.ToHashSet())" NewFactoryIds="@(_newFactoryTimestamps.Keys.ToHashSet())" PowerBlinkNations="@(_nationPowerChanges.Keys.ToHashSet())" TaxBlinkNations="@(_nationTaxChanges.Keys.ToHashSet())" VisualResetToken="@_mapVisualResetToken" />
                           </div>
             }
             else if (game.Status == GameStatus.Finished)
             {
                          <div style="position: relative; width: 100%; height: 100%;">
-                             <GameMap Game="@game" IsMyTurn="@false" IsObserver="@(MyPlayer == null)" NewUnitIds="@(_newUnitTimestamps.Keys.ToHashSet())" NewFactoryIds="@(_newFactoryTimestamps.Keys.ToHashSet())" PowerBlinkNations="@(_nationPowerChanges.Keys.ToHashSet())" TaxBlinkNations="@(_nationTaxChanges.Keys.ToHashSet())" />
+                             <GameMap Game="@game" IsMyTurn="@false" IsObserver="@(MyPlayer == null)" NewUnitIds="@(_newUnitTimestamps.Keys.ToHashSet())" NewFactoryIds="@(_newFactoryTimestamps.Keys.ToHashSet())" PowerBlinkNations="@(_nationPowerChanges.Keys.ToHashSet())" TaxBlinkNations="@(_nationTaxChanges.Keys.ToHashSet())" VisualResetToken="@_mapVisualResetToken" />
                              @if (showGameOverPopup)
                              {
                                  <div class="game-over-overlay">
@@ -1007,6 +1059,80 @@ else
         align-self: stretch;
         margin: 0 0.15rem;
         background-color: rgba(255, 255, 255, 0.22);
+    }
+
+    /* Inline jump-to-action control inside the purple REPLAY banner */
+    .replay-banner-progress {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.4rem;
+        opacity: 1 !important;
+    }
+
+    .replay-jump-form {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.3rem;
+        margin: 0;
+        pointer-events: auto;
+    }
+
+    .replay-jump-input {
+        width: 3.6rem;
+        padding: 0.08rem 0.35rem;
+        border: 1px solid rgba(255, 255, 255, 0.45);
+        border-radius: 5px;
+        background: rgba(0, 0, 0, 0.28);
+        color: #ffffff;
+        font-size: 0.85rem;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        text-align: center;
+        line-height: 1.3;
+        outline: none;
+        user-select: text;
+        cursor: text;
+    }
+
+    .replay-jump-input:focus {
+        border-color: #ffffff;
+        background: rgba(0, 0, 0, 0.48);
+        box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.25);
+    }
+
+    .replay-jump-input:disabled {
+        opacity: 0.65;
+    }
+
+    .replay-jump-total {
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+    }
+
+    .replay-jump-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 1.55rem;
+        height: 1.55rem;
+        padding: 0;
+        border: 1px solid rgba(255, 255, 255, 0.45);
+        border-radius: 5px;
+        background: rgba(255, 255, 255, 0.15);
+        color: #ffffff;
+        font-size: 0.8rem;
+        cursor: pointer;
+        transition: background-color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .replay-jump-btn:hover:not(:disabled) {
+        background: rgba(255, 255, 255, 0.3);
+        border-color: #ffffff;
+    }
+
+    .replay-jump-btn:disabled {
+        opacity: 0.6;
+        cursor: wait;
     }
 
     .panel {
@@ -1390,6 +1516,21 @@ else
         transition: all 0.3s ease;
     }
 
+    .winner-player-highlight {
+        border: 2px solid #f1c40f !important;
+        background: linear-gradient(90deg, rgba(241, 196, 15, 0.18), rgba(241, 196, 15, 0.04)) !important;
+        box-shadow: 0 0 12px rgba(241, 196, 15, 0.25);
+    }
+
+    .winner-player-banner {
+        color: #f1c40f;
+        background-color: rgba(241, 196, 15, 0.14);
+        padding: 2px 0;
+        border-radius: 4px;
+        font-size: 0.85em;
+        letter-spacing: 1px;
+    }
+
     .btn-endturn-pulse {
         animation: pulse-endturn 1.5s infinite;
         box-shadow: 0 0 15px rgba(241, 196, 15, 0.6);
@@ -1462,6 +1603,91 @@ else
     private CancellationTokenSource? _replayPollCts;
     // False until the first replay snapshot has been swapped in; see PollReplayLoop.
     private bool _replayBaselineEstablished = false;
+    private int _mapVisualResetToken = 0;
+    private bool _isEditingReplayJump = false;
+    private bool isSeekingReplay = false;
+    private string _replayJumpInputText = "";
+
+    private string DisplayedReplayJumpText =>
+        (_isEditingReplayJump || isSeekingReplay)
+            ? _replayJumpInputText
+            : Math.Max(1, (replayState?.CurrentActionIndex ?? -1) + 1).ToString(CultureInfo.InvariantCulture);
+
+    private void BeginEditingReplayJump()
+    {
+        if (replayState == null) return;
+        _isEditingReplayJump = true;
+        _replayJumpInputText = Math.Max(1, replayState.CurrentActionIndex + 1).ToString(CultureInfo.InvariantCulture);
+    }
+
+    private void OnReplayJumpInput(ChangeEventArgs e)
+    {
+        _isEditingReplayJump = true;
+        _replayJumpInputText = e.Value?.ToString() ?? "";
+    }
+
+    private void EndEditingReplayJump()
+    {
+        _isEditingReplayJump = false;
+    }
+
+    private void OnReplayJumpKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+        {
+            _isEditingReplayJump = false;
+            _replayJumpInputText = "";
+        }
+    }
+
+    private async Task SeekReplayToInputAsync()
+    {
+        if (replaySessionId == null || replayState == null || isSeekingReplay || replayState.TotalActions <= 0)
+            return;
+
+        var raw = string.IsNullOrWhiteSpace(_replayJumpInputText)
+            ? DisplayedReplayJumpText
+            : _replayJumpInputText;
+
+        if (!int.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int requestedOneBased))
+        {
+            _isEditingReplayJump = false;
+            _replayJumpInputText = "";
+            return;
+        }
+
+        int clampedOneBased = Math.Clamp(requestedOneBased, 1, replayState.TotalActions);
+        int targetIndex = clampedOneBased - 1;
+
+        _replayJumpInputText = clampedOneBased.ToString(CultureInfo.InvariantCulture);
+        _isEditingReplayJump = false;
+        isSeekingReplay = true;
+        // Stop polling before the jump starts so an in-flight poll cannot diff the pre-jump board
+        // against the jumped-to board and light up every unit/move in between.
+        _replayPollCts?.Cancel();
+        _replayBaselineEstablished = false;
+        _displayedTurnNation = null;
+        ClearStateChangeAnimations();
+        _mapVisualResetToken++;
+        StateHasChanged();
+
+        try
+        {
+            await Http.PostAsync($"api/games/replay/{replaySessionId}/seek?actionIndex={targetIndex}", null);
+        }
+        finally
+        {
+            isSeekingReplay = false;
+            _replayJumpInputText = "";
+            if (isReplayMode && replaySessionId != null)
+            {
+                _replayPollCts?.Cancel();
+                _replayPollCts = new CancellationTokenSource();
+                _ = PollReplayLoop(_replayPollCts.Token);
+            }
+            StateHasChanged();
+        }
+    }
 
     private async Task StartReplayViewing()
     {
@@ -1479,7 +1705,12 @@ else
             }
             replaySessionId = await response.Content.ReadFromJsonAsync<Guid>();
             _replayBaselineEstablished = false;
+            _isEditingReplayJump = false;
+            isSeekingReplay = false;
+            _replayJumpInputText = "";
             _displayedTurnNation = null;
+            ClearStateChangeAnimations();
+            _mapVisualResetToken++;
             isReplayMode = true;
             showGameOverPopup = false;
             _replayPollCts?.Cancel();
@@ -1506,8 +1737,8 @@ else
                     // Same diff the live game uses, so a replay animates as it plays (units appearing,
                     // cash/treasury/power deltas floating, power/tax blinks) instead of the board just
                     // silently changing. Skipped for the very first snapshot: `game` still holds the real
-                    // finished game at that point, so diffing against it would flag the entire starting
-                    // board as "new" in one burst.
+                    // finished game (or the pre-seek board) at that point, so diffing against it would
+                    // flag the entire board as "new" or draw jump-spanning move arrows in one burst.
                     if (_replayBaselineEstablished)
                     {
                         CaptureStateChangeAnimations(state.Game);
@@ -1515,6 +1746,7 @@ else
                     else
                     {
                         ClearStateChangeAnimations();
+                        _mapVisualResetToken++;
                         _replayBaselineEstablished = true;
                     }
                     // Keep the Nations panel's ordering following the acting nation. Without this the
@@ -1609,12 +1841,23 @@ else
     private async Task ResetReplayViewing()
     {
         if (replaySessionId == null) return;
-        await Http.PostAsync($"api/games/replay/{replaySessionId}/reset", null);
-        _replayBaselineEstablished = false;
-        _displayedTurnNation = null;
         _replayPollCts?.Cancel();
-        _replayPollCts = new CancellationTokenSource();
-        _ = PollReplayLoop(_replayPollCts.Token);
+        _replayBaselineEstablished = false;
+        _isEditingReplayJump = false;
+        isSeekingReplay = false;
+        _replayJumpInputText = "";
+        _displayedTurnNation = null;
+        ClearStateChangeAnimations();
+        _mapVisualResetToken++;
+        StateHasChanged();
+
+        await Http.PostAsync($"api/games/replay/{replaySessionId}/reset", null);
+        if (isReplayMode && replaySessionId != null)
+        {
+            _replayPollCts?.Cancel();
+            _replayPollCts = new CancellationTokenSource();
+            _ = PollReplayLoop(_replayPollCts.Token);
+        }
     }
 
     private async Task ExitReplayViewing()
@@ -1626,8 +1869,12 @@ else
         replayState = null;
         _pendingPacingMs = null;
         _replayBaselineEstablished = false;
+        _isEditingReplayJump = false;
+        isSeekingReplay = false;
+        _replayJumpInputText = "";
         _displayedTurnNation = null;
         ClearStateChangeAnimations();
+        _mapVisualResetToken++;
         if (sessionToStop != null)
         {
             try { await Http.PostAsync($"api/games/replay/{sessionToStop}/stop", null); }
@@ -2097,6 +2344,12 @@ else
 
         return ranked;
     }
+
+    private bool IsGameFinishedForWinnerDisplay() =>
+        game != null && (game.Status == GameStatus.Finished || (isReplayMode && replayState?.IsComplete == true));
+
+    private Guid? GetWinnerPlayerId() =>
+        IsGameFinishedForWinnerDisplay() ? GetRankedPlayers().FirstOrDefault()?.Id : null;
 
     private bool IsMyTurn()
     {

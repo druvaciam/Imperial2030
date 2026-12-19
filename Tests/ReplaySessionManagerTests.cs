@@ -577,5 +577,176 @@ namespace Imperial2030.Tests
             await gamesController.StopReplay(sessionA, replaySessionManager);
             await gamesController.StopReplay(sessionB, replaySessionManager);
         }
+
+        [Fact]
+        public async Task TestReplaySeekJumpsForwardBackwardAndPreservesPauseAndSpeed()
+        {
+            string dbName = Guid.NewGuid().ToString();
+            var context = GetDbContext(dbName);
+
+            var mockHub = new Mock<IHubContext<GameHub>>();
+            var mockClients = new Mock<IHubClients>();
+            var mockClientProxy = new Mock<IClientProxy>();
+            mockHub.Setup(h => h.Clients).Returns(mockClients.Object);
+            mockClients.Setup(c => c.Group(It.IsAny<string>())).Returns(mockClientProxy.Object);
+            mockClients.Setup(c => c.All).Returns(mockClientProxy.Object);
+
+            var mockPresenceTracker = new Mock<PresenceTracker>();
+            var store = new Mock<IUserStore<ApplicationUser>>();
+            var mockUserManager = new Mock<UserManager<ApplicationUser>>(store.Object, null, null, null, null, null, null, null, null);
+            var mockNotificationService = new Mock<INotificationService>();
+            var mockLogger = new Mock<Microsoft.Extensions.Logging.ILogger<BotService>>();
+
+            var mockScopeFactory = new Mock<IServiceScopeFactory>();
+            var botService = new BotService(mockScopeFactory.Object, mockHub.Object, [new Imperial2030.Server.Services.Bots.Strategies.DefaultBotStrategy()], mockLogger.Object);
+            botService.SkipDelays = true;
+            mockScopeFactory.Setup(s => s.CreateScope()).Returns(() =>
+            {
+                var scope = new Mock<IServiceScope>();
+                var mockServiceProvider = new Mock<IServiceProvider>();
+                var scopeContext = GetDbContext(dbName);
+                mockServiceProvider.Setup(sp => sp.GetService(typeof(ApplicationDbContext))).Returns(scopeContext);
+                mockServiceProvider.Setup(sp => sp.GetService(typeof(INotificationService))).Returns(mockNotificationService.Object);
+                mockServiceProvider.Setup(sp => sp.GetService(typeof(IHubContext<GameHub>))).Returns(mockHub.Object);
+                mockServiceProvider.Setup(sp => sp.GetService(typeof(PresenceTracker))).Returns(mockPresenceTracker.Object);
+                mockServiceProvider.Setup(sp => sp.GetService(typeof(BotService))).Returns(botService);
+                mockServiceProvider.Setup(sp => sp.GetService(typeof(UserManager<ApplicationUser>))).Returns(mockUserManager.Object);
+                scope.Setup(s => s.ServiceProvider).Returns(mockServiceProvider.Object);
+                return scope.Object;
+            });
+
+            var gamesController = new GamesController(context, mockUserManager.Object, mockHub.Object, mockPresenceTracker.Object, botService, mockNotificationService.Object);
+            const string hostUserId = "host-user-id";
+            SetControllerUser(gamesController, hostUserId);
+
+            var createRes = await gamesController.CreateGame(new CreateGameRequest
+            {
+                Name = "ReplaySeekTestGame",
+                MaxPlayers = 2,
+                IsPrivate = false,
+                VariantBonusOnlyForTaxIncreases = false
+            });
+            var gameId = Assert.IsType<GameDto>(Assert.IsType<CreatedAtActionResult>(createRes.Result).Value).Id;
+
+            context.Players.Add(new Player { GameId = gameId, UserId = "human-0", BotName = "human-0", IsHost = false, IsBot = false });
+            await context.SaveChangesAsync();
+            var hostPlayer = context.Players.First(p => p.UserId == hostUserId);
+            hostPlayer.BotName = hostUserId;
+            await context.SaveChangesAsync();
+
+            await gamesController.StartGame(gameId);
+
+            // Play two real turns (Russia Factory -> Production, then China Taxation) so the log has
+            // multiple distinct board states we can jump forward and backward across.
+            async Task ActAsController(Nation nation)
+            {
+                context.ChangeTracker.Clear();
+                var ns = await context.NationStates.FirstAsync(n => n.GameId == gameId && n.Nation == nation);
+                var ctrl = await context.Players.FirstAsync(p => p.Id == ns.ControllerId);
+                SetControllerUser(gamesController, ctrl.UserId!);
+            }
+
+            // Russia turn 1: Move to Factory (slot 1), build factory in Novosibirsk, then end turn.
+            await ActAsController(Nation.Russia);
+            Assert.IsType<OkResult>(await gamesController.MoveNation(gameId, Nation.Russia, RondelData.FactorySlot));
+            Assert.IsType<OkResult>(await gamesController.BuildFactory(gameId, "Novosibirsk"));
+            Assert.IsType<OkResult>(await gamesController.EndTurn(gameId));
+
+            // China turn 1: Move to Production1 (slot 2), execute production, then end turn.
+            await ActAsController(Nation.China);
+            Assert.IsType<OkResult>(await gamesController.MoveNation(gameId, Nation.China, RondelData.ProductionSlot1));
+            Assert.IsType<OkObjectResult>(await gamesController.ExecuteProduction(gameId));
+            Assert.IsType<OkResult>(await gamesController.EndTurn(gameId));
+
+            // Finish the source game via Taxation so StartReplay accepts it.
+            context.ChangeTracker.Clear();
+            var g = await context.Games.FirstAsync(x => x.Id == gameId);
+            var indiaNs = await context.NationStates.FirstAsync(n => n.GameId == gameId && n.Nation == Nation.India);
+            indiaNs.Power = GameConstants.MaxPowerPoints;
+            indiaNs.RondelPosition = RondelData.TaxationSlot;
+            g.CurrentTurnNation = Nation.India;
+            await context.SaveChangesAsync();
+
+            await ActAsController(Nation.India);
+            await gamesController.ExecuteTaxation(gameId);
+
+            var replayManager = new ReplaySessionManager(NullLogger<ReplaySessionManager>.Instance) { PacingMs = 5_000 };
+            SetControllerUser(gamesController, hostUserId);
+
+            var sessionId = Assert.IsType<Guid>(Assert.IsType<OkObjectResult>(await gamesController.StartReplay(gameId, replayManager)).Value);
+            gamesController.SetReplaySpeed(sessionId, 2_500, replayManager);
+            gamesController.PauseReplay(sessionId, replayManager);
+
+            ReplayStateDto StateOf(Guid id) =>
+                Assert.IsType<ReplayStateDto>(Assert.IsType<OkObjectResult>(gamesController.GetReplayState(id, replayManager).Result).Value);
+
+            var initial = StateOf(sessionId);
+            int total = initial.TotalActions;
+            Assert.True(total >= 6, $"Expected at least 6 actions in replay log, got {total}");
+
+            // Find the exact action index of the Novosibirsk factory build so we can assert before vs after.
+            var actions = replayManager.Get(sessionId)!.Actions;
+            int factoryActionIdx = actions.FindIndex(a => a.ActionType == "Factory");
+            Assert.True(factoryActionIdx > 0 && factoryActionIdx < total - 1);
+
+            // 1. Seek forward while paused to the factory build action: snapshot has the new factory,
+            //    speed is preserved, and session remains paused on that exact index.
+            var seekOk = Assert.IsType<OkObjectResult>(await gamesController.SeekReplay(sessionId, factoryActionIdx, replayManager));
+            var afterFactory = StateOf(sessionId);
+            Assert.Equal(factoryActionIdx, afterFactory.CurrentActionIndex);
+            Assert.True(afterFactory.IsPaused);
+            Assert.False(afterFactory.IsComplete);
+            Assert.Equal(2_500, afterFactory.PacingMs);
+            Assert.NotNull(afterFactory.Game);
+            Assert.True(afterFactory.Game!.Territories.First(t => t.TerritoryId == "Novosibirsk").HasFactory);
+            // Fast-forwarded actions must be backdated outside GameMap's 11-second recent-event window
+            // so jumping forward doesn't flood the map with every historical move/battle arrow at once.
+            var staleCutoff = DateTime.UtcNow.AddSeconds(-30);
+            Assert.NotEmpty(afterFactory.Game.Actions);
+            Assert.All(afterFactory.Game.Actions, a => Assert.True(a.Timestamp < staleCutoff, $"Fast-forwarded action #{a.OrderIndex} ({a.ActionType}) had recent timestamp {a.Timestamp:O}"));
+
+            // Confirm paused session does NOT advance on its own.
+            await Task.Delay(350);
+            Assert.Equal(factoryActionIdx, StateOf(sessionId).CurrentActionIndex);
+
+            // 2. Seek backward to action 0 (StartGame — a skipped/informational entry): must still capture
+            //    LatestSnapshot without the Novosibirsk factory, and stay paused at index 0.
+            Assert.IsType<OkObjectResult>(await gamesController.SeekReplay(sessionId, -5, replayManager));
+            var atStart = StateOf(sessionId);
+            Assert.Equal(0, atStart.CurrentActionIndex);
+            Assert.True(atStart.IsPaused);
+            Assert.NotNull(atStart.Game);
+            Assert.False(atStart.Game!.Territories.First(t => t.TerritoryId == "Novosibirsk").HasFactory);
+
+            // 3. Seek past the end clamps to the final action and completes the replay.
+            Assert.IsType<OkObjectResult>(await gamesController.SeekReplay(sessionId, 99_999, replayManager));
+            var atEnd = StateOf(sessionId);
+            Assert.Equal(total - 1, atEnd.CurrentActionIndex);
+            Assert.True(atEnd.IsComplete);
+            Assert.False(atEnd.IsPaused);
+            Assert.NotNull(atEnd.Game);
+
+            // 4. Seek backward from a completed replay reopens it paused at the target action,
+            //    and Resume then plays through to completion.
+            replayManager.SetSpeed(sessionId, ReplaySpeed.MinPacingMs);
+            Assert.IsType<OkObjectResult>(await gamesController.SeekReplay(sessionId, factoryActionIdx, replayManager));
+            var reopened = StateOf(sessionId);
+            Assert.Equal(factoryActionIdx, reopened.CurrentActionIndex);
+            Assert.False(reopened.IsComplete);
+            Assert.True(reopened.IsPaused);
+
+            gamesController.ResumeReplay(sessionId, replayManager);
+            var resumeDeadline = DateTime.UtcNow.AddSeconds(15);
+            while (DateTime.UtcNow < resumeDeadline && !StateOf(sessionId).IsComplete)
+            {
+                await Task.Delay(50);
+            }
+            Assert.True(StateOf(sessionId).IsComplete);
+
+            // Unknown session returns 404.
+            Assert.IsType<NotFoundResult>(await gamesController.SeekReplay(Guid.NewGuid(), 0, replayManager));
+
+            await gamesController.StopReplay(sessionId, replayManager);
+        }
     }
 }

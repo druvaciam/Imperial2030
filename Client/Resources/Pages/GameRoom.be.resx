@@ -57,6 +57,7 @@
   <data name="Players_Vp" xml:space="preserve"><value>{0} ПА</value></data>
   <data name="Players_RemoveBot" xml:space="preserve"><value>Выдаліць бота</value></data>
   <data name="Players_InvestorCard" xml:space="preserve"><value>КАРТА ІНВЕСТАРА</value></data>
+  <data name="Players_Winner" xml:space="preserve"><value>ПЕРАМОЖЦА</value></data>
 
   <!-- Investor panel -->
   <data name="Investor_Title" xml:space="preserve"><value>Фаза Інвестара</value></data>
@@ -209,4 +210,6 @@
   <data name="Replay_Slower" xml:space="preserve"><value>Павольней</value></data>
   <data name="Replay_Faster" xml:space="preserve"><value>Хутчэй</value></data>
   <data name="Replay_SpeedMultiplier" xml:space="preserve"><value>{0}×</value></data>
+  <data name="Replay_ActionLabel" xml:space="preserve"><value>Дзеянне</value></data>
+  <data name="Replay_JumpToAction" xml:space="preserve"><value>Перайсці да нумара дзеяння</value></data>
 </root>
