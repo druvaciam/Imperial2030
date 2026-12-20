@@ -1173,27 +1173,36 @@
 </svg>
 
 
-    <div class="d-flex gap-2 map-overlay-action-buttons">
+    <div class="d-flex align-items-center gap-2 map-overlay-action-buttons">
         @if (IsMyTurn && Game?.ManeuverState?.Phase != ManeuverPhase.None)
         {
             <div class="d-flex align-items-center gap-2 rounded-pill shadow-lg" style="background: rgba(30,30,40,0.85); padding: 5px 12px; border: 1px solid rgba(255,255,255,0.15); backdrop-filter: blur(4px);">
-                <span class="small text-uppercase text-white fw-bold mb-0" style="letter-spacing: 1px;">@(Game?.ManeuverState?.Phase != null ? Names.ManeuverPhase(Game.ManeuverState.Phase) : "")</span>
-                <button class="btn btn-warning btn-sm rounded-pill fw-bold py-0 px-3 @(isHighlightingEndPhase ? "btn-endturn-pulse" : "")" style="font-size: 0.75rem;" @onclick="NextPhase">@L["EndPhase"]</button>
+                <span class="small text-uppercase text-white fw-bold mb-0" style="letter-spacing: 1px; line-height: 1;">@(Game?.ManeuverState?.Phase != null ? Names.ManeuverPhase(Game.ManeuverState.Phase) : "")</span>
+                <button class="btn btn-warning btn-sm rounded-pill fw-bold py-0 px-3 @(isHighlightingEndPhase ? "btn-endturn-pulse" : "")" style="font-size: 0.75rem; line-height: 1.5;" @onclick="NextPhase">@L["EndPhase"]</button>
             </div>
         }
 
         @if (CanInitiateStationaryBattle())
         {
-            <div class="rounded-pill shadow-lg" style="background: rgba(30,30,40,0.85); padding: 4px 6px; border: 1px solid rgba(255,255,255,0.15); backdrop-filter: blur(4px);">
-                 <button class="btn btn-danger btn-sm rounded-pill fw-bold py-0 px-3" style="font-size: 0.75rem;" @onclick="OpenStationaryBattleModal">@L["BattleButton"]</button>
+            <div class="d-flex align-items-center rounded-pill shadow-lg" style="background: rgba(30,30,40,0.85); padding: 5px 6px; border: 1px solid rgba(255,255,255,0.15); backdrop-filter: blur(4px);">
+                 <button class="btn btn-danger btn-sm rounded-pill fw-bold py-0 px-3" style="font-size: 0.75rem; line-height: 1.5;" @onclick="OpenStationaryBattleModal">@L["BattleButton"]</button>
             </div>
         }
 
         @if (CanToggleHostility())
         {
-            <div class="rounded-pill shadow-lg" style="background: rgba(30,30,40,0.85); padding: 4px 6px; border: 1px solid rgba(255,255,255,0.15); backdrop-filter: blur(4px);">
-                 <button class="btn rounded-pill fw-bold py-0 px-3 btn-sm @(GetSelectedUnit()?.IsHostile == true ? "btn-success" : "btn-danger")" style="font-size: 0.75rem;" @onclick="ToggleHostility">
+            <div class="d-flex align-items-center rounded-pill shadow-lg" style="background: rgba(30,30,40,0.85); padding: 5px 6px; border: 1px solid rgba(255,255,255,0.15); backdrop-filter: blur(4px);">
+                 <button class="btn rounded-pill fw-bold py-0 px-3 btn-sm @(GetSelectedUnit()?.IsHostile == true ? "btn-success" : "btn-danger")" style="font-size: 0.75rem; line-height: 1.5;" @onclick="ToggleHostility">
                      @(GetSelectedUnit()?.IsHostile == true ? L["MakeFriendly"] : L["MakeHostile"])
+                 </button>
+            </div>
+        }
+
+        @foreach (var destroyTerritoryId in GetDestroyableFactoryTerritories())
+        {
+            <div class="d-flex align-items-center rounded-pill shadow-lg" style="background: rgba(30,30,40,0.85); padding: 5px 6px; border: 1px solid rgba(255,255,255,0.15); backdrop-filter: blur(4px);">
+                 <button class="btn btn-danger btn-sm rounded-pill fw-bold py-0 px-3" style="font-size: 0.75rem; line-height: 1.5;" @onclick="() => OpenDestroyFactoryModal(destroyTerritoryId)">
+                     @L["Destroy_Confirm"]: @Names.Territory(destroyTerritoryId)
                  </button>
             </div>
         }
@@ -2139,15 +2148,31 @@
         var tState = Game.Territories.FirstOrDefault(t => t.TerritoryId == territoryId);
         if (tState == null || !tState.HasFactory) return false;
 
-        // 2. Check if Foreign Home Province
+        // 2. Check if Foreign Home Province (and not controlled by the same player, matching ManeuverEngine.DestroyFactoryRefusal)
         var tDef = Imperial2030.Shared.Constants.TerritoryData.AllTerritories.FirstOrDefault(t => t.Id == territoryId);
         if (tDef == null || !tDef.Nation.HasValue || tDef.Nation.Value == nation || tDef.CityType == CityType.None) return false;
 
+        var owner = tDef.Nation.Value;
+        var activeControllerId = Game.NationStates.FirstOrDefault(ns => ns.Nation == nation)?.ControllerId;
+        var ownerControllerId = Game.NationStates.FirstOrDefault(ns => ns.Nation == owner)?.ControllerId;
+        if (activeControllerId.HasValue && ownerControllerId == activeControllerId) return false;
+
         // 3. Check for Defenders (Any unit of Territory Owner)
-        var defenders = Game.Units.Any(u => u.TerritoryId == territoryId && u.Nation == tDef.Nation.Value);
+        var defenders = Game.Units.Any(u => u.TerritoryId == territoryId && u.Nation == owner);
         if (defenders) return false;
 
-        // 4. Check for enough attacking armies
+        // 4. Mirror ManeuverHelper.IsProtectedLastFactoryProvince (Imperial-2030-Rules.pdf p.10-11):
+        // a nation's last unoccupied factory cannot be destroyed.
+        bool IsOccupiedByHostile(string id) => Game.Units.Any(u => u.TerritoryId == id && u.Nation != owner && u.IsHostile);
+        int unoccupiedFactories = Game.Territories.Count(s =>
+        {
+            if (!s.HasFactory) return false;
+            var province = Imperial2030.Shared.Constants.TerritoryData.AllTerritories.FirstOrDefault(td => td.Id == s.TerritoryId);
+            return province != null && province.Nation == owner && !IsOccupiedByHostile(s.TerritoryId);
+        });
+        if (unoccupiedFactories <= 1 && !IsOccupiedByHostile(territoryId)) return false;
+
+        // 5. Check for enough attacking armies
         var myArmies = Game.Units.Where(u => u.TerritoryId == territoryId && u.Nation == nation && u.UnitType == UnitType.Army).ToList();
         if (myArmies.Count >= ManeuverRules.DestroyFactoryArmyCost)
         {
@@ -2156,6 +2181,33 @@
         }
 
         return false;
+    }
+
+    private List<string> GetDestroyableFactoryTerritories()
+    {
+        if (Game == null || !IsMyTurn || Game.ManeuverState == null || Game.ManeuverState.Phase == ManeuverPhase.None)
+            return new List<string>();
+
+        var nation = Game.CurrentTurnNation;
+        var candidates = new List<string>();
+        foreach (var group in Game.Units.Where(u => u.Nation == nation && u.UnitType == UnitType.Army).GroupBy(u => u.TerritoryId))
+        {
+            if (group.Count() < ManeuverRules.DestroyFactoryArmyCost) continue;
+            if (CheckCanDestroyFactory(group.Key, nation, out _)) candidates.Add(group.Key);
+        }
+        return candidates;
+    }
+
+    private void OpenDestroyFactoryModal(string territoryId)
+    {
+        if (Game == null || !IsMyTurn) return;
+        if (!CheckCanDestroyFactory(territoryId, Game.CurrentTurnNation, out var attackingUnits)) return;
+
+        PendingDestroyFactoryId = territoryId;
+        PendingDestroyFactoryName = Names.Territory(territoryId);
+        PendingDestroyFactoryUnits = attackingUnits;
+        ShowDestroyFactoryModal = true;
+        StateHasChanged();
     }
 
     private async Task OnTerritoryClick(string territoryId)
@@ -2323,19 +2375,19 @@
         }
         else
         {
-             // Check for Destroy Factory Opportunity
-             if (CheckCanDestroyFactory(territoryId, nation, out var attackingUnits))
+             // Always select unmoved units first so clicking a territory never blocks moving
+             // or toggling Make Friendly / Make Hostile. Only offer the destroy-factory popup on
+             // territory click when no unmoved unit could be selected (otherwise the top-right
+             // "Destroy Factory" pill button handles it without hijacking selection).
+             await SelectUnitAt(territoryId, nation);
+             if (!selectedUnitId.HasValue && CheckCanDestroyFactory(territoryId, nation, out var attackingUnits))
              {
                  PendingDestroyFactoryId = territoryId;
                  PendingDestroyFactoryName = Names.Territory(territoryId);
                  PendingDestroyFactoryUnits = attackingUnits;
                  ShowDestroyFactoryModal = true;
                  StateHasChanged();
-                 return;
              }
-
-             // Select Unit Logic
-             await SelectUnitAt(territoryId, nation);
         }
     }
     private async Task SelectUnitAt(string territoryId, Imperial2030.Shared.Models.Nation nation, bool cycle = false)

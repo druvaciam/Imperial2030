@@ -1,8 +1,8 @@
 {
-  "mean_margin": 6.710714285714285,
-  "win_rate": 0.6428571428571429,
-  "episodes": 280,
-  "timesteps": 10600000,
+  "mean_margin": 12.7875,
+  "win_rate": 0.7,
+  "episodes": 80,
+  "timesteps": 22100000,
   "opponents": [
     "RL-2",
     "RL-3",

@@ -199,7 +199,7 @@ else
                                                 </span>
                                             }
                                         </span>
-                                        <span class="badge bg-success" title="@L["Players_VpTooltip"]">@L["Players_Vp", GetPlayerScore(player)]</span>
+                                        <span class="badge bg-success" style="cursor: help;" title="@GetTotalVpBreakdownTooltip(player)">@L["Players_Vp", GetPlayerScore(player)]</span>
                                 @if (player.IsBot && IsHost && game.Status == GameStatus.Lobby)
                                 {
                                                 <button class="btn btn-outline-danger btn-sm py-0 px-1" style="font-size: 0.7rem; line-height: 1;" @onclick="@(() => RemoveBot(player.Id))" title="@L["Players_RemoveBot"]">✕</button>
@@ -735,11 +735,11 @@ else
                                         <table class="table table-dark table-borderless table-sm score-table">
                                             <thead>
                                                 <tr class="text-white-50 border-bottom border-secondary">
-                                                    <th>@L["GameOver_Rank"]</th>
+                                                    <th class="text-nowrap">@L["GameOver_Rank"]</th>
                                                     <th>@L["GameOver_Player"]</th>
-                                                    <th class="text-end">@L["GameOver_Cash"]</th>
-                                                    <th class="text-end">@L["GameOver_BondValue"]</th>
-                                                    <th class="text-end">@L["GameOver_TotalVp"]</th>
+                                                    <th class="text-end text-nowrap" style="min-width: 4.75rem;">@L["GameOver_Cash"]</th>
+                                                    <th class="text-end text-nowrap">@L["GameOver_BondValue"]</th>
+                                                    <th class="text-end text-nowrap">@L["GameOver_TotalVp"]</th>
                                                 </tr>
                                             </thead>
                                             <tbody>
@@ -750,7 +750,7 @@ else
                                         @foreach (var item in rankedPlayers)
                                         {
                                                         <tr class="@(rank == 1 ? "winner-row" : "")">
-                                                            <td>
+                                                            <td class="text-nowrap">
                                                     @if (rank == 1)
                                                     {
                                                         <span class="crown">👑</span>
@@ -758,9 +758,9 @@ else
                                                                 #@rank
                                                             </td>
                                                             <td class="fw-bold">@item.Player.UserName</td>
-                                                            <td class="text-end text-success">@item.Player.Cash M</td>
-                                                            <td class="text-end text-info">@L["Players_Vp", item.Score - item.Player.Cash]</td>
-                                                            <td class="text-end fw-bolder fs-5">@item.Score</td>
+                                                            <td class="text-end text-success text-nowrap">@item.Player.Cash&nbsp;M</td>
+                                                            <td class="text-end text-info text-nowrap" style="cursor: help; text-decoration: underline dotted rgba(13, 202, 240, 0.55); text-underline-offset: 3px;" title="@GetBondValueBreakdownTooltip(item.Player)">@L["Players_Vp", item.Score - item.Player.Cash]</td>
+                                                            <td class="text-end fw-bolder fs-5 text-nowrap" style="cursor: help;" title="@GetTotalVpBreakdownTooltip(item.Player)">@item.Score</td>
                                                         </tr>
                                             rank++;
                                         }
@@ -2306,6 +2306,79 @@ else
             }
         }
         return score;
+    }
+
+    private string GetBondValueBreakdownTooltip(PlayerDto player)
+    {
+        if (game == null || player.Bonds == null || !player.Bonds.Any())
+            return "0 VP";
+
+        var lines = new List<string>();
+        int bondTotal = 0;
+
+        foreach (var group in player.Bonds
+            .GroupBy(b => b.Nation)
+            .OrderByDescending(g =>
+            {
+                var ns = game.NationStates.FirstOrDefault(n => n.Nation == g.Key);
+                int f = ns != null ? RondelData.GetPowerFactor(ns.Power) : 0;
+                return g.Sum(b => b.Interest) * f;
+            })
+            .ThenBy(g => g.Key))
+        {
+            var ns = game.NationStates.FirstOrDefault(n => n.Nation == group.Key);
+            int power = ns?.Power ?? 0;
+            int factor = RondelData.GetPowerFactor(power);
+            var interests = group.OrderByDescending(b => b.Interest).Select(b => b.Interest).ToList();
+            int sumInterest = interests.Sum();
+            int vp = sumInterest * factor;
+            bondTotal += vp;
+
+            string interestExpr = interests.Count > 1
+                ? $"({string.Join(" + ", interests)})"
+                : sumInterest.ToString(CultureInfo.InvariantCulture);
+            lines.Add($"{Names.Nation(group.Key)}: {interestExpr} × {factor} = {vp} VP (Power {power})");
+        }
+
+        lines.Add($"Total: {bondTotal} VP");
+        return string.Join("\n", lines);
+    }
+
+    private string GetTotalVpBreakdownTooltip(PlayerDto player)
+    {
+        if (game == null) return L["Players_VpTooltip"].Value;
+
+        int total = GetPlayerScore(player);
+        int bondTotal = total - player.Cash;
+        var lines = new List<string> { $"{L["Players_Cash"].Value}: {player.Cash}M" };
+
+        if (player.Bonds != null && player.Bonds.Any())
+        {
+            foreach (var group in player.Bonds
+                .GroupBy(b => b.Nation)
+                .OrderByDescending(g =>
+                {
+                    var ns = game.NationStates.FirstOrDefault(n => n.Nation == g.Key);
+                    int f = ns != null ? RondelData.GetPowerFactor(ns.Power) : 0;
+                    return g.Sum(b => b.Interest) * f;
+                })
+                .ThenBy(g => g.Key))
+            {
+                var ns = game.NationStates.FirstOrDefault(n => n.Nation == group.Key);
+                int power = ns?.Power ?? 0;
+                int factor = RondelData.GetPowerFactor(power);
+                var interests = group.OrderByDescending(b => b.Interest).Select(b => b.Interest).ToList();
+                int sumInterest = interests.Sum();
+                int vp = sumInterest * factor;
+                string interestExpr = interests.Count > 1
+                    ? $"({string.Join(" + ", interests)})"
+                    : sumInterest.ToString(CultureInfo.InvariantCulture);
+                lines.Add($"{Names.Nation(group.Key)}: {interestExpr} × {factor} = {vp} VP");
+            }
+        }
+
+        lines.Add($"Total: {player.Cash} + {bondTotal} = {total} VP");
+        return string.Join("\n", lines);
     }
 
     private List<PlayerDto> GetRankedPlayers()
