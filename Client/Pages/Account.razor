@@ -1,0 +1,386 @@
+@page "/account"
+@using Imperial2030.Shared.Auth
+@using Imperial2030.Shared.Constants
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@inject Imperial2030.Client.Services.AuthService AuthService
+@inject AuthenticationStateProvider AuthStateProvider
+@inject IJSRuntime JS
+@inject NavigationManager Navigation
+@inject IStringLocalizer<Account> L
+@inject IStringLocalizer<SharedResource> Shared
+@attribute [Authorize]
+@implements IDisposable
+
+<PageTitle>@L["Title"] - Imperial 2030</PageTitle>
+
+<div class="account-page container py-4">
+    <header class="mb-4 d-flex align-items-center justify-content-between flex-wrap gap-2">
+        <div>
+            <h1 class="display-6 text-white fw-bold mb-1">@L["Title"]</h1>
+            <p class="text-white-50 mb-0">@L["Subtitle"]</p>
+        </div>
+        <button class="btn btn-outline-light btn-sm" @onclick="@(() => Navigation.NavigateTo("/"))">
+            @L["BackToLobby"]
+        </button>
+    </header>
+
+    @if (isLoading)
+    {
+        <div class="text-center py-5">
+            <div class="spinner-border text-light" role="status">
+                <span class="visually-hidden">@Shared["Common_Loading"]</span>
+            </div>
+        </div>
+    }
+    else if (isGuest)
+    {
+        <div class="account-panel">
+            <div class="alert alert-info mb-3" role="alert">
+                <span class="oi oi-eye me-2"></span>@L["GuestNotice"]
+            </div>
+            <a class="btn btn-success" href="register">@Shared["Layout_Register"]</a>
+        </div>
+    }
+    else if (accountInfo == null)
+    {
+        <div class="alert alert-danger" role="alert">@L["LoadError"]</div>
+    }
+    else
+    {
+        <section class="account-panel mb-4">
+            <h2 class="account-heading">@L["Profile_Heading"]</h2>
+
+            @if (!string.IsNullOrEmpty(nameSuccess))
+            {
+                <div class="alert alert-success py-2" role="alert">@nameSuccess</div>
+            }
+            @if (!string.IsNullOrEmpty(nameError))
+            {
+                <div class="alert alert-danger py-2" role="alert">@nameError</div>
+            }
+
+            <div class="mb-3">
+                <label class="form-label text-white-50 small text-uppercase">@L["Email_Label"]</label>
+                <input type="text" class="form-control bg-dark text-white-50 border-secondary" value="@accountInfo.Email" readonly />
+            </div>
+
+            <EditForm Model="nameModel" OnValidSubmit="HandleUpdateUserName">
+                <DataAnnotationsValidator />
+                <ValidationSummary class="text-danger small" />
+
+                <div class="mb-2">
+                    <label for="accountUserName" class="form-label text-white-50 small text-uppercase">@L["UserName_Label"]</label>
+                    <InputText id="accountUserName" class="form-control bg-dark text-white border-secondary" @bind-Value="nameModel.UserName" maxlength="@GameConstants.MaxUserNameLength" />
+                    <div class="form-text text-white-50">@L["UserName_Help"]</div>
+                </div>
+
+                <button type="submit" class="btn btn-primary mt-2" disabled="@isSavingName">
+                    @(isSavingName ? Shared["Common_Loading"] : L["SaveName_Button"])
+                </button>
+            </EditForm>
+        </section>
+
+        <section class="account-panel mb-4">
+            <h2 class="account-heading">@(accountInfo.HasPassword ? L["Password_ChangeHeading"] : L["Password_SetHeading"])</h2>
+
+            @if (!accountInfo.HasPassword)
+            {
+                <p class="text-white-50 small mb-3">@L["Password_SetHelp"]</p>
+            }
+
+            @if (!string.IsNullOrEmpty(passwordSuccess))
+            {
+                <div class="alert alert-success py-2" role="alert">@passwordSuccess</div>
+            }
+            @if (!string.IsNullOrEmpty(passwordError))
+            {
+                <div class="alert alert-danger py-2" role="alert">@passwordError</div>
+            }
+
+            <EditForm Model="passwordModel" OnValidSubmit="HandleChangePassword">
+                <DataAnnotationsValidator />
+                <ValidationSummary class="text-danger small" />
+
+                @if (accountInfo.HasPassword)
+                {
+                    <div class="mb-3">
+                        <label for="currentPassword" class="form-label text-white-50 small text-uppercase">@L["Password_Current"]</label>
+                        <InputText id="currentPassword" type="password" class="form-control bg-dark text-white border-secondary" @bind-Value="passwordModel.CurrentPassword" />
+                    </div>
+                }
+
+                <div class="mb-3">
+                    <label for="newPassword" class="form-label text-white-50 small text-uppercase">@L["Password_New"]</label>
+                    <InputText id="newPassword" type="password" class="form-control bg-dark text-white border-secondary" @bind-Value="passwordModel.NewPassword" />
+                </div>
+
+                <div class="mb-3">
+                    <label for="confirmNewPassword" class="form-label text-white-50 small text-uppercase">@L["Password_Confirm"]</label>
+                    <InputText id="confirmNewPassword" type="password" class="form-control bg-dark text-white border-secondary" @bind-Value="passwordModel.ConfirmNewPassword" />
+                </div>
+
+                <button type="submit" class="btn btn-warning text-dark fw-semibold" disabled="@isSavingPassword">
+                    @(isSavingPassword
+                        ? Shared["Common_Loading"]
+                        : accountInfo.HasPassword ? L["Password_ChangeButton"] : L["Password_SetButton"])
+                </button>
+            </EditForm>
+        </section>
+
+        @if (accountInfo.GoogleLoginEnabled || accountInfo.HasGoogleLinked)
+        {
+            <section class="account-panel mb-4">
+                <h2 class="account-heading">@L["Google_Heading"]</h2>
+
+                @if (!string.IsNullOrEmpty(googleSuccess))
+                {
+                    <div class="alert alert-success py-2" role="alert">@googleSuccess</div>
+                }
+                @if (!string.IsNullOrEmpty(googleError))
+                {
+                    <div class="alert alert-danger py-2" role="alert">@googleError</div>
+                }
+
+                @if (accountInfo.HasGoogleLinked)
+                {
+                    <div class="d-flex align-items-center justify-content-between flex-wrap gap-3">
+                        <div>
+                            <span class="badge bg-success me-2">@L["Google_LinkedBadge"]</span>
+                            <span class="text-white-50 small">@L["Google_LinkedDescription"]</span>
+                        </div>
+                        <button type="button"
+                                class="btn btn-outline-danger btn-sm"
+                                disabled="@(isUpdatingGoogle || !accountInfo.HasPassword)"
+                                title="@(!accountInfo.HasPassword ? L["Google_UnlinkNeedsPassword"] : "")"
+                                @onclick="HandleUnlinkGoogle">
+                            @L["Google_UnlinkButton"]
+                        </button>
+                    </div>
+                    @if (!accountInfo.HasPassword)
+                    {
+                        <div class="form-text text-warning mt-2">@L["Google_UnlinkNeedsPassword"]</div>
+                    }
+                }
+                else if (accountInfo.GoogleLoginEnabled)
+                {
+                    <p class="text-white-50 small mb-3">@L["Google_NotLinkedDescription"]</p>
+                    <div id="@GoogleLinkButtonContainerId" class="google-btn-slot"></div>
+                }
+            </section>
+        }
+    }
+</div>
+
+<style>
+    .account-page {
+        max-width: 720px;
+    }
+
+    .account-panel {
+        background-color: #2c3e50;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 10px;
+        padding: 1.5rem 1.75rem;
+        color: #ecf0f1;
+    }
+
+    .account-heading {
+        font-size: 1.2rem;
+        font-weight: 700;
+        color: #f1c40f;
+        margin-bottom: 1rem;
+    }
+
+    .google-btn-slot {
+        min-height: 44px;
+    }
+</style>
+
+@code {
+    private const string GoogleLinkButtonContainerId = "google-link-btn-container";
+
+    private bool isLoading = true;
+    private bool isGuest = false;
+    private AccountInfoDto? accountInfo;
+    private string? googleClientId;
+
+    private UpdateUserNameRequest nameModel = new();
+    private bool isSavingName = false;
+    private string? nameError;
+    private string? nameSuccess;
+
+    private ChangePasswordRequest passwordModel = new();
+    private bool isSavingPassword = false;
+    private string? passwordError;
+    private string? passwordSuccess;
+
+    private bool isUpdatingGoogle = false;
+    private string? googleError;
+    private string? googleSuccess;
+
+    private DotNetObjectReference<Account>? dotNetRef;
+    private bool googleButtonRendered = false;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var authState = await AuthStateProvider.GetAuthenticationStateAsync();
+        isGuest = authState.User.IsInRole(GameConstants.GuestRole);
+
+        if (!isGuest)
+        {
+            accountInfo = await AuthService.GetAccountInfoAsync();
+            if (accountInfo != null)
+            {
+                nameModel.UserName = accountInfo.UserName;
+                if (accountInfo.GoogleLoginEnabled)
+                {
+                    var providers = await AuthService.GetAuthProvidersAsync();
+                    googleClientId = providers.GoogleClientId;
+                }
+            }
+        }
+
+        isLoading = false;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!isLoading && accountInfo != null && !accountInfo.HasGoogleLinked
+            && !string.IsNullOrEmpty(googleClientId) && !googleButtonRendered)
+        {
+            googleButtonRendered = true;
+            dotNetRef ??= DotNetObjectReference.Create(this);
+            try
+            {
+                await JS.InvokeAsync<bool>(
+                    "imperialGoogleAuth.renderButton",
+                    GoogleLinkButtonContainerId,
+                    googleClientId,
+                    dotNetRef,
+                    nameof(OnGoogleLinkCredentialAsync),
+                    "continue_with");
+            }
+            catch
+            {
+                googleButtonRendered = false;
+            }
+        }
+    }
+
+    private async Task HandleUpdateUserName()
+    {
+        if (accountInfo == null || isSavingName) return;
+        nameError = null;
+        nameSuccess = null;
+        isSavingName = true;
+
+        try
+        {
+            var result = await AuthService.UpdateUserNameAsync(nameModel.UserName);
+            if (result.Successful)
+            {
+                accountInfo.UserName = result.UserName ?? nameModel.UserName.Trim();
+                nameModel.UserName = accountInfo.UserName;
+                nameSuccess = L["SaveName_Success"];
+            }
+            else
+            {
+                nameError = result.Error ?? L["SaveName_Failed"];
+            }
+        }
+        finally
+        {
+            isSavingName = false;
+        }
+    }
+
+    private async Task HandleChangePassword()
+    {
+        if (accountInfo == null || isSavingPassword) return;
+        passwordError = null;
+        passwordSuccess = null;
+        isSavingPassword = true;
+
+        try
+        {
+            var result = await AuthService.ChangePasswordAsync(passwordModel);
+            if (result.Successful)
+            {
+                accountInfo.HasPassword = true;
+                passwordModel = new ChangePasswordRequest();
+                passwordSuccess = L["Password_Success"];
+            }
+            else
+            {
+                passwordError = result.Error ?? L["Password_Failed"];
+            }
+        }
+        finally
+        {
+            isSavingPassword = false;
+        }
+    }
+
+    [JSInvokable]
+    public async Task OnGoogleLinkCredentialAsync(string idToken)
+    {
+        if (accountInfo == null || isUpdatingGoogle) return;
+        googleError = null;
+        googleSuccess = null;
+        isUpdatingGoogle = true;
+        StateHasChanged();
+
+        try
+        {
+            var result = await AuthService.LinkGoogleAsync(idToken);
+            if (result.Successful)
+            {
+                accountInfo.HasGoogleLinked = true;
+                googleButtonRendered = false;
+                googleSuccess = L["Google_LinkSuccess"];
+            }
+            else
+            {
+                googleError = result.Error ?? L["Google_LinkFailed"];
+            }
+        }
+        finally
+        {
+            isUpdatingGoogle = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task HandleUnlinkGoogle()
+    {
+        if (accountInfo == null || isUpdatingGoogle) return;
+        googleError = null;
+        googleSuccess = null;
+        isUpdatingGoogle = true;
+
+        try
+        {
+            var result = await AuthService.UnlinkGoogleAsync();
+            if (result.Successful)
+            {
+                accountInfo.HasGoogleLinked = false;
+                googleButtonRendered = false;
+                googleSuccess = L["Google_UnlinkSuccess"];
+            }
+            else
+            {
+                googleError = result.Error ?? L["Google_UnlinkFailed"];
+            }
+        }
+        finally
+        {
+            isUpdatingGoogle = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        dotNetRef?.Dispose();
+    }
+}

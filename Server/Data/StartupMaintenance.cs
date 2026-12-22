@@ -53,6 +53,12 @@ public static class StartupMaintenance
             var dbContext = services.GetRequiredService<ApplicationDbContext>();
             await RemoveAbandonedGamesAsync(dbContext, logger);
             await BackfillMissingWinnerNamesAsync(dbContext, logger);
+
+            var rankingsService = services.GetService<RankingsService>();
+            if (rankingsService != null)
+            {
+                await rankingsService.BackfillUnprocessedGamesAsync(dbContext, logger);
+            }
         }
         catch (Exception ex)
         {

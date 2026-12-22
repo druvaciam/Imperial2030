@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+
+  <data name="Title" xml:space="preserve"><value>Player Rankings</value></data>
+  <data name="Subtitle" xml:space="preserve"><value>Leaderboard computed across all finished Imperial 2030 games using official Victory Point scoring and tie-breakers.</value></data>
+  <data name="Refresh" xml:space="preserve"><value>Refresh</value></data>
+  <data name="BackToLobby" xml:space="preserve"><value>Back to Lobby</value></data>
+  <data name="LoadError" xml:space="preserve"><value>Failed to load rankings. Please try again.</value></data>
+
+  <data name="Kpi_FinishedGames" xml:space="preserve"><value>Finished Games</value></data>
+  <data name="Kpi_RankedPlayers" xml:space="preserve"><value>Ranked Players</value></data>
+  <data name="Kpi_TopPlayer" xml:space="preserve"><value>#1 Player</value></data>
+  <data name="Kpi_TopPlayerSub" xml:space="preserve"><value>{0} wins ({1}%)</value></data>
+  <data name="Kpi_HighestVp" xml:space="preserve"><value>Highest Score</value></data>
+
+  <data name="YourRank_Label" xml:space="preserve"><value>Your Standing</value></data>
+
+  <data name="Tabs_AriaLabel" xml:space="preserve"><value>Ranking category</value></data>
+  <data name="Tab_Players" xml:space="preserve"><value>Players ({0})</value></data>
+  <data name="Tab_Bots" xml:space="preserve"><value>Bots ({0})</value></data>
+  <data name="ShowingTotal" xml:space="preserve"><value>{0} total</value></data>
+  <data name="SearchPlaceholder" xml:space="preserve"><value>Filter by name...</value></data>
+  <data name="NoRankingsYet" xml:space="preserve"><value>No finished games recorded in this category yet.</value></data>
+  <data name="NoSearchMatches" xml:space="preserve"><value>No players match your search.</value></data>
+
+  <data name="Col_Rank" xml:space="preserve"><value>#</value></data>
+  <data name="Col_Player" xml:space="preserve"><value>Player</value></data>
+  <data name="Col_Games" xml:space="preserve"><value>Games</value></data>
+  <data name="Col_Wins" xml:space="preserve"><value>Wins</value></data>
+  <data name="Col_WinRate" xml:space="preserve"><value>Win %</value></data>
+  <data name="Col_AvgRank" xml:space="preserve"><value>Avg Rank</value></data>
+  <data name="Col_AvgVp" xml:space="preserve"><value>Avg VP</value></data>
+  <data name="Col_BestVp" xml:space="preserve"><value>Best VP</value></data>
+  <data name="Col_LastPlayed" xml:space="preserve"><value>Last Played</value></data>
+
+  <data name="Badge_You" xml:space="preserve"><value>You</value></data>
+  <data name="Badge_Bot" xml:space="preserve"><value>Bot</value></data>
+</root>

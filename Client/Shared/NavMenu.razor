@@ -1,3 +1,5 @@
+@using Imperial2030.Shared.Constants
+@using Microsoft.AspNetCore.Components.Authorization
 @inject IStringLocalizer<SharedResource> Shared
 
 <div class="top-row ps-3 navbar navbar-dark">
@@ -16,6 +18,23 @@
                 <span class="oi oi-home" aria-hidden="true"></span> @Shared["Nav_Lobby"]
             </NavLink>
         </div>
+        <div class="nav-item px-3">
+            <NavLink class="nav-link" href="rankings">
+                <span class="oi oi-list-rich" aria-hidden="true"></span> @Shared["Nav_Rankings"]
+            </NavLink>
+        </div>
+        <AuthorizeView>
+            <Authorized>
+                @if (!context.User.IsInRole(GameConstants.GuestRole))
+                {
+                    <div class="nav-item px-3">
+                        <NavLink class="nav-link" href="account">
+                            <span class="oi oi-person" aria-hidden="true"></span> @Shared["Nav_Account"]
+                        </NavLink>
+                    </div>
+                }
+            </Authorized>
+        </AuthorizeView>
     </nav>
 </div>
 

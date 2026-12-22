@@ -150,6 +150,9 @@ namespace Imperial2030.Server.Migrations.SqliteMigrations
                     b.Property<bool>("IsPrivate")
                         .HasColumnType("INTEGER");
 
+                    b.Property<bool>("IsRankingProcessed")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("JoinCode")
                         .HasMaxLength(10)
                         .HasColumnType("TEXT");
@@ -214,6 +217,8 @@ namespace Imperial2030.Server.Migrations.SqliteMigrations
                     b.HasIndex("Name");
 
                     b.HasIndex("Status", "CreatedAt");
+
+                    b.HasIndex("Status", "IsRankingProcessed");
 
                     b.ToTable("Games");
                 });
@@ -348,6 +353,72 @@ namespace Imperial2030.Server.Migrations.SqliteMigrations
                     b.HasIndex("UserId", "GameId");
 
                     b.ToTable("Players");
+                });
+
+            modelBuilder.Entity("Imperial2030.Server.Models.PlayerRankingStat", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<double>("AverageRank")
+                        .HasColumnType("REAL");
+
+                    b.Property<double>("AverageVp")
+                        .HasColumnType("REAL");
+
+                    b.Property<int>("BestVp")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("DisplayName")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("GamesPlayed")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("IsBot")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("LastPlayedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PlayerKey")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("RankSum")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("VpSum")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<double>("WinRate")
+                        .HasColumnType("REAL");
+
+                    b.Property<int>("Wins")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("IsBot", "BestVp")
+                        .IsDescending(false, true)
+                        .HasDatabaseName("IX_PlayerRankingStats_IsBot_BestVp");
+
+                    b.HasIndex("IsBot", "DisplayName")
+                        .HasDatabaseName("IX_PlayerRankingStats_IsBot_DisplayName");
+
+                    b.HasIndex("IsBot", "PlayerKey")
+                        .IsUnique()
+                        .HasDatabaseName("IX_PlayerRankingStats_IsBot_PlayerKey");
+
+                    b.HasIndex("IsBot", "Wins", "WinRate", "AverageRank", "AverageVp", "DisplayName")
+                        .IsDescending(false, true, true, false, true, false)
+                        .HasDatabaseName("IX_PlayerRankingStats_Leaderboard");
+
+                    b.ToTable("PlayerRankingStats");
                 });
 
             modelBuilder.Entity("Imperial2030.Server.Models.TerritoryState", b =>

@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk.Web">
+﻿<Project Sdk="Microsoft.NET.Sdk.Web">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -8,9 +8,11 @@
     <!-- Match Client: skip Debug build pre-compression so localhost never serves a stale .gz over a
          freshly built static asset (Release/Publish builds keep gzip and brotli enabled). -->
     <DisableBuildCompression Condition="'$(Configuration)' == 'Debug'">true</DisableBuildCompression>
+    <UserSecretsId>5797f50b-4d08-4bf9-9a2e-d0ef367d8afe</UserSecretsId>
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Google.Apis.Auth" Version="1.80.0" />
     <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.Server" Version="10.0.16" />
     <PackageReference Include="Microsoft.AspNetCore.DataProtection.StackExchangeRedis" Version="10.0.16" />
     <PackageReference Include="Microsoft.AspNetCore.SignalR.StackExchangeRedis" Version="10.0.16" />

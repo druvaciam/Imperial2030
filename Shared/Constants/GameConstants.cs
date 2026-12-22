@@ -80,4 +80,14 @@ public static class GameConstants
     // (selected by default in the game lobby UI and used as a fallback when an in-progress
     // game references an RL model no longer present on the server).
     public const string BestRlBotType = "RL-Best";
+
+    // Account management & external authentication constants shared across Client and Server.
+    public const int MaxUserNameLength = 50;
+    public const string GoogleLoginProvider = "Google";
+
+    // Rankings dashboard slicing & materialized-stat column bounds.
+    public const int DefaultRankingsSliceSize = 50;
+    public const int MaxRankingsSliceSize = 100;
+    public const int MaxRankingPlayerKeyLength = 128;
+    public const int MaxRankingDisplayNameLength = 64;
 }

@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+
+  <data name="Title" xml:space="preserve"><value>Уліковы запіс</value></data>
+  <data name="Subtitle" xml:space="preserve"><value>Прагляд даных профілю, змена імя карыстальніка ці пароля і кіраванне падключанымі спосабамі ўваходу.</value></data>
+  <data name="BackToLobby" xml:space="preserve"><value>Вярнуцца ў лобі</value></data>
+  <data name="GuestNotice" xml:space="preserve"><value>Вы ўвайшлі як госць. Зарэгіструйце ўліковы запіс, каб кіраваць профілем і адсочваць свой рэйтынг.</value></data>
+  <data name="LoadError" xml:space="preserve"><value>Не ўдалося загрузіць даныя ўліковага запісу. Абнавіце старонку і паспрабуйце зноў.</value></data>
+
+  <data name="Profile_Heading" xml:space="preserve"><value>Профіль</value></data>
+  <data name="Email_Label" xml:space="preserve"><value>Электронная пошта</value></data>
+  <data name="UserName_Label" xml:space="preserve"><value>Імя карыстальніка</value></data>
+  <data name="UserName_Help" xml:space="preserve"><value>Адлюстроўваецца ў гульнях і рэйтынгу, а таксама выкарыстоўваецца для ўваходу.</value></data>
+  <data name="SaveName_Button" xml:space="preserve"><value>Захаваць імя</value></data>
+  <data name="SaveName_Success" xml:space="preserve"><value>Імя карыстальніка паспяхова абноўлена.</value></data>
+  <data name="SaveName_Failed" xml:space="preserve"><value>Не ўдалося абнавіць імя карыстальніка.</value></data>
+
+  <data name="Password_ChangeHeading" xml:space="preserve"><value>Змяніць пароль</value></data>
+  <data name="Password_SetHeading" xml:space="preserve"><value>Усталяваць пароль</value></data>
+  <data name="Password_SetHelp" xml:space="preserve"><value>Ваш уліковы запіс быў створаны праз Google. Усталюйце пароль, калі хочаце таксама ўваходзіць па імені і паролі.</value></data>
+  <data name="Password_Current" xml:space="preserve"><value>Бягучы пароль</value></data>
+  <data name="Password_New" xml:space="preserve"><value>Новы пароль</value></data>
+  <data name="Password_Confirm" xml:space="preserve"><value>Пацвердзіце новы пароль</value></data>
+  <data name="Password_ChangeButton" xml:space="preserve"><value>Змяніць пароль</value></data>
+  <data name="Password_SetButton" xml:space="preserve"><value>Усталяваць пароль</value></data>
+  <data name="Password_Success" xml:space="preserve"><value>Пароль паспяхова абноўлены.</value></data>
+  <data name="Password_Failed" xml:space="preserve"><value>Не ўдалося абнавіць пароль.</value></data>
+
+  <data name="Google_Heading" xml:space="preserve"><value>Уваход праз Google</value></data>
+  <data name="Google_LinkedBadge" xml:space="preserve"><value>Прывязана</value></data>
+  <data name="Google_LinkedDescription" xml:space="preserve"><value>Вы можаце ўваходзіць у гэты ўліковы запіс праз Google.</value></data>
+  <data name="Google_NotLinkedDescription" xml:space="preserve"><value>Прывяжыце свой уліковы запіс Google, каб уваходзіць у адзін клік.</value></data>
+  <data name="Google_UnlinkButton" xml:space="preserve"><value>Адвязаць Google</value></data>
+  <data name="Google_UnlinkNeedsPassword" xml:space="preserve"><value>Спачатку ўсталюйце лакальны пароль, перш чым адвязваць Google.</value></data>
+  <data name="Google_LinkSuccess" xml:space="preserve"><value>Уліковы запіс Google паспяхова прывязаны.</value></data>
+  <data name="Google_LinkFailed" xml:space="preserve"><value>Не ўдалося прывязаць уліковы запіс Google.</value></data>
+  <data name="Google_UnlinkSuccess" xml:space="preserve"><value>Уліковы запіс Google адвязаны.</value></data>
+  <data name="Google_UnlinkFailed" xml:space="preserve"><value>Не ўдалося адвязаць уліковы запіс Google.</value></data>
+</root>

@@ -18,8 +18,10 @@
   <data name="UserName" xml:space="preserve"><value>User Name</value></data>
   <data name="Password" xml:space="preserve"><value>Password</value></data>
   <data name="SubmitButton" xml:space="preserve"><value>Login</value></data>
+  <data name="ForgotPasswordLink" xml:space="preserve"><value>Forgot password?</value></data>
   <data name="OrSeparator" xml:space="preserve"><value>— or —</value></data>
   <data name="GuestButton" xml:space="preserve"><value>Continue as Guest (Watch Only)</value></data>
   <data name="LoginFailed" xml:space="preserve"><value>Login failed.</value></data>
+  <data name="GoogleLoginFailed" xml:space="preserve"><value>Google sign-in failed.</value></data>
   <data name="GuestLoginFailed" xml:space="preserve"><value>Guest login failed.</value></data>
 </root>

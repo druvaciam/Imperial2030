@@ -54,7 +54,7 @@
                     }
                     else
                     {
-                        <span class="me-3 d-none d-lg-inline">@Shared["Layout_Hello", context.User.Identity?.Name ?? ""]</span>
+                        <a href="account" class="me-3 d-none d-lg-inline" title="@Shared["Layout_AccountTooltip"]">@Shared["Layout_Hello", context.User.Identity?.Name ?? ""]</a>
                         <a href="logout">@Shared["Layout_Logout"]</a>
                     }
                 </Authorized>
@@ -63,6 +63,7 @@
                     <a href="register" class="ms-3">@Shared["Layout_Register"]</a>
                 </NotAuthorized>
             </AuthorizeView>
+            <a href="rankings" class="ms-3">@Shared["Layout_Rankings"]</a>
             <a href="about" class="ms-3">@Shared["Layout_About"]</a>
         </div>
 

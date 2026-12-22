@@ -524,6 +524,9 @@
 
 
 @code {
+    [SupplyParameterFromQuery(Name = "page")]
+    public int? QueryPage { get; set; }
+
     private const int PageSize = GameConstants.DefaultLobbyPageSize;
     private const int SearchDebounceMs = 300;
     private const int SignalRRefreshDebounceMs = 500;
@@ -532,6 +535,7 @@
 
     private List<GameDto>? games;
     private int currentPage = 1;
+    private bool isInitialized = false;
     private int totalCount = 0;
     private int totalPages = 0;
     private bool isPageLoading = false;
@@ -662,6 +666,7 @@
     {
         await SaveFiltersAsync();
         currentPage = 1;
+        SyncPageUrl(replace: true);
         await LoadGamesAsync();
     }
 
@@ -686,6 +691,7 @@
             currentPage = 1;
             await InvokeAsync(async () =>
             {
+                SyncPageUrl(replace: true);
                 await LoadGamesAsync();
                 StateHasChanged();
             });
@@ -762,6 +768,7 @@
         }
 
         currentPage = targetPage;
+        SyncPageUrl();
         await LoadGamesAsync();
 
         try
@@ -771,6 +778,26 @@
         catch (Exception)
         {
             // Non-critical scroll helper.
+        }
+    }
+
+    private void SyncPageUrl(bool replace = false)
+    {
+        var targetUri = NavigationManager.GetUriWithQueryParameter("page", currentPage > 1 ? currentPage : (int?)null);
+        if (!string.Equals(NavigationManager.Uri, targetUri, StringComparison.Ordinal))
+        {
+            NavigationManager.NavigateTo(targetUri, forceLoad: false, replace: replace);
+        }
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!isInitialized) return;
+        int requestedPage = Math.Max(1, QueryPage ?? 1);
+        if (requestedPage != currentPage)
+        {
+            currentPage = requestedPage;
+            await LoadGamesAsync();
         }
     }
 
@@ -812,6 +839,8 @@
         StateHasChanged();
 
         await LoadFiltersAsync();
+        currentPage = Math.Max(1, QueryPage ?? 1);
+        isInitialized = true;
         await LoadGamesAsync();
 
         liveRefreshCts = new CancellationTokenSource();
@@ -901,6 +930,7 @@
             if (result.TotalPages > 0 && currentPage > result.TotalPages)
             {
                 currentPage = result.TotalPages;
+                SyncPageUrl(replace: true);
                 result = await Http.GetFromJsonAsync<PagedResult<GameDto>>(BuildPagedGamesUrl(), ct);
                 if (ct.IsCancellationRequested || isDisposed || result == null) return;
             }

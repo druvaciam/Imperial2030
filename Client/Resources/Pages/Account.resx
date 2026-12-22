@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+
+  <data name="Title" xml:space="preserve"><value>Account</value></data>
+  <data name="Subtitle" xml:space="preserve"><value>View your account details, change your username or password, and manage connected sign-in methods.</value></data>
+  <data name="BackToLobby" xml:space="preserve"><value>Back to Lobby</value></data>
+  <data name="GuestNotice" xml:space="preserve"><value>You are signed in as a Guest. Register an account to manage your profile and track your ranking.</value></data>
+  <data name="LoadError" xml:space="preserve"><value>Could not load account details. Please refresh and try again.</value></data>
+
+  <data name="Profile_Heading" xml:space="preserve"><value>Profile</value></data>
+  <data name="Email_Label" xml:space="preserve"><value>Email</value></data>
+  <data name="UserName_Label" xml:space="preserve"><value>Username / Display Name</value></data>
+  <data name="UserName_Help" xml:space="preserve"><value>Displayed in games and rankings, and used as your sign-in username.</value></data>
+  <data name="SaveName_Button" xml:space="preserve"><value>Save Name</value></data>
+  <data name="SaveName_Success" xml:space="preserve"><value>Username updated successfully.</value></data>
+  <data name="SaveName_Failed" xml:space="preserve"><value>Failed to update username.</value></data>
+
+  <data name="Password_ChangeHeading" xml:space="preserve"><value>Change Password</value></data>
+  <data name="Password_SetHeading" xml:space="preserve"><value>Set Password</value></data>
+  <data name="Password_SetHelp" xml:space="preserve"><value>Your account was created with Google sign-in. Set a password if you also want to sign in with your username and password.</value></data>
+  <data name="Password_Current" xml:space="preserve"><value>Current Password</value></data>
+  <data name="Password_New" xml:space="preserve"><value>New Password</value></data>
+  <data name="Password_Confirm" xml:space="preserve"><value>Confirm New Password</value></data>
+  <data name="Password_ChangeButton" xml:space="preserve"><value>Change Password</value></data>
+  <data name="Password_SetButton" xml:space="preserve"><value>Set Password</value></data>
+  <data name="Password_Success" xml:space="preserve"><value>Password updated successfully.</value></data>
+  <data name="Password_Failed" xml:space="preserve"><value>Failed to update password.</value></data>
+
+  <data name="Google_Heading" xml:space="preserve"><value>Google Sign-In</value></data>
+  <data name="Google_LinkedBadge" xml:space="preserve"><value>Linked</value></data>
+  <data name="Google_LinkedDescription" xml:space="preserve"><value>You can sign in to this account using Google.</value></data>
+  <data name="Google_NotLinkedDescription" xml:space="preserve"><value>Link your Google account to sign in with one click.</value></data>
+  <data name="Google_UnlinkButton" xml:space="preserve"><value>Unlink Google</value></data>
+  <data name="Google_UnlinkNeedsPassword" xml:space="preserve"><value>Set a local password first before unlinking Google.</value></data>
+  <data name="Google_LinkSuccess" xml:space="preserve"><value>Google account linked successfully.</value></data>
+  <data name="Google_LinkFailed" xml:space="preserve"><value>Failed to link Google account.</value></data>
+  <data name="Google_UnlinkSuccess" xml:space="preserve"><value>Google account unlinked.</value></data>
+  <data name="Google_UnlinkFailed" xml:space="preserve"><value>Failed to unlink Google account.</value></data>
+</root>

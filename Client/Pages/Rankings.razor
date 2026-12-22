@@ -1,0 +1,536 @@
+@page "/rankings"
+@using System.Security.Claims
+@using System.Threading
+@using Imperial2030.Shared.Constants
+@using Imperial2030.Shared.Models
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Web.Virtualization
+@inject HttpClient Http
+@inject AuthenticationStateProvider AuthStateProvider
+@inject NavigationManager Navigation
+@inject IStringLocalizer<Rankings> L
+@inject IStringLocalizer<SharedResource> Shared
+@implements IDisposable
+
+<PageTitle>@L["Title"] - Imperial 2030</PageTitle>
+
+<div class="rankings-page container-fluid py-4">
+    <header class="d-flex align-items-center justify-content-between flex-wrap gap-3 mb-4">
+        <div>
+            <h1 class="display-6 text-white fw-bold mb-1">
+                <i class="bi bi-trophy-fill text-warning me-2"></i>@L["Title"]
+            </h1>
+            <p class="text-white-50 mb-0">@L["Subtitle"]</p>
+        </div>
+        <div class="d-flex gap-2">
+            <button type="button" class="btn btn-outline-light btn-sm" @onclick="RefreshAllAsync" disabled="@isLoadingSummary">
+                <i class="bi bi-arrow-clockwise me-1"></i>@L["Refresh"]
+            </button>
+            <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="@(() => Navigation.NavigateTo("/"))">
+                @L["BackToLobby"]
+            </button>
+        </div>
+    </header>
+
+    @if (isLoadingSummary && summary == null)
+    {
+        <div class="text-center py-5">
+            <div class="spinner-border text-light" role="status">
+                <span class="visually-hidden">@Shared["Common_Loading"]</span>
+            </div>
+        </div>
+    }
+    else if (loadFailed)
+    {
+        <div class="alert alert-danger" role="alert">@L["LoadError"]</div>
+    }
+    else if (summary != null)
+    {
+        <div class="row g-3 mb-4">
+            <div class="col-6 col-lg-3">
+                <div class="kpi-card">
+                    <div class="kpi-label">@L["Kpi_FinishedGames"]</div>
+                    <div class="kpi-value">@summary.TotalFinishedGames.ToString("N0")</div>
+                </div>
+            </div>
+            <div class="col-6 col-lg-3">
+                <div class="kpi-card">
+                    <div class="kpi-label">@L["Kpi_RankedPlayers"]</div>
+                    <div class="kpi-value">@summary.TotalRankedPlayers.ToString("N0")</div>
+                </div>
+            </div>
+            <div class="col-6 col-lg-3">
+                <div class="kpi-card kpi-card-accent">
+                    <div class="kpi-label">@L["Kpi_TopPlayer"]</div>
+                    @if (!string.IsNullOrEmpty(summary.TopPlayerName))
+                    {
+                        <div class="kpi-value text-warning text-truncate" title="@summary.TopPlayerName">@summary.TopPlayerName</div>
+                        <div class="kpi-sub">@L["Kpi_TopPlayerSub", summary.TopPlayerWins, summary.TopPlayerWinRate.ToString("0.0")]</div>
+                    }
+                    else
+                    {
+                        <div class="kpi-value text-white-50">—</div>
+                    }
+                </div>
+            </div>
+            <div class="col-6 col-lg-3">
+                <div class="kpi-card">
+                    <div class="kpi-label">@L["Kpi_HighestVp"]</div>
+                    @if (!string.IsNullOrEmpty(summary.HighestVpHolderName))
+                    {
+                        <div class="kpi-value text-info">@summary.HighestSingleGameVp VP</div>
+                        <div class="kpi-sub text-truncate" title="@summary.HighestVpHolderName">@summary.HighestVpHolderName</div>
+                    }
+                    else
+                    {
+                        <div class="kpi-value text-white-50">—</div>
+                    }
+                </div>
+            </div>
+        </div>
+
+        @if (summary.CurrentUserStanding != null)
+        {
+            var me = summary.CurrentUserStanding;
+            <div class="my-rank-banner mb-4">
+                <div class="d-flex flex-wrap align-items-center justify-content-between gap-3">
+                    <div class="d-flex align-items-center gap-3">
+                        <span class="my-rank-badge">#@me.Rank.ToString("N0")</span>
+                        <div>
+                            <div class="text-white-50 small text-uppercase">@L["YourRank_Label"]</div>
+                            <div class="fw-bold text-white fs-5">@me.DisplayName</div>
+                        </div>
+                    </div>
+                    <div class="d-flex flex-wrap gap-4">
+                        <div>
+                            <div class="text-white-50 small">@L["Col_Games"]</div>
+                            <div class="fw-semibold text-white">@me.GamesPlayed</div>
+                        </div>
+                        <div>
+                            <div class="text-white-50 small">@L["Col_Wins"]</div>
+                            <div class="fw-semibold text-warning">@me.Wins</div>
+                        </div>
+                        <div>
+                            <div class="text-white-50 small">@L["Col_WinRate"]</div>
+                            <div class="fw-semibold text-success">@me.WinRate.ToString("0.0")%</div>
+                        </div>
+                        <div>
+                            <div class="text-white-50 small">@L["Col_AvgRank"]</div>
+                            <div class="fw-semibold text-white">@me.AverageRank.ToString("0.00")</div>
+                        </div>
+                        <div>
+                            <div class="text-white-50 small">@L["Col_AvgVp"]</div>
+                            <div class="fw-semibold text-info">@me.AverageVp.ToString("0.0")</div>
+                        </div>
+                        <div>
+                            <div class="text-white-50 small">@L["Col_BestVp"]</div>
+                            <div class="fw-semibold text-info">@me.BestVp</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        }
+
+        <div class="rankings-panel">
+            <div class="d-flex flex-wrap align-items-center justify-content-between gap-3 mb-3">
+                <div class="btn-group" role="group" aria-label="@L["Tabs_AriaLabel"]">
+                    <button type="button"
+                            class="btn btn-sm @(activeTab == TabPlayers ? "btn-warning text-dark fw-semibold" : "btn-outline-light")"
+                            @onclick="() => SelectTabAsync(TabPlayers)">
+                        <i class="bi bi-people-fill me-1"></i>@L["Tab_Players", summary.TotalRankedPlayers.ToString("N0")]
+                    </button>
+                    <button type="button"
+                            class="btn btn-sm @(activeTab == TabBots ? "btn-warning text-dark fw-semibold" : "btn-outline-light")"
+                            @onclick="() => SelectTabAsync(TabBots)">
+                        <i class="bi bi-cpu-fill me-1"></i>@L["Tab_Bots", summary.TotalRankedBots.ToString("N0")]
+                    </button>
+                </div>
+
+                <div class="d-flex align-items-center gap-3 flex-wrap">
+                    @if (visibleTotalCount.HasValue)
+                    {
+                        <span class="text-white-50 small">@L["ShowingTotal", visibleTotalCount.Value.ToString("N0")]</span>
+                    }
+                    <div class="input-group input-group-sm" style="width: 260px;">
+                        <span class="input-group-text bg-dark text-white border-secondary">
+                            <span class="oi oi-magnifying-glass"></span>
+                        </span>
+                        <input type="text"
+                               class="form-control bg-dark text-white border-secondary"
+                               placeholder="@L["SearchPlaceholder"]"
+                               value="@searchText"
+                               @oninput="OnSearchInput" />
+                    </div>
+                </div>
+            </div>
+
+            @if (visibleTotalCount == 0)
+            {
+                <div class="alert alert-info text-center mb-0" role="alert">
+                    @(string.IsNullOrWhiteSpace(searchText) ? L["NoRankingsYet"] : L["NoSearchMatches"])
+                </div>
+            }
+
+            <div class="rankings-scroll-container @(visibleTotalCount == 0 ? "d-none" : "")">
+                <table class="table table-dark table-hover align-middle mb-0 rankings-table">
+                    <thead>
+                        <tr>
+                            <th class="sortable-col" @onclick='() => SortByAsync("rank")'>@L["Col_Rank"] @SortIndicator("rank")</th>
+                            <th class="sortable-col" @onclick='() => SortByAsync("name")'>@L["Col_Player"] @SortIndicator("name")</th>
+                            <th class="text-end sortable-col" @onclick='() => SortByAsync("games")'>@L["Col_Games"] @SortIndicator("games")</th>
+                            <th class="text-end sortable-col" @onclick='() => SortByAsync("wins")'>@L["Col_Wins"] @SortIndicator("wins")</th>
+                            <th class="text-end sortable-col" @onclick='() => SortByAsync("winrate")'>@L["Col_WinRate"] @SortIndicator("winrate")</th>
+                            <th class="text-end sortable-col" @onclick='() => SortByAsync("avgrank")'>@L["Col_AvgRank"] @SortIndicator("avgrank")</th>
+                            <th class="text-end sortable-col" @onclick='() => SortByAsync("avgvp")'>@L["Col_AvgVp"] @SortIndicator("avgvp")</th>
+                            <th class="text-end sortable-col" @onclick='() => SortByAsync("bestvp")'>@L["Col_BestVp"] @SortIndicator("bestvp")</th>
+                            <th class="text-end sortable-col" @onclick='() => SortByAsync("lastplayed")'>@L["Col_LastPlayed"] @SortIndicator("lastplayed")</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <Virtualize @ref="virtualizeRef"
+                                    TItem="PlayerRankingDto"
+                                    ItemsProvider="LoadRankingItemsAsync"
+                                    ItemSize="48"
+                                    OverscanCount="10">
+                            <ItemContent Context="entry">
+                                @{
+                                    bool isMe = !entry.IsBot && currentUserId != null && entry.PlayerKey == currentUserId;
+                                }
+                                <tr class="ranking-data-row @(isMe ? "ranking-row-me" : "")" @key="entry.PlayerKey">
+                                    <td class="fw-bold">
+                                        @if (entry.Rank == 1 && sortColumn == "rank" && sortAscending && string.IsNullOrWhiteSpace(searchText))
+                                        {
+                                            <span class="rank-medal" title="#1">&#x1F947;</span>
+                                        }
+                                        else if (entry.Rank == 2 && sortColumn == "rank" && sortAscending && string.IsNullOrWhiteSpace(searchText))
+                                        {
+                                            <span class="rank-medal" title="#2">&#x1F948;</span>
+                                        }
+                                        else if (entry.Rank == 3 && sortColumn == "rank" && sortAscending && string.IsNullOrWhiteSpace(searchText))
+                                        {
+                                            <span class="rank-medal" title="#3">&#x1F949;</span>
+                                        }
+                                        else
+                                        {
+                                            <span class="text-white-50">#@entry.Rank.ToString("N0")</span>
+                                        }
+                                    </td>
+                                    <td>
+                                        <span class="fw-semibold text-white">@entry.DisplayName</span>
+                                        @if (isMe)
+                                        {
+                                            <span class="badge bg-info text-dark ms-2">@L["Badge_You"]</span>
+                                        }
+                                        @if (entry.IsBot)
+                                        {
+                                            <span class="badge bg-secondary ms-2">@L["Badge_Bot"]</span>
+                                        }
+                                    </td>
+                                    <td class="text-end">@entry.GamesPlayed</td>
+                                    <td class="text-end fw-semibold text-warning">@entry.Wins</td>
+                                    <td class="text-end text-success">@entry.WinRate.ToString("0.0")%</td>
+                                    <td class="text-end">@entry.AverageRank.ToString("0.00")</td>
+                                    <td class="text-end text-info">@entry.AverageVp.ToString("0.0")</td>
+                                    <td class="text-end">@entry.BestVp</td>
+                                    <td class="text-end text-white-50 small">
+                                        @(entry.LastPlayedUtc.HasValue ? entry.LastPlayedUtc.Value.ToLocalTime().ToString("d") : "—")
+                                    </td>
+                                </tr>
+                            </ItemContent>
+                            <Placeholder>
+                                <tr class="ranking-data-row">
+                                    <td colspan="9">
+                                        <div class="placeholder-glow">
+                                            <span class="placeholder col-12 bg-secondary rounded"></span>
+                                        </div>
+                                    </td>
+                                </tr>
+                            </Placeholder>
+                        </Virtualize>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    }
+</div>
+
+<style>
+    .rankings-page {
+        max-width: 1400px;
+        padding-inline: 1.5rem;
+    }
+
+    .kpi-card {
+        background-color: #2c3e50;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 10px;
+        padding: 1rem 1.25rem;
+        height: 100%;
+    }
+
+    .kpi-card-accent {
+        border-color: rgba(241, 196, 15, 0.45);
+    }
+
+    .kpi-label {
+        font-size: 0.78rem;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: #aab7c4;
+        margin-bottom: 0.35rem;
+    }
+
+    .kpi-value {
+        font-size: 1.6rem;
+        font-weight: 700;
+        color: #fff;
+        line-height: 1.2;
+    }
+
+    .kpi-sub {
+        font-size: 0.82rem;
+        color: #aab7c4;
+        margin-top: 0.2rem;
+    }
+
+    .my-rank-banner {
+        background: linear-gradient(135deg, rgba(52, 152, 219, 0.22), rgba(44, 62, 80, 0.95));
+        border: 1px solid rgba(52, 152, 219, 0.5);
+        border-radius: 10px;
+        padding: 1rem 1.25rem;
+    }
+
+    .my-rank-badge {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 56px;
+        height: 52px;
+        padding: 0 0.75rem;
+        border-radius: 999px;
+        background-color: #f1c40f;
+        color: #1a1e21;
+        font-size: 1.15rem;
+        font-weight: 800;
+    }
+
+    .rankings-panel {
+        background-color: #2c3e50;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 10px;
+        padding: 1.25rem;
+    }
+
+    .rankings-scroll-container {
+        max-height: 68vh;
+        overflow-y: auto;
+        overflow-x: auto;
+        border-radius: 6px;
+    }
+
+    .rankings-table thead th {
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        background-color: #1f2a35;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.16);
+        color: #cfd8dc;
+        font-size: 0.85rem;
+        white-space: nowrap;
+    }
+
+    .ranking-data-row {
+        height: 48px;
+    }
+
+    .sortable-col {
+        cursor: pointer;
+        user-select: none;
+    }
+
+    .sortable-col:hover {
+        color: #f1c40f;
+    }
+
+    .ranking-row-me {
+        background-color: rgba(52, 152, 219, 0.16) !important;
+    }
+
+    .rank-medal {
+        font-size: 1.15rem;
+    }
+</style>
+
+@code {
+    private const string TabPlayers = "players";
+    private const string TabBots = "bots";
+    private const int SearchDebounceMs = 300;
+
+    private RankingsSummaryDto? summary;
+    private Virtualize<PlayerRankingDto>? virtualizeRef;
+    private bool isLoadingSummary = true;
+    private bool loadFailed = false;
+    private string? currentUserId;
+    private bool isGuest = false;
+
+    private string activeTab = TabPlayers;
+    private string searchText = string.Empty;
+    private string sortColumn = "rank";
+    private bool sortAscending = true;
+    private int? visibleTotalCount;
+
+    private CancellationTokenSource? searchDebounceCts;
+    private bool isDisposed = false;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var authState = await AuthStateProvider.GetAuthenticationStateAsync();
+        var user = authState.User;
+        isGuest = user.IsInRole(GameConstants.GuestRole);
+        currentUserId = isGuest
+            ? null
+            : user.FindFirst(c => c.Type == "sub")?.Value
+              ?? user.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+
+        await LoadSummaryAsync();
+    }
+
+    private async Task LoadSummaryAsync()
+    {
+        isLoadingSummary = true;
+        loadFailed = false;
+        try
+        {
+            summary = await Http.GetFromJsonAsync<RankingsSummaryDto>("api/rankings/summary");
+        }
+        catch
+        {
+            loadFailed = true;
+        }
+        finally
+        {
+            isLoadingSummary = false;
+        }
+    }
+
+    private async Task RefreshAllAsync()
+    {
+        await LoadSummaryAsync();
+        if (virtualizeRef != null)
+        {
+            await virtualizeRef.RefreshDataAsync();
+        }
+    }
+
+    private async ValueTask<ItemsProviderResult<PlayerRankingDto>> LoadRankingItemsAsync(ItemsProviderRequest request)
+    {
+        int take = Math.Clamp(request.Count, 1, GameConstants.MaxRankingsSliceSize);
+        var sortDir = sortAscending ? "asc" : "desc";
+        var url = $"api/rankings/items?tab={activeTab}&skip={request.StartIndex}&take={take}&sortBy={sortColumn}&sortDir={sortDir}";
+        var trimmed = searchText.Trim();
+        if (!string.IsNullOrEmpty(trimmed))
+        {
+            url += $"&search={Uri.EscapeDataString(trimmed)}";
+        }
+
+        try
+        {
+            var slice = await Http.GetFromJsonAsync<RankingsSliceDto>(url, request.CancellationToken);
+            if (slice == null)
+            {
+                return new ItemsProviderResult<PlayerRankingDto>(Array.Empty<PlayerRankingDto>(), 0);
+            }
+
+            if (visibleTotalCount != slice.TotalCount)
+            {
+                visibleTotalCount = slice.TotalCount;
+                StateHasChanged();
+            }
+
+            return new ItemsProviderResult<PlayerRankingDto>(slice.Items, slice.TotalCount);
+        }
+        catch (OperationCanceledException)
+        {
+            return new ItemsProviderResult<PlayerRankingDto>(Array.Empty<PlayerRankingDto>(), visibleTotalCount ?? 0);
+        }
+        catch
+        {
+            return new ItemsProviderResult<PlayerRankingDto>(Array.Empty<PlayerRankingDto>(), 0);
+        }
+    }
+
+    private async Task SelectTabAsync(string tab)
+    {
+        if (activeTab == tab) return;
+        activeTab = tab;
+        visibleTotalCount = null;
+        if (virtualizeRef != null)
+        {
+            await virtualizeRef.RefreshDataAsync();
+        }
+    }
+
+    private async Task SortByAsync(string col)
+    {
+        if (sortColumn == col)
+        {
+            sortAscending = !sortAscending;
+        }
+        else
+        {
+            sortColumn = col;
+            sortAscending = col is "rank" or "name" or "avgrank";
+        }
+
+        if (virtualizeRef != null)
+        {
+            await virtualizeRef.RefreshDataAsync();
+        }
+    }
+
+    private void OnSearchInput(ChangeEventArgs e)
+    {
+        searchText = e.Value?.ToString() ?? string.Empty;
+
+        searchDebounceCts?.Cancel();
+        searchDebounceCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        searchDebounceCts = cts;
+        _ = DebouncedSearchRefreshAsync(cts.Token);
+    }
+
+    private async Task DebouncedSearchRefreshAsync(CancellationToken token)
+    {
+        try
+        {
+            await Task.Delay(SearchDebounceMs, token);
+            if (isDisposed || token.IsCancellationRequested) return;
+            await InvokeAsync(async () =>
+            {
+                visibleTotalCount = null;
+                if (virtualizeRef != null)
+                {
+                    await virtualizeRef.RefreshDataAsync();
+                }
+                StateHasChanged();
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by a newer keystroke.
+        }
+    }
+
+    private string SortIndicator(string col)
+    {
+        if (sortColumn != col) return string.Empty;
+        return sortAscending ? "▲" : "▼";
+    }
+
+    public void Dispose()
+    {
+        isDisposed = true;
+        searchDebounceCts?.Cancel();
+        searchDebounceCts?.Dispose();
+    }
+}

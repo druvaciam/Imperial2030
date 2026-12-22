@@ -20,6 +20,7 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser>
     public DbSet<TerritoryState> TerritoryStates { get; set; } = default!;
     public DbSet<Unit> Units { get; set; } = default!;
     public DbSet<GameAction> GameActions { get; set; } = default!;
+    public DbSet<PlayerRankingStat> PlayerRankingStats { get; set; } = default!;
 
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
     {
@@ -39,12 +40,33 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser>
             entity.Property(g => g.Status)
                 .HasMaxLength(GameConstants.MaxGameStatusLength);
             entity.HasIndex(g => new { g.Status, g.CreatedAt });
+            entity.HasIndex(g => new { g.Status, g.IsRankingProcessed });
             entity.HasIndex(g => g.CreatedAt);
             entity.HasIndex(g => g.Name);
         });
 
         builder.Entity<Player>()
             .HasIndex(p => new { p.UserId, p.GameId });
+
+        builder.Entity<PlayerRankingStat>(entity =>
+        {
+            entity.HasIndex(r => new { r.IsBot, r.PlayerKey })
+                .IsUnique()
+                .HasDatabaseName("IX_PlayerRankingStats_IsBot_PlayerKey");
+
+            // Directional composite index matching the default leaderboard ORDER BY so SQLite,
+            // SQL Server, and PostgreSQL serve slices via forward index scan with no temp sort.
+            entity.HasIndex(r => new { r.IsBot, r.Wins, r.WinRate, r.AverageRank, r.AverageVp, r.DisplayName })
+                .IsDescending(false, true, true, false, true, false)
+                .HasDatabaseName("IX_PlayerRankingStats_Leaderboard");
+
+            entity.HasIndex(r => new { r.IsBot, r.DisplayName })
+                .HasDatabaseName("IX_PlayerRankingStats_IsBot_DisplayName");
+
+            entity.HasIndex(r => new { r.IsBot, r.BestVp })
+                .IsDescending(false, true)
+                .HasDatabaseName("IX_PlayerRankingStats_IsBot_BestVp");
+        });
     }
 }
 

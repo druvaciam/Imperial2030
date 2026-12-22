@@ -17,12 +17,14 @@ namespace Imperial2030.Server.Services
     {
         Task NotifyGameStartedAsync(Game game);
         Task NotifyGameFinishedAsync(Game game, string summary);
+        Task SendPasswordResetEmailAsync(string toEmail, string userName, string resetUrl);
     }
 
     public class NoOpNotificationService : INotificationService
     {
         public Task NotifyGameStartedAsync(Game game) => Task.CompletedTask;
         public Task NotifyGameFinishedAsync(Game game, string summary) => Task.CompletedTask;
+        public Task SendPasswordResetEmailAsync(string toEmail, string userName, string resetUrl) => Task.CompletedTask;
     }
 
     public class NotificationService : INotificationService
@@ -235,6 +237,45 @@ namespace Imperial2030.Server.Services
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error preparing GameFinished notification.");
+            }
+        }
+
+        public async Task SendPasswordResetEmailAsync(string toEmail, string userName, string resetUrl)
+        {
+            try
+            {
+                var functionUrl = _configuration["AzureFunctionNotificationUrl"];
+                if (string.IsNullOrEmpty(functionUrl))
+                {
+                    _logger.LogWarning("AzureFunctionNotificationUrl is not configured; cannot send password reset email.");
+                    return;
+                }
+
+                var payload = new
+                {
+                    ToEmail = toEmail,
+                    UserName = userName,
+                    ResetUrl = resetUrl
+                };
+
+                var json = System.Text.Json.JsonSerializer.Serialize(payload);
+                using var request = new HttpRequestMessage(HttpMethod.Post, $"{functionUrl.TrimEnd('/')}/api/PasswordReset");
+                var functionKey = _configuration["AzureFunctionNotificationKey"];
+                if (!string.IsNullOrEmpty(functionKey))
+                {
+                    request.Headers.Add("x-functions-key", functionKey);
+                }
+                request.Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
+                using var response = await _httpClient.SendAsync(request);
+                if (!response.IsSuccessStatusCode)
+                {
+                    var errorContent = await response.Content.ReadAsStringAsync();
+                    _logger.LogError("Failed to send PasswordReset email. Status code: {StatusCode}. Details: {Details}", response.StatusCode, errorContent);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error calling PasswordReset notification endpoint.");
             }
         }
     }

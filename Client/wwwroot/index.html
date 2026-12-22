@@ -121,6 +121,62 @@
                 element.scrollTop = element.scrollHeight;
             }
         };
+
+        // Google Identity Services (GIS) loader & button renderer. Loaded on demand only when the
+        // server reports a configured Google ClientId so offline / unconfigured deployments never
+        // request an external script.
+        window.imperialGoogleAuth = (() => {
+            let scriptPromise = null;
+
+            function ensureScriptLoaded() {
+                if (window.google && window.google.accounts && window.google.accounts.id) {
+                    return Promise.resolve();
+                }
+                if (!scriptPromise) {
+                    scriptPromise = new Promise((resolve, reject) => {
+                        const script = document.createElement("script");
+                        script.src = "https://accounts.google.com/gsi/client";
+                        script.async = true;
+                        script.defer = true;
+                        script.onload = () => resolve();
+                        script.onerror = () => {
+                            scriptPromise = null;
+                            reject(new Error("Failed to load Google Identity Services."));
+                        };
+                        document.head.appendChild(script);
+                    });
+                }
+                return scriptPromise;
+            }
+
+            async function renderButton(elementId, clientId, dotNetRef, callbackMethod, buttonText) {
+                const container = document.getElementById(elementId);
+                if (!container || !clientId) return false;
+
+                await ensureScriptLoaded();
+                if (!window.google || !window.google.accounts || !window.google.accounts.id) return false;
+
+                container.innerHTML = "";
+                window.google.accounts.id.initialize({
+                    client_id: clientId,
+                    callback: (response) => {
+                        if (response && response.credential) {
+                            dotNetRef.invokeMethodAsync(callbackMethod, response.credential);
+                        }
+                    }
+                });
+
+                window.google.accounts.id.renderButton(container, {
+                    theme: "outline",
+                    size: "large",
+                    text: buttonText || "continue_with",
+                    width: Math.min(360, Math.max(240, container.clientWidth || 320))
+                });
+                return true;
+            }
+
+            return { renderButton };
+        })();
     </script>
 </body>
 

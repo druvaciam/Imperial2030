@@ -20,5 +20,7 @@
   <data name="Password" xml:space="preserve"><value>Password</value></data>
   <data name="ConfirmPassword" xml:space="preserve"><value>Confirm Password</value></data>
   <data name="SubmitButton" xml:space="preserve"><value>Register</value></data>
+  <data name="OrSeparator" xml:space="preserve"><value>— or —</value></data>
   <data name="RegistrationFailed" xml:space="preserve"><value>Registration failed.</value></data>
+  <data name="GoogleRegistrationFailed" xml:space="preserve"><value>Google sign-up failed.</value></data>
 </root>

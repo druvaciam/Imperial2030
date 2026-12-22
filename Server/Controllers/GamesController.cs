@@ -32,10 +32,11 @@ public class GamesController : ControllerBase
     private readonly Imperial2030.Server.Services.BotTypeCatalog _botTypeCatalog;
     private readonly Imperial2030.Server.Services.IGameLockManager _gameLocks;
     private readonly Imperial2030.Server.Services.GameSnapshotCache? _snapshotCache;
+    private readonly Imperial2030.Server.Services.RankingsService? _rankingsService;
 
-    // logger, botTypeCatalog, gameLocks, and snapshotCache are optional so the many direct
+    // logger, botTypeCatalog, gameLocks, snapshotCache, and rankingsService are optional so the many direct
     // `new GamesController(...)` constructions in Tests/ keep working; DI supplies the real ones in production.
-    public GamesController(ApplicationDbContext context, UserManager<ApplicationUser> userManager, IHubContext<Imperial2030.Server.Hubs.GameHub> hubContext, Imperial2030.Server.Services.PresenceTracker presenceTracker, Imperial2030.Server.Services.BotService botService, Imperial2030.Server.Services.INotificationService notificationService, ILogger<GamesController>? logger = null, Imperial2030.Server.Services.BotTypeCatalog? botTypeCatalog = null, Imperial2030.Server.Services.IGameLockManager? gameLocks = null, Imperial2030.Server.Services.GameSnapshotCache? snapshotCache = null)
+    public GamesController(ApplicationDbContext context, UserManager<ApplicationUser> userManager, IHubContext<Imperial2030.Server.Hubs.GameHub> hubContext, Imperial2030.Server.Services.PresenceTracker presenceTracker, Imperial2030.Server.Services.BotService botService, Imperial2030.Server.Services.INotificationService notificationService, ILogger<GamesController>? logger = null, Imperial2030.Server.Services.BotTypeCatalog? botTypeCatalog = null, Imperial2030.Server.Services.IGameLockManager? gameLocks = null, Imperial2030.Server.Services.GameSnapshotCache? snapshotCache = null, Imperial2030.Server.Services.RankingsService? rankingsService = null)
     {
         _context = context;
         _userManager = userManager;
@@ -47,6 +48,7 @@ public class GamesController : ControllerBase
         _botTypeCatalog = botTypeCatalog ?? new Imperial2030.Server.Services.BotTypeCatalog();
         _gameLocks = gameLocks ?? Imperial2030.Server.Services.GameLockManager.Shared;
         _snapshotCache = snapshotCache;
+        _rankingsService = rankingsService;
     }
 
     private static string EscapeLikePattern(string value) =>
@@ -507,6 +509,11 @@ public class GamesController : ControllerBase
             if (player == null || !player.IsHost) return Forbid();
         }
 
+        if (game.Status == GameStatus.Finished && game.IsRankingProcessed && _rankingsService != null)
+        {
+            await _rankingsService.RevertDeletedGameAsync(_context, game);
+        }
+
         await _context.GameActions.Where(a => a.GameId == gameId).ExecuteDeleteAsync();
 
         _context.Bonds.RemoveRange(game.Bonds);
@@ -522,6 +529,7 @@ public class GamesController : ControllerBase
         // never reach this game's entries and they would sit in the singleton for the process lifetime.
         _presenceTracker.RemoveGame(gameId.ToString());
         _snapshotCache?.Invalidate(gameId);
+        _rankingsService?.InvalidateCache();
 
         await _hubContext.Clients.All.SendAsync("GameDeleted", gameId);
         await _hubContext.Clients.All.SendAsync("GameUpdated", gameId);
@@ -769,7 +777,13 @@ public class GamesController : ControllerBase
             await finalGame.SetWinnerNameAsync(_context);
             await _context.SaveChangesAsync();
 
+            if (_rankingsService != null)
+            {
+                await _rankingsService.RecordFinishedGameAsync(_context, finalGame);
+            }
+
             if (transaction != null) { await transaction.CommitAsync(); }
+            _rankingsService?.InvalidateCache();
 
             var dto = new GameDto
             {
@@ -1397,6 +1411,10 @@ public class GamesController : ControllerBase
             await game.SetWinnerNameAsync(_context);
             _context.Entry(game).State = EntityState.Modified;
             await _context.SaveChangesAsync();
+            if (_rankingsService != null)
+            {
+                await _rankingsService.RecordFinishedGameAsync(_context, game);
+            }
             _snapshotCache?.Invalidate(gameId);
 
             await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId); // Notify update FIRST so clients see 25 Power
