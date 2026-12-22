@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Data.Common;
 using System.Linq;
 using System.Security.Claims;
 using System.Threading;
@@ -19,6 +20,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Moq;
@@ -50,7 +52,8 @@ namespace Imperial2030.Tests
         private static (GamesController Controller, Mock<IClientProxy> AllProxy, Mock<IClientProxy> GroupProxy) CreateController(
             ApplicationDbContext context,
             string? userId,
-            string? userName = null)
+            string? userName = null,
+            PresenceTracker? presenceTracker = null)
         {
             var mockHub = new Mock<IHubContext<GameHub>>();
             var mockClients = new Mock<IHubClients>();
@@ -76,7 +79,7 @@ namespace Imperial2030.Tests
                 context,
                 mockUserManager.Object,
                 mockHub.Object,
-                new PresenceTracker(),
+                presenceTracker ?? new PresenceTracker(),
                 botService,
                 new Mock<INotificationService>().Object);
 
@@ -337,6 +340,231 @@ namespace Imperial2030.Tests
             Assert.Null(broadcastPayload.JoinCode);
             Assert.False(broadcastPayload.IsCurrentUserInGame);
             Assert.False(broadcastPayload.IsCurrentUserHost);
+        }
+
+        private sealed class SqlCaptureInterceptor : DbCommandInterceptor
+        {
+            public List<(string Sql, List<(string Name, object? Value)> Parameters)> Commands { get; } = new();
+
+            public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+                DbCommand command,
+                CommandEventData eventData,
+                InterceptionResult<DbDataReader> result,
+                CancellationToken cancellationToken = default)
+            {
+                var parms = new List<(string, object?)>();
+                foreach (DbParameter p in command.Parameters)
+                {
+                    parms.Add((p.ParameterName, p.Value));
+                }
+                Commands.Add((command.CommandText, parms));
+                return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+            }
+        }
+
+        [Fact]
+        public async Task GetPagedGames_DefaultMultiStatusQuery_UsesStatusCreatedAtIndexWithoutCaseSort()
+        {
+            var interceptor = new SqlCaptureInterceptor();
+            var options = new DbContextOptionsBuilder<SqliteApplicationDbContext>()
+                .UseSqlite(_connection)
+                .AddInterceptors(interceptor)
+                .Options;
+
+            using (var seedContext = new SqliteApplicationDbContext(options))
+            {
+                await seedContext.Database.MigrateAsync();
+                var t0 = new DateTime(2026, 2, 1, 0, 0, 0, DateTimeKind.Utc);
+                seedContext.Games.AddRange(
+                    new Game { Id = Guid.NewGuid(), Name = "FinishedGame", Status = GameStatus.Finished, CreatedAt = t0.AddMinutes(3), MaxPlayers = 6 },
+                    new Game { Id = Guid.NewGuid(), Name = "InProgressGame", Status = GameStatus.InProgress, CreatedAt = t0.AddMinutes(2), MaxPlayers = 6 },
+                    new Game { Id = Guid.NewGuid(), Name = "LobbyGame", Status = GameStatus.Lobby, CreatedAt = t0.AddMinutes(1), MaxPlayers = 6 }
+                );
+                await seedContext.SaveChangesAsync();
+            }
+
+            interceptor.Commands.Clear();
+
+            using var readContext = new SqliteApplicationDbContext(options);
+            var (controller, _, _) = CreateController(readContext, userId: null);
+            var result = (await controller.GetPagedGames(page: 1, pageSize: 24)).Value;
+
+            Assert.NotNull(result);
+            Assert.Equal(
+                new[] { GameStatus.Lobby, GameStatus.InProgress, GameStatus.Finished },
+                result!.Items.Select(g => g.Status).ToArray());
+
+            var pageIdCommand = Assert.Single(interceptor.Commands, c =>
+                c.Sql.Contains("ORDER BY", StringComparison.OrdinalIgnoreCase) &&
+                c.Sql.Contains("LIMIT", StringComparison.OrdinalIgnoreCase));
+
+            // Sorting via CASE WHEN prevents B-tree index usage and forces a full-table sort at 1M rows.
+            Assert.DoesNotContain("CASE", pageIdCommand.Sql, StringComparison.OrdinalIgnoreCase);
+
+            using var explainCmd = _connection.CreateCommand();
+            explainCmd.CommandText = "EXPLAIN QUERY PLAN " + pageIdCommand.Sql;
+            foreach (var (name, value) in pageIdCommand.Parameters)
+            {
+                var p = explainCmd.CreateParameter();
+                p.ParameterName = name;
+                p.Value = value ?? DBNull.Value;
+                explainCmd.Parameters.Add(p);
+            }
+
+            var planLines = new List<string>();
+            using (var reader = await explainCmd.ExecuteReaderAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    planLines.Add(reader.GetString(3));
+                }
+            }
+            var fullPlan = string.Join("\n", planLines);
+            Assert.Contains("IX_Games_Status_CreatedAt", fullPlan);
+            Assert.DoesNotContain("USE TEMP B-TREE FOR ORDER BY", fullPlan, StringComparison.OrdinalIgnoreCase);
+        }
+
+        [Fact]
+        public async Task GetPagedGames_InMemoryProvider_PreservesLobbyInProgressFinishedOrder()
+        {
+            var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+                .UseInMemoryDatabase($"LobbyOrder_{Guid.NewGuid()}")
+                .Options;
+
+            using var context = new ApplicationDbContext(options);
+            var t0 = new DateTime(2026, 2, 1, 0, 0, 0, DateTimeKind.Utc);
+            context.Games.AddRange(
+                new Game { Id = Guid.NewGuid(), Name = "FinishedGame", Status = GameStatus.Finished, CreatedAt = t0.AddMinutes(3), MaxPlayers = 6 },
+                new Game { Id = Guid.NewGuid(), Name = "InProgressGame", Status = GameStatus.InProgress, CreatedAt = t0.AddMinutes(2), MaxPlayers = 6 },
+                new Game { Id = Guid.NewGuid(), Name = "LobbyGame", Status = GameStatus.Lobby, CreatedAt = t0.AddMinutes(1), MaxPlayers = 6 }
+            );
+            await context.SaveChangesAsync();
+
+            var (controller, _, _) = CreateController(context, userId: null);
+            var result = (await controller.GetPagedGames(page: 1, pageSize: 24)).Value;
+
+            Assert.NotNull(result);
+            Assert.Equal(
+                new[] { GameStatus.Lobby, GameStatus.InProgress, GameStatus.Finished },
+                result!.Items.Select(g => g.Status).ToArray());
+        }
+
+        [Fact]
+        public async Task GamesSchemaHasNameIndex_AndUnpagedGetGames_CapsAt200NewestGames()
+        {
+            const int totalSeeded = 250;
+            const int expectedCap = 200;
+
+            using (var seedContext = CreateContext())
+            {
+                await seedContext.Database.MigrateAsync();
+
+                using var cmd = _connection.CreateCommand();
+                cmd.CommandText = "SELECT name FROM sqlite_master WHERE type='index' AND name='IX_Games_Name';";
+                var nameIndex = (await cmd.ExecuteScalarAsync()) as string;
+                Assert.Equal("IX_Games_Name", nameIndex);
+
+                var baseTime = new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc);
+                for (int i = 0; i < totalSeeded; i++)
+                {
+                    seedContext.Games.Add(new Game
+                    {
+                        Id = Guid.NewGuid(),
+                        Name = $"Game-{i:D4}",
+                        Status = GameStatus.InProgress,
+                        CreatedAt = baseTime.AddMinutes(i),
+                        MaxPlayers = 6
+                    });
+                }
+                await seedContext.SaveChangesAsync();
+            }
+
+            using var readContext = CreateContext();
+            var (controller, _, _) = CreateController(readContext, userId: null);
+            var games = (await controller.GetGames()).Value?.ToList();
+
+            Assert.NotNull(games);
+            Assert.Equal(expectedCap, games!.Count);
+            Assert.Equal($"Game-{totalSeeded - 1:D4}", games[0].Name);
+            Assert.Equal($"Game-{totalSeeded - expectedCap:D4}", games[^1].Name);
+        }
+
+        [Fact]
+        public async Task GetPagedGames_OnlyActive_ReturnsOnlyInProgressGamesWithActivePlayersAndStampsActiveCount()
+        {
+            var activeOlderId = Guid.NewGuid();
+            var activeNewerId = Guid.NewGuid();
+            var idleInProgressId = Guid.NewGuid();
+            var finishedViewedId = Guid.NewGuid();
+            var lobbyWithPlayerId = Guid.NewGuid();
+
+            using (var seedContext = CreateContext())
+            {
+                await seedContext.Database.MigrateAsync();
+
+                var t0 = new DateTime(2026, 4, 1, 0, 0, 0, DateTimeKind.Utc);
+                seedContext.Games.AddRange(
+                    new Game { Id = activeOlderId, Name = "Live Older", Status = GameStatus.InProgress, CreatedAt = t0.AddMinutes(1), MaxPlayers = 6 },
+                    new Game { Id = activeNewerId, Name = "Live Newer", Status = GameStatus.InProgress, CreatedAt = t0.AddMinutes(2), MaxPlayers = 6 },
+                    new Game { Id = idleInProgressId, Name = "Idle InProgress", Status = GameStatus.InProgress, CreatedAt = t0.AddMinutes(3), MaxPlayers = 6 },
+                    new Game { Id = finishedViewedId, Name = "Finished Viewed", Status = GameStatus.Finished, CreatedAt = t0.AddMinutes(4), MaxPlayers = 6 },
+                    new Game { Id = lobbyWithPlayerId, Name = "Lobby Waiting", Status = GameStatus.Lobby, CreatedAt = t0.AddMinutes(5), MaxPlayers = 6 }
+                );
+                await seedContext.SaveChangesAsync();
+            }
+
+            var tracker = new PresenceTracker();
+            // Two distinct players (one with two tabs) in activeOlderId.
+            tracker.AddActivePlayer(activeOlderId.ToString(), "user-1", "conn-1a");
+            tracker.AddActivePlayer(activeOlderId.ToString(), "user-1", "conn-1b");
+            tracker.AddActivePlayer(activeOlderId.ToString(), "user-2", "conn-2");
+            // One player in activeNewerId.
+            tracker.AddActivePlayer(activeNewerId.ToString(), "user-3", "conn-3");
+            // Players viewing Finished or sitting in Lobby must NOT qualify as "Playing Now".
+            tracker.AddActivePlayer(finishedViewedId.ToString(), "user-4", "conn-4");
+            tracker.AddActivePlayer(lobbyWithPlayerId.ToString(), "user-5", "conn-5");
+
+            using var readContext = CreateContext();
+            var (controller, _, _) = CreateController(readContext, userId: null, presenceTracker: tracker);
+
+            // onlyActive=true returns only the 2 active InProgress games, newest first, with counts stamped.
+            var activeOnly = (await controller.GetPagedGames(page: 1, pageSize: 24, onlyActive: true)).Value;
+            Assert.NotNull(activeOnly);
+            Assert.Equal(2, activeOnly!.TotalCount);
+            Assert.Equal(new[] { activeNewerId, activeOlderId }, activeOnly.Items.Select(g => g.Id).ToArray());
+            Assert.Equal(new[] { 1, 2 }, activeOnly.Items.Select(g => g.ActivePlayerCount).ToArray());
+
+            // onlyActive=true with includeInProgress=false yields empty.
+            var suppressed = (await controller.GetPagedGames(page: 1, pageSize: 24, includeInProgress: false, onlyActive: true)).Value;
+            Assert.NotNull(suppressed);
+            Assert.Equal(0, suppressed!.TotalCount);
+            Assert.Empty(suppressed.Items);
+
+            // Unfiltered GetPagedGames stamps ActivePlayerCount only on InProgress games.
+            var allPaged = (await controller.GetPagedGames(page: 1, pageSize: 24, onlyActive: false)).Value;
+            Assert.NotNull(allPaged);
+            Assert.Equal(5, allPaged!.TotalCount);
+            var pagedById = allPaged.Items.ToDictionary(g => g.Id, g => g.ActivePlayerCount);
+            Assert.Equal(2, pagedById[activeOlderId]);
+            Assert.Equal(1, pagedById[activeNewerId]);
+            Assert.Equal(0, pagedById[idleInProgressId]);
+            Assert.Equal(0, pagedById[finishedViewedId]);
+            Assert.Equal(0, pagedById[lobbyWithPlayerId]);
+
+            // Unpaged GetGames also stamps ActivePlayerCount consistently.
+            var allUnpaged = (await controller.GetGames()).Value?.ToDictionary(g => g.Id, g => g.ActivePlayerCount);
+            Assert.NotNull(allUnpaged);
+            Assert.Equal(2, allUnpaged![activeOlderId]);
+            Assert.Equal(1, allUnpaged[activeNewerId]);
+            Assert.Equal(0, allUnpaged[finishedViewedId]);
+            Assert.Equal(0, allUnpaged[lobbyWithPlayerId]);
+
+            // Empty PresenceTracker short-circuits to empty result cleanly.
+            var (emptyController, _, _) = CreateController(readContext, userId: null, presenceTracker: new PresenceTracker());
+            var emptyResult = (await emptyController.GetPagedGames(page: 1, pageSize: 24, onlyActive: true)).Value;
+            Assert.NotNull(emptyResult);
+            Assert.Equal(0, emptyResult!.TotalCount);
+            Assert.Empty(emptyResult.Items);
         }
     }
 }

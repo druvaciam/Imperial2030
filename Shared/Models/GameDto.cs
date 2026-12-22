@@ -38,4 +38,7 @@ public class GameDto
     // human host exists to delete these through the normal host-only path, they're deletable by any
     // signed-in (non-guest) user instead — see GamesController.DeleteGame.
     public bool IsAllBots { get; set; } = false;
+    // Live connected human players currently active in this game room (populated from in-memory
+    // PresenceTracker for InProgress games only; not persisted in the database).
+    public int ActivePlayerCount { get; set; }
 }

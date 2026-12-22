@@ -180,6 +180,45 @@ class TestNotificationsLambda(unittest.TestCase):
         self.assertIn("&lt;script&gt;bad&lt;/script&gt;", html_body)
         self.assertNotIn("<script>", html_body)
 
+    @patch.object(fn, "send_email", return_value=True)
+    def test_password_reset_sends_escaped_link_and_username(self, mock_send) -> None:
+        payload = {
+            "ToEmail": "player@example.com",
+            "UserName": "<b>Alice</b>",
+            "ResetUrl": "https://dgh6mkpmz81a1.cloudfront.net/reset-password?userId=1&token=abc",
+        }
+        res = fn.lambda_handler(_make_event("/api/PasswordReset", payload), None)
+
+        self.assertEqual(res["statusCode"], 200)
+        mock_send.assert_called_once()
+        to_addr, subject, html_body = mock_send.call_args.args
+        self.assertEqual(to_addr, "player@example.com")
+        self.assertIn("Password Reset", subject)
+        self.assertIn("&lt;b&gt;Alice&lt;/b&gt;", html_body)
+        self.assertNotIn("<b>Alice</b>", html_body)
+        self.assertIn("https://dgh6mkpmz81a1.cloudfront.net/reset-password?userId=1&amp;token=abc", html_body)
+
+    @patch.object(fn, "send_email", return_value=True)
+    def test_password_reset_rejects_missing_fields_and_non_http_url(self, mock_send) -> None:
+        res_missing = fn.lambda_handler(_make_event("/api/PasswordReset", {"ToEmail": "a@b.com"}), None)
+        res_js = fn.lambda_handler(
+            _make_event("/api/PasswordReset", {"ToEmail": "a@b.com", "ResetUrl": "javascript:alert(1)"}),
+            None,
+        )
+        self.assertEqual(res_missing["statusCode"], 400)
+        self.assertEqual(res_js["statusCode"], 400)
+        mock_send.assert_not_called()
+
+    @patch.object(fn, "send_email", return_value=False)
+    def test_password_reset_returns_502_when_smtp_fails(self, mock_send) -> None:
+        payload = {
+            "ToEmail": "player@example.com",
+            "UserName": "Alice",
+            "ResetUrl": "https://example.com/reset-password?userId=1&token=abc",
+        }
+        res = fn.lambda_handler(_make_event("/api/PasswordReset", payload), None)
+        self.assertEqual(res["statusCode"], 502)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -77,12 +77,16 @@
        These live here rather than in their own .resx pairs because each component owns only one or
        two strings; anything page-sized gets its own file. -->
   <data name="Nav_Lobby" xml:space="preserve"><value>Лобі</value></data>
+  <data name="Nav_Rankings" xml:space="preserve"><value>Рэйтынг</value></data>
+  <data name="Nav_Account" xml:space="preserve"><value>Уліковы запіс</value></data>
   <data name="Nav_Menu" xml:space="preserve"><value>Меню навігацыі</value></data>
   <data name="Layout_GuestBadge" xml:space="preserve"><value>Госць (толькі прагляд)</value></data>
   <data name="Layout_Login" xml:space="preserve"><value>Увайсці</value></data>
   <data name="Layout_Register" xml:space="preserve"><value>Рэгістрацыя</value></data>
   <data name="Layout_Logout" xml:space="preserve"><value>Выйсці</value></data>
   <data name="Layout_Hello" xml:space="preserve"><value>Прывітанне, {0}!</value></data>
+  <data name="Layout_AccountTooltip" xml:space="preserve"><value>Кіраваць уліковым запісам</value></data>
+  <data name="Layout_Rankings" xml:space="preserve"><value>Рэйтынг</value></data>
   <data name="Layout_About" xml:space="preserve"><value>Даведка</value></data>
   <data name="Logout_Message" xml:space="preserve"><value>Выхад...</value></data>
   <data name="App_NotAuthorized" xml:space="preserve"><value>У вас няма доступу да гэтага рэсурсу.</value></data>

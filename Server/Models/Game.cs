@@ -32,6 +32,10 @@ public class Game
     [MaxLength(50)]
     public string? WinnerName { get; set; }
 
+    // True once this finished game's results have been applied to PlayerRankingStats (ensures
+    // incremental updates and startup backfills are strictly idempotent).
+    public bool IsRankingProcessed { get; set; } = false;
+
     public bool IsPaused { get; set; } = false;
 
     // Investor Logic

@@ -20,5 +20,7 @@
   <data name="Password" xml:space="preserve"><value>Пароль</value></data>
   <data name="ConfirmPassword" xml:space="preserve"><value>Пацвердзіце пароль</value></data>
   <data name="SubmitButton" xml:space="preserve"><value>Зарэгістравацца</value></data>
+  <data name="OrSeparator" xml:space="preserve"><value>— або —</value></data>
   <data name="RegistrationFailed" xml:space="preserve"><value>Не ўдалося зарэгістравацца.</value></data>
+  <data name="GoogleRegistrationFailed" xml:space="preserve"><value>Не ўдалося зарэгістравацца праз Google.</value></data>
 </root>

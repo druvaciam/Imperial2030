@@ -131,6 +131,37 @@ public class GetGameOptimizationTests : IClassFixture<CustomWebApplicationFactor
     }
 
     [Fact]
+    public void GameSnapshotCache_VersionsDictionary_StaysBoundedUnderHighChurnWhileFencingStaleReads()
+    {
+        using var mem = new MemoryCache(new MemoryCacheOptions());
+        var cache = new GameSnapshotCache(mem);
+
+        var targetGameId = Guid.NewGuid();
+        long vBefore = cache.CaptureVersion(targetGameId);
+        cache.Invalidate(targetGameId);
+
+        // Invalidate 6,000 other distinct games (exceeding the 4,096 version cap).
+        for (int i = 0; i < 6000; i++)
+        {
+            cache.Invalidate(Guid.NewGuid());
+        }
+
+        var versionsField = typeof(GameSnapshotCache).GetField("_versions", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        Assert.NotNull(versionsField);
+        var versionsDict = Assert.IsAssignableFrom<System.Collections.IDictionary>(versionsField!.GetValue(cache));
+        Assert.True(versionsDict.Count <= 4096, $"Expected bounded _versions (<= 4096), actual={versionsDict.Count}");
+
+        // Even after pruning thousands of older entries, the pre-invalidation version must still be rejected.
+        var stale = new CachedGameSnapshot(
+            new GameDetailDto { Id = targetGameId, TurnCount = 0 },
+            PrivateJoinCode: null,
+            Array.Empty<GameActionDto>(),
+            HasAllActions: true);
+        Assert.False(cache.TrySet(targetGameId, vBefore, stale));
+        Assert.False(cache.TryGet(targetGameId, out _));
+    }
+
+    [Fact]
     public async Task GetGame_SinceActionIndex_ReturnsOnlyNewerActionsAndFullWhenOmitted()
     {
         string hostId = $"opt-host-{Guid.NewGuid():N}";

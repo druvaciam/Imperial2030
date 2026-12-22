@@ -264,10 +264,14 @@ public class RLBotStrategy : BotStrategyBase
                     // means N sessions all fighting over the same cores. Capping both to 1 keeps each inference
                     // call single-threaded and lets the OS scheduler cleanly give each concurrent session its
                     // own core instead of oversubscribing.
+                    // Disable the persistent CPU BFCArena so burst concurrency across many live games
+                    // releases temporary inference buffers back to the OS instead of retaining hundreds
+                    // of megabytes of native RAM inside small container memory limits (e.g., 1.5 GiB).
                     var options = new Microsoft.ML.OnnxRuntime.SessionOptions
                     {
                         IntraOpNumThreads = 1,
-                        InterOpNumThreads = 1
+                        InterOpNumThreads = 1,
+                        EnableCpuMemArena = false
                     };
                     var session = new InferenceSession(path, options);
                     _logger.LogInformation("Loaded ONNX model: {ModelFilename}", loadedFilename);

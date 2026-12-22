@@ -35,6 +35,7 @@ ROUTE_GAME_STARTED = "/api/gamestarted"
 ROUTE_GAME_FINISHED = "/api/gamefinished"
 ROUTE_NEW_BEST_MODEL = "/api/newbestmodel"
 ROUTE_TRAINING_STATUS = "/api/trainingstatus"
+ROUTE_PASSWORD_RESET = "/api/passwordreset"
 API_KEY_HEADER = "x-functions-key"
 
 
@@ -342,6 +343,41 @@ def _handle_training_status(data: dict[str, Any]) -> dict[str, Any]:
     return _json_response(200, "TrainingStatus processed.")
 
 
+def _handle_password_reset(data: dict[str, Any]) -> dict[str, Any]:
+    to_email = str(_get_field(data, "ToEmail", "") or "").strip()
+    user_name = str(_get_field(data, "UserName", "") or "").strip()
+    reset_url = str(_get_field(data, "ResetUrl", "") or "").strip()
+
+    if not to_email or not reset_url:
+        return _json_response(400, "ToEmail and ResetUrl are required.")
+
+    lower_url = reset_url.lower()
+    if not (lower_url.startswith("https://") or lower_url.startswith("http://")):
+        return _json_response(400, "ResetUrl must use http or https.")
+
+    subject = "Imperial 2030: Password Reset Request"
+    greeting = f"Hello {_esc(user_name)}," if user_name else "Hello,"
+    escaped_url = _esc(reset_url)
+    html_content = (
+        f"<h1>Imperial 2030 Password Reset</h1>"
+        f"<p>{greeting}</p>"
+        f"<p>We received a request to reset the password for your Imperial 2030 account"
+        + (f" (<strong>{_esc(user_name)}</strong>)" if user_name else "")
+        + ".</p>"
+        f'<p><a href="{escaped_url}" style="display:inline-block;padding:10px 18px;'
+        f'background:#0d6efd;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:bold;">'
+        f"Reset Password</a></p>"
+        f"<p>Or copy and paste this link into your browser:</p>"
+        f"<p><code>{escaped_url}</code></p>"
+        f"<p style=\"color:#666;font-size:12px;\">If you did not request a password reset, you can safely ignore this email.</p>"
+    )
+
+    if not send_email(to_email, subject, html_content):
+        return _json_response(502, "Failed to send password reset email.")
+
+    return _json_response(200, "PasswordReset processed.")
+
+
 def lambda_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     """AWS Lambda Function URL (payload v2.0) entrypoint."""
     expected_key = os.environ.get("NOTIFICATION_API_KEY", "")
@@ -360,6 +396,7 @@ def lambda_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         ROUTE_GAME_FINISHED,
         ROUTE_NEW_BEST_MODEL,
         ROUTE_TRAINING_STATUS,
+        ROUTE_PASSWORD_RESET,
     ):
         return _json_response(404, "Not Found.")
 
@@ -381,6 +418,9 @@ def lambda_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         if raw_path == ROUTE_NEW_BEST_MODEL:
             logger.info("NewBestModel Lambda handler processing request.")
             return _handle_new_best_model(data)
+        if raw_path == ROUTE_PASSWORD_RESET:
+            logger.info("PasswordReset Lambda handler processing request.")
+            return _handle_password_reset(data)
         logger.info("TrainingStatus Lambda handler processing request.")
         return _handle_training_status(data)
     except Exception:

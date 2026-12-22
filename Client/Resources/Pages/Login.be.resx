@@ -18,8 +18,10 @@
   <data name="UserName" xml:space="preserve"><value>Імя карыстальніка</value></data>
   <data name="Password" xml:space="preserve"><value>Пароль</value></data>
   <data name="SubmitButton" xml:space="preserve"><value>Увайсці</value></data>
+  <data name="ForgotPasswordLink" xml:space="preserve"><value>Забыліся пароль?</value></data>
   <data name="OrSeparator" xml:space="preserve"><value>— або —</value></data>
   <data name="GuestButton" xml:space="preserve"><value>Працягнуць як госць (толькі прагляд)</value></data>
   <data name="LoginFailed" xml:space="preserve"><value>Не ўдалося ўвайсці.</value></data>
+  <data name="GoogleLoginFailed" xml:space="preserve"><value>Не ўдалося ўвайсці праз Google.</value></data>
   <data name="GuestLoginFailed" xml:space="preserve"><value>Не ўдалося ўвайсці як госць.</value></data>
 </root>

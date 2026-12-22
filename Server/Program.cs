@@ -189,6 +189,8 @@ else
 
 // Caches caller-neutral game board snapshots + recent action tails for GET /api/games/{id}, invalidated on every write.
 builder.Services.AddSingleton<Imperial2030.Server.Services.GameSnapshotCache>();
+builder.Services.AddSingleton<Imperial2030.Server.Services.IGoogleTokenValidator, Imperial2030.Server.Services.GoogleTokenValidator>();
+builder.Services.AddSingleton<Imperial2030.Server.Services.RankingsService>();
 
 builder.Services.AddAuthentication(options =>
 {

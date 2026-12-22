@@ -22,6 +22,7 @@
   <data name="Filter_Lobby" xml:space="preserve"><value>Лобі</value></data>
   <data name="Filter_InProgress" xml:space="preserve"><value>У працэсе</value></data>
   <data name="Filter_Finished" xml:space="preserve"><value>Завершаныя</value></data>
+  <data name="Filter_PlayingNow" xml:space="preserve"><value>Зараз гуляюць</value></data>
   <data name="Filter_MyGames" xml:space="preserve"><value>Толькі мае гульні</value></data>
 
   <!-- Contains inline markup so translators control where the emphasis and the link fall. Rendered
@@ -46,6 +47,8 @@
   <data name="Card_Status" xml:space="preserve"><value>Стан:</value></data>
   <data name="Card_InProgressPercent" xml:space="preserve"><value>У працэсе ({0}%)</value></data>
   <data name="Card_FinishedTurns" xml:space="preserve"><value>Завершана ({0} хадоў)</value></data>
+  <data name="Card_Live" xml:space="preserve"><value>Анлайн ({0})</value></data>
+  <data name="Card_LiveTooltip" xml:space="preserve"><value>Зараз у гульні актыўных гульцоў: {0}</value></data>
   <data name="Card_Private" xml:space="preserve"><value>Прыватная</value></data>
   <data name="Card_Players" xml:space="preserve"><value>Гульцы: {0} / {1}</value></data>
   <data name="Card_JoinCode" xml:space="preserve"><value>Код далучэння:</value></data>

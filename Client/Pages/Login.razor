@@ -2,14 +2,16 @@
 @using Imperial2030.Shared.Auth
 @inject Imperial2030.Client.Services.AuthService AuthService
 @inject NavigationManager NavigationManager
+@inject IJSRuntime JS
 @inject IStringLocalizer<Login> L
+@implements IDisposable
 
 <h3>@L["Title"]</h3>
 
 @if (ShowErrors)
 {
     <div class="alert alert-danger" role="alert">
-        <p>@Error</p>
+        <p class="mb-0">@Error</p>
     </div>
 }
 
@@ -29,12 +31,22 @@
                 <InputText id="password" type="password" class="form-control" @bind-Value="loginRequest.Password" />
             </div>
 
-            <button type="submit" class="btn btn-primary" disabled="@isLoggingIn">@L["SubmitButton"]</button>
+            <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
+                <button type="submit" class="btn btn-primary" disabled="@isLoggingIn">@L["SubmitButton"]</button>
+                <a href="forgot-password" class="small text-info text-decoration-none">@L["ForgotPasswordLink"]</a>
+            </div>
         </EditForm>
 
         <div class="text-center my-3">
             <span class="text-muted">@L["OrSeparator"]</span>
         </div>
+
+        @if (!string.IsNullOrEmpty(googleClientId))
+        {
+            <div class="d-flex justify-content-center mb-3">
+                <div id="@GoogleSignInContainerId"></div>
+            </div>
+        }
 
         <button class="btn btn-outline-secondary w-100" @onclick="HandleGuestLogin" disabled="@isLoggingIn">
             <span class="oi oi-eye me-2"></span>@L["GuestButton"]
@@ -43,25 +55,94 @@
 </div>
 
 @code {
+    private const string GoogleSignInContainerId = "google-signin-btn-login";
+
     private LoginRequest loginRequest = new LoginRequest();
     private bool ShowErrors;
     private string Error = "";
     private bool isLoggingIn = false;
+    private string? googleClientId;
+    private bool googleButtonRendered = false;
+    private DotNetObjectReference<Login>? dotNetRef;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var providers = await AuthService.GetAuthProvidersAsync();
+        googleClientId = providers.GoogleClientId;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!string.IsNullOrEmpty(googleClientId) && !googleButtonRendered)
+        {
+            googleButtonRendered = true;
+            dotNetRef ??= DotNetObjectReference.Create(this);
+            try
+            {
+                await JS.InvokeAsync<bool>(
+                    "imperialGoogleAuth.renderButton",
+                    GoogleSignInContainerId,
+                    googleClientId,
+                    dotNetRef,
+                    nameof(HandleGoogleCredentialAsync),
+                    "signin_with");
+            }
+            catch
+            {
+                googleButtonRendered = false;
+            }
+        }
+    }
 
     private async Task HandleLogin()
     {
         ShowErrors = false;
+        isLoggingIn = true;
 
-        var result = await AuthService.Login(loginRequest);
-
-        if (result.Successful)
+        try
         {
-            NavigationManager.NavigateTo("/");
+            var result = await AuthService.Login(loginRequest);
+
+            if (result.Successful)
+            {
+                NavigationManager.NavigateTo("/");
+            }
+            else
+            {
+                Error = result.Error ?? L["LoginFailed"];
+                ShowErrors = true;
+            }
         }
-        else
+        finally
         {
-            Error = result.Error ?? L["LoginFailed"];
-            ShowErrors = true;
+            isLoggingIn = false;
+        }
+    }
+
+    [JSInvokable]
+    public async Task HandleGoogleCredentialAsync(string idToken)
+    {
+        ShowErrors = false;
+        isLoggingIn = true;
+        StateHasChanged();
+
+        try
+        {
+            var result = await AuthService.LoginWithGoogleAsync(idToken);
+            if (result.Successful)
+            {
+                NavigationManager.NavigateTo("/");
+            }
+            else
+            {
+                Error = result.Error ?? L["GoogleLoginFailed"];
+                ShowErrors = true;
+            }
+        }
+        finally
+        {
+            isLoggingIn = false;
+            StateHasChanged();
         }
     }
 
@@ -83,5 +164,10 @@
         }
 
         isLoggingIn = false;
+    }
+
+    public void Dispose()
+    {
+        dotNetRef?.Dispose();
     }
 }

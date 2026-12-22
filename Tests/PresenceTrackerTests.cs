@@ -122,5 +122,56 @@ namespace Imperial2030.Tests
             // The users themselves are still connected and must be untouched.
             Assert.True(tracker.IsUserOnline("user-1"));
         }
+
+        [Fact]
+        public void GetActivePlayerCount_And_GetActiveGameIds_TrackDistinctUsersAcrossConnectionsAndRemovals()
+        {
+            var tracker = new PresenceTracker();
+            var gameId1 = Guid.Parse(GameId);
+            var gameId2 = Guid.NewGuid();
+            var gameId2Str = gameId2.ToString();
+
+            Assert.Equal(0, tracker.GetActivePlayerCount(GameId));
+            Assert.Empty(tracker.GetActiveGameIds());
+
+            // Same user in two tabs counts once.
+            tracker.UserConnected("user-1", "conn-1a");
+            tracker.UserConnected("user-1", "conn-1b");
+            tracker.AddActivePlayer(GameId, "user-1", "conn-1a");
+            tracker.AddActivePlayer(GameId, "user-1", "conn-1b");
+
+            Assert.Equal(1, tracker.GetActivePlayerCount(GameId));
+            Assert.Equal(new[] { gameId1 }, tracker.GetActiveGameIds());
+
+            // Second distinct user bumps active count to 2; non-Guid key is ignored by GetActiveGameIds.
+            tracker.UserConnected("user-2", "conn-2");
+            tracker.AddActivePlayer(GameId, "user-2", "conn-2");
+            tracker.AddActivePlayer(gameId2Str, "user-2", "conn-2");
+            tracker.AddActivePlayer("not-a-guid", "user-2", "conn-2");
+
+            Assert.Equal(2, tracker.GetActivePlayerCount(GameId));
+            Assert.Equal(1, tracker.GetActivePlayerCount(gameId2Str));
+            var activeIds = tracker.GetActiveGameIds();
+            Assert.Equal(2, activeIds.Count);
+            Assert.Contains(gameId1, activeIds);
+            Assert.Contains(gameId2, activeIds);
+
+            // Dropping one tab of user-1 leaves user-1 still active.
+            tracker.UserDisconnected("conn-1a");
+            Assert.Equal(2, tracker.GetActivePlayerCount(GameId));
+
+            // Dropping user-1's second tab drops GameId down to 1 active player.
+            tracker.UserDisconnected("conn-1b");
+            Assert.Equal(1, tracker.GetActivePlayerCount(GameId));
+
+            // Removing game2 removes it from active game IDs; disconnecting user-2 empties GameId.
+            tracker.RemoveGame(gameId2Str);
+            Assert.Equal(0, tracker.GetActivePlayerCount(gameId2Str));
+            Assert.Equal(new[] { gameId1 }, tracker.GetActiveGameIds());
+
+            tracker.UserDisconnected("conn-2");
+            Assert.Equal(0, tracker.GetActivePlayerCount(GameId));
+            Assert.Empty(tracker.GetActiveGameIds());
+        }
     }
 }

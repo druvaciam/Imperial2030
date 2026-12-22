@@ -1601,6 +1601,9 @@ else
     private Guid? replaySessionId;
     private ReplayStateDto? replayState;
     private CancellationTokenSource? _replayPollCts;
+    // Monotonically incremented whenever a replay starts, seeks, resets, or exits so an in-flight
+    // poll response from before the transition can never overwrite newer replay state.
+    private int _replayPollGeneration = 0;
     // False until the first replay snapshot has been swapped in; see PollReplayLoop.
     private bool _replayBaselineEstablished = false;
     private int _mapVisualResetToken = 0;
@@ -1664,6 +1667,7 @@ else
         isSeekingReplay = true;
         // Stop polling before the jump starts so an in-flight poll cannot diff the pre-jump board
         // against the jumped-to board and light up every unit/move in between.
+        int seekGeneration = ++_replayPollGeneration;
         _replayPollCts?.Cancel();
         _replayBaselineEstablished = false;
         _displayedTurnNation = null;
@@ -1671,21 +1675,36 @@ else
         _mapVisualResetToken++;
         StateHasChanged();
 
+        bool appliedFreshState = false;
         try
         {
-            await Http.PostAsync($"api/games/replay/{replaySessionId}/seek?actionIndex={targetIndex}", null);
+            var seekResponse = await Http.PostAsync($"api/games/replay/{replaySessionId}/seek?actionIndex={targetIndex}", null);
+            // Fetch and apply the post-seek snapshot BEFORE clearing isSeekingReplay so the input box
+            // never flashes back to the stale pre-seek CurrentActionIndex while waiting for the first poll.
+            if (seekResponse.IsSuccessStatusCode && isReplayMode && replaySessionId != null && seekGeneration == _replayPollGeneration)
+            {
+                var freshState = await Http.GetFromJsonAsync<ReplayStateDto>($"api/games/replay/{replaySessionId}");
+                if (freshState != null && isReplayMode && seekGeneration == _replayPollGeneration)
+                {
+                    ApplyReplayState(freshState);
+                    appliedFreshState = true;
+                }
+            }
         }
         finally
         {
-            isSeekingReplay = false;
-            _replayJumpInputText = "";
-            if (isReplayMode && replaySessionId != null)
+            if (seekGeneration == _replayPollGeneration)
             {
-                _replayPollCts?.Cancel();
-                _replayPollCts = new CancellationTokenSource();
-                _ = PollReplayLoop(_replayPollCts.Token);
+                isSeekingReplay = false;
+                _replayJumpInputText = "";
+                if (isReplayMode && replaySessionId != null && (!appliedFreshState || replayState?.IsComplete != true))
+                {
+                    _replayPollCts?.Cancel();
+                    _replayPollCts = new CancellationTokenSource();
+                    _ = PollReplayLoop(_replayPollCts.Token, seekGeneration, delayFirstPoll: appliedFreshState);
+                }
+                StateHasChanged();
             }
-            StateHasChanged();
         }
     }
 
@@ -1713,9 +1732,10 @@ else
             _mapVisualResetToken++;
             isReplayMode = true;
             showGameOverPopup = false;
+            int generation = ++_replayPollGeneration;
             _replayPollCts?.Cancel();
             _replayPollCts = new CancellationTokenSource();
-            _ = PollReplayLoop(_replayPollCts.Token);
+            _ = PollReplayLoop(_replayPollCts.Token, generation);
         }
         catch (Exception ex)
         {
@@ -1723,47 +1743,59 @@ else
         }
     }
 
-    private async Task PollReplayLoop(CancellationToken token)
+    private void ApplyReplayState(ReplayStateDto state)
     {
-        while (!token.IsCancellationRequested && replaySessionId.HasValue)
+        replayState = state;
+        if (state.Game != null)
+        {
+            // Same diff the live game uses, so a replay animates as it plays (units appearing,
+            // cash/treasury/power deltas floating, power/tax blinks) instead of the board just
+            // silently changing. Skipped for the very first snapshot: `game` still holds the real
+            // finished game (or the pre-seek board) at that point, so diffing against it would
+            // flag the entire board as "new" or draw jump-spanning move arrows in one burst.
+            if (_replayBaselineEstablished)
+            {
+                CaptureStateChangeAnimations(state.Game);
+            }
+            else
+            {
+                ClearStateChangeAnimations();
+                _mapVisualResetToken++;
+                _replayBaselineEstablished = true;
+            }
+            // Keep the Nations panel's ordering following the acting nation. Without this the
+            // panel kept whatever order LoadGame established for the finished game and never
+            // moved for the whole replay, since LoadGame is the only other caller.
+            UpdateDisplayedNation(state.Game.CurrentTurnNation, immediate: true);
+            game = state.Game;
+            // A replay session's Players are freshly-generated GUIDs in its own in-memory game copy
+            // — nothing like the real game's player IDs selectedPlayerId was set from before Start
+            // Replay was clicked. Left stale, the Assets panel's dropdown-driven lookup matches no
+            // one and silently renders empty (the <select> itself still shows a value since HTML
+            // falls back to displaying its first <option> even when none match the bound value).
+            if (!game.Players.Any(p => p.Id == selectedPlayerId))
+            {
+                selectedPlayerId = game.Players.FirstOrDefault()?.Id ?? Guid.Empty;
+            }
+        }
+    }
+
+    private async Task PollReplayLoop(CancellationToken token, int generation, bool delayFirstPoll = false)
+    {
+        if (delayFirstPoll)
+        {
+            try { await Task.Delay(400, token); }
+            catch (OperationCanceledException) { return; }
+        }
+
+        while (!token.IsCancellationRequested && replaySessionId.HasValue && generation == _replayPollGeneration)
         {
             try
             {
                 var state = await Http.GetFromJsonAsync<ReplayStateDto>($"api/games/replay/{replaySessionId}", token);
-                if (state == null) break;
-                replayState = state;
-                if (state.Game != null)
-                {
-                    // Same diff the live game uses, so a replay animates as it plays (units appearing,
-                    // cash/treasury/power deltas floating, power/tax blinks) instead of the board just
-                    // silently changing. Skipped for the very first snapshot: `game` still holds the real
-                    // finished game (or the pre-seek board) at that point, so diffing against it would
-                    // flag the entire board as "new" or draw jump-spanning move arrows in one burst.
-                    if (_replayBaselineEstablished)
-                    {
-                        CaptureStateChangeAnimations(state.Game);
-                    }
-                    else
-                    {
-                        ClearStateChangeAnimations();
-                        _mapVisualResetToken++;
-                        _replayBaselineEstablished = true;
-                    }
-                    // Keep the Nations panel's ordering following the acting nation. Without this the
-                    // panel kept whatever order LoadGame established for the finished game and never
-                    // moved for the whole replay, since LoadGame is the only other caller.
-                    UpdateDisplayedNation(state.Game.CurrentTurnNation, immediate: true);
-                    game = state.Game;
-                    // A replay session's Players are freshly-generated GUIDs in its own in-memory game copy
-                    // — nothing like the real game's player IDs selectedPlayerId was set from before Start
-                    // Replay was clicked. Left stale, the Assets panel's dropdown-driven lookup matches no
-                    // one and silently renders empty (the <select> itself still shows a value since HTML
-                    // falls back to displaying its first <option> even when none match the bound value).
-                    if (!game.Players.Any(p => p.Id == selectedPlayerId))
-                    {
-                        selectedPlayerId = game.Players.FirstOrDefault()?.Id ?? Guid.Empty;
-                    }
-                }
+                if (token.IsCancellationRequested || !isReplayMode || isSeekingReplay || generation != _replayPollGeneration || state == null)
+                    break;
+                ApplyReplayState(state);
                 StateHasChanged();
                 if (state.IsComplete) break;
             }
@@ -1841,6 +1873,7 @@ else
     private async Task ResetReplayViewing()
     {
         if (replaySessionId == null) return;
+        int resetGeneration = ++_replayPollGeneration;
         _replayPollCts?.Cancel();
         _replayBaselineEstablished = false;
         _isEditingReplayJump = false;
@@ -1852,16 +1885,17 @@ else
         StateHasChanged();
 
         await Http.PostAsync($"api/games/replay/{replaySessionId}/reset", null);
-        if (isReplayMode && replaySessionId != null)
+        if (isReplayMode && replaySessionId != null && resetGeneration == _replayPollGeneration)
         {
             _replayPollCts?.Cancel();
             _replayPollCts = new CancellationTokenSource();
-            _ = PollReplayLoop(_replayPollCts.Token);
+            _ = PollReplayLoop(_replayPollCts.Token, resetGeneration);
         }
     }
 
     private async Task ExitReplayViewing()
     {
+        _replayPollGeneration++;
         _replayPollCts?.Cancel();
         var sessionToStop = replaySessionId;
         isReplayMode = false;
@@ -1928,8 +1962,11 @@ else
                 observerLimitMessage = null;
                 await InvokeAsync(async () =>
                 {
-                    await LoadGame();
-                    StateHasChanged();
+                    if (!isReplayMode)
+                    {
+                        await LoadGame();
+                        StateHasChanged();
+                    }
                 });
             }
             catch (Microsoft.AspNetCore.SignalR.HubException ex)
@@ -1946,7 +1983,7 @@ else
 
         hubConnection.On<Guid>("GameUpdated", async (id) =>
         {
-            if (id == GameId)
+            if (id == GameId && !isReplayMode)
             {
                 await LoadGame();
 
@@ -1956,7 +1993,7 @@ else
 
         hubConnection.On<Guid>("GameStarted", async (id) =>
         {
-            if (id == GameId)
+            if (id == GameId && !isReplayMode)
             {
                 await LoadGame();
 
@@ -2155,15 +2192,18 @@ else
 
     private async Task LoadGame(bool fullRefresh = false)
     {
+        if (isReplayMode) return;
+
         try
         {
-            bool useIncremental = !fullRefresh && !isReplayMode && game != null && game.Id == GameId && game.Actions.Count > 0;
+            bool useIncremental = !fullRefresh && game != null && game.Id == GameId && game.Actions.Count > 0;
             long? sinceActionIndex = useIncremental ? game!.Actions.Max(a => a.OrderIndex) : null;
             string url = sinceActionIndex.HasValue
                 ? $"api/games/{GameId}?sinceActionIndex={sinceActionIndex.Value}"
                 : $"api/games/{GameId}";
 
             var newGame = await Http.GetFromJsonAsync<GameDetailDto>(url);
+            if (isReplayMode) return;
 
             if (newGame != null)
             {
@@ -2419,7 +2459,7 @@ else
     }
 
     private bool IsGameFinishedForWinnerDisplay() =>
-        game != null && (game.Status == GameStatus.Finished || (isReplayMode && replayState?.IsComplete == true));
+        game != null && (isReplayMode ? replayState?.IsComplete == true : game.Status == GameStatus.Finished);
 
     private Guid? GetWinnerPlayerId() =>
         IsGameFinishedForWinnerDisplay() ? GetRankedPlayers().FirstOrDefault()?.Id : null;

@@ -929,6 +929,15 @@ public class BotService
                 ctx.Entry(game).State = EntityState.Modified;
             }
             await SaveChangesAsync(ctx);
+            if (ctx != null)
+            {
+                using var rankScope = _scopeFactory.CreateScope();
+                var rankingsService = rankScope.ServiceProvider.GetService<RankingsService>();
+                if (rankingsService != null)
+                {
+                    await rankingsService.RecordFinishedGameAsync(ctx, game);
+                }
+            }
             await BroadcastGameUpdatedAsync(game.Id);
             await _hubContext.Clients.Group(game.Id.ToString()).SendAsync("GameEnded", game.Id);
 

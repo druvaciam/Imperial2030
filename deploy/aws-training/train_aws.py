@@ -635,7 +635,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_launch = sub.add_parser("launch", help="Publish bundle and launch EC2 RL trainer.")
     p_launch.add_argument("--bot-type", required=True, help="Bot name to train (e.g. RL-8).")
-    p_launch.add_argument("--arch", choices=("mlp", "resmlp"), default="mlp", help="Policy architecture (default mlp).")
+    p_launch.add_argument("--arch", choices=("mlp", "resmlp", "gnn", "gnn_attn"), default="mlp", help="Policy architecture (default mlp).")
     p_launch.add_argument("--instance-type", default=DEFAULT_INSTANCE_TYPE, help=f"EC2 instance type (default {DEFAULT_INSTANCE_TYPE}).")
     mode = p_launch.add_mutually_exclusive_group()
     mode.add_argument("--spot", dest="spot", action="store_true", default=True, help="Use EC2 Spot (default).")
