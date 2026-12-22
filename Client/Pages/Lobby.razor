@@ -66,10 +66,16 @@
                         <span>@L["Filter_Finished"]</span>
                     </label>
 
+                    <span class="filter-divider" aria-hidden="true"></span>
+
+                    <label class="filter-check" for="filterPlayingNow">
+                        <input type="checkbox" id="filterPlayingNow" @bind="showOnlyActiveGames" @bind:after="OnPlayingNowChangedAsync" autocomplete="off" />
+                        <span class="filter-swatch filter-playing"></span>
+                        <span>@L["Filter_PlayingNow"]</span>
+                    </label>
+
                     @if (authResolved && !isGuest)
                     {
-                        <span class="filter-divider" aria-hidden="true"></span>
-
                         <label class="filter-check" for="filterMyGames">
                             <input type="checkbox" id="filterMyGames" @bind="showOnlyMyGames" @bind:after="OnFiltersChangedAsync" autocomplete="off" />
                             <span>@L["Filter_MyGames"]</span>
@@ -131,11 +137,18 @@
             @foreach (var game in games)
             {
                 bool amIInGame = game.IsCurrentUserInGame;
+                bool isLivePlaying = game.Status == GameStatus.InProgress && game.ActivePlayerCount > 0;
                 
                 <div class="col" @key="game.Id">
                     <div class="card h-100 bg-dark text-white border-secondary shadow-sm">
                         <div class="card-body">
-                            <h5 class="card-title text-warning">@game.Name</h5>
+                            <h5 class="card-title text-warning d-flex align-items-center gap-2">
+                                @if (isLivePlaying)
+                                {
+                                    <span class="live-indicator-dot" title="@L["Card_LiveTooltip", game.ActivePlayerCount]" aria-label="@L["Card_LiveTooltip", game.ActivePlayerCount]"></span>
+                                }
+                                <span>@game.Name</span>
+                            </h5>
                             @if (!string.IsNullOrEmpty(game.HostName))
                             {
                                 <h6 class="card-subtitle mb-2 text-info"><i class="bi bi-person-fill me-1"></i>@L["Card_Host", game.HostName]</h6>
@@ -166,6 +179,10 @@
                                         @Names.GameStatus(game.Status)
                                     }
                                 </span>
+                                @if (isLivePlaying)
+                                {
+                                    <span class="badge badge-live ms-1" title="@L["Card_LiveTooltip", game.ActivePlayerCount]">@L["Card_Live", game.ActivePlayerCount]</span>
+                                }
                                 @if (game.IsPrivate)
                                 {
                                     <span class="badge bg-secondary ms-1">@L["Card_Private"]</span>
@@ -419,6 +436,7 @@
     .filter-check:has(#filterLobby:checked) input { accent-color: #2ecc71; }
     .filter-check:has(#filterInProgress:checked) input { accent-color: #f1c40f; }
     .filter-check:has(#filterFinished:checked) input { accent-color: #95a5a6; }
+    .filter-check:has(#filterPlayingNow:checked) input { accent-color: #28a745; }
     .filter-check:has(#filterMyGames:checked) input { accent-color: #3498db; }
 
     /* Small colour chip tying each status filter to the badge colour used on the game cards. */
@@ -438,8 +456,27 @@
     .filter-lobby { background-color: #2ecc71; }
     .filter-inprogress { background-color: #f1c40f; }
     .filter-finished { background-color: #95a5a6; }
+    .filter-playing {
+        background-color: #28a745;
+        box-shadow: 0 0 5px rgba(40, 167, 69, 0.7);
+    }
 
-    /* Separates the three status filters from the unrelated "my games only" filter. */
+    /* Matches GameRoom's active ("green") player indicator (#28a745). */
+    .live-indicator-dot {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background-color: #28a745;
+        box-shadow: 0 0 6px rgba(40, 167, 69, 0.85);
+        flex-shrink: 0;
+    }
+
+    .badge-live {
+        background-color: #28a745;
+        color: #fff;
+    }
+
+    /* Separates the three status filters from the "playing now" and "my games only" filters. */
     .filter-divider {
         width: 1px;
         height: 1.35rem;
@@ -514,11 +551,12 @@
     private int PageEndIndex => Math.Min(currentPage * PageSize, totalCount);
     private bool EffectiveOnlyMyGames => !isGuest && showOnlyMyGames;
     private bool HasActiveFiltersOrSearch =>
-        !showLobbyGames || !showInProgressGames || !showFinishedGames || EffectiveOnlyMyGames || !string.IsNullOrWhiteSpace(searchText);
+        !showLobbyGames || !showInProgressGames || !showFinishedGames || showOnlyActiveGames || EffectiveOnlyMyGames || !string.IsNullOrWhiteSpace(searchText);
 
     private bool showLobbyGames = true;
     private bool showInProgressGames = true;
     private bool showFinishedGames = true;
+    private bool showOnlyActiveGames = false;
     private bool showOnlyMyGames = false;
     private bool isGuest = false;
 
@@ -551,6 +589,7 @@
         public bool ShowLobby { get; set; } = true;
         public bool ShowInProgress { get; set; } = true;
         public bool ShowFinished { get; set; } = true;
+        public bool OnlyActive { get; set; }
         public bool OnlyMine { get; set; }
     }
 
@@ -567,6 +606,7 @@
             showLobbyGames = state.ShowLobby;
             showInProgressGames = state.ShowInProgress;
             showFinishedGames = state.ShowFinished;
+            showOnlyActiveGames = state.OnlyActive;
             showOnlyMyGames = !isGuest && state.OnlyMine;
         }
         catch (Exception)
@@ -585,6 +625,7 @@
                 ShowLobby = showLobbyGames,
                 ShowInProgress = showInProgressGames,
                 ShowFinished = showFinishedGames,
+                OnlyActive = showOnlyActiveGames,
                 OnlyMine = showOnlyMyGames
             });
             await JS.InvokeVoidAsync("localStorage.setItem", FilterStorageKey, json);
@@ -607,6 +648,15 @@
     private GameDto? gameToJoin = null;
     private string joinCodeInput = string.Empty;
     private string joinErrorMessage = string.Empty;
+
+    private async Task OnPlayingNowChangedAsync()
+    {
+        if (showOnlyActiveGames && !showInProgressGames)
+        {
+            showInProgressGames = true;
+        }
+        await OnFiltersChangedAsync();
+    }
 
     private async Task OnFiltersChangedAsync()
     {
@@ -805,7 +855,7 @@
     {
         var query = $"api/games/paged?page={currentPage}&pageSize={PageSize}" +
                     $"&includeLobby={showLobbyGames}&includeInProgress={showInProgressGames}&includeFinished={showFinishedGames}" +
-                    $"&onlyMine={EffectiveOnlyMyGames}";
+                    $"&onlyMine={EffectiveOnlyMyGames}&onlyActive={showOnlyActiveGames}";
 
         var trimmed = searchText.Trim();
         if (!string.IsNullOrEmpty(trimmed))

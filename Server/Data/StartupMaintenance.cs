@@ -24,6 +24,12 @@ public static class StartupMaintenance
     /// </summary>
     public static readonly TimeSpan AbandonedGameRetention = TimeSpan.FromDays(14);
 
+    /// <summary>
+    /// Maximum number of expired games deleted per batch so startup cleanup never loads or
+    /// cascade-deletes tens of thousands of rows in a single transaction.
+    /// </summary>
+    public const int AbandonedGameDeleteBatchSize = 200;
+
     // Fixed lock ID used to serialize migrations, seeding, and startup housekeeping across multiple
     // instances booting simultaneously against a shared database (no-op contention on single-node hosts).
     private static readonly Guid StartupMaintenanceLockId = new("00000000-0000-0000-0000-000000000001");
@@ -54,22 +60,73 @@ public static class StartupMaintenance
         }
     }
 
-    private static async Task RemoveAbandonedGamesAsync(ApplicationDbContext dbContext, ILogger logger)
+    internal static async Task<int> RemoveAbandonedGamesAsync(
+        ApplicationDbContext dbContext,
+        ILogger logger,
+        int batchSize = AbandonedGameDeleteBatchSize)
     {
+        if (batchSize <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(batchSize), "Batch size must be positive.");
+        }
+
         var cutoff = DateTime.UtcNow - AbandonedGameRetention;
         var statuses = new[] { GameStatus.Lobby, GameStatus.InProgress };
+        int totalRemoved = 0;
 
-        var abandoned = await dbContext.Games
-            .Where(g => statuses.Contains(g.Status) && g.CreatedAt < cutoff)
-            .ToListAsync();
+        if (dbContext.Database.IsRelational())
+        {
+            while (true)
+            {
+                var batchIds = await dbContext.Games
+                    .AsNoTracking()
+                    .Where(g => statuses.Contains(g.Status) && g.CreatedAt < cutoff)
+                    .OrderBy(g => g.CreatedAt)
+                    .Take(batchSize)
+                    .Select(g => g.Id)
+                    .ToListAsync();
 
-        if (abandoned.Count == 0) return;
+                if (batchIds.Count == 0) break;
 
-        dbContext.Games.RemoveRange(abandoned);
-        await dbContext.SaveChangesAsync();
-        logger.LogInformation(
-            "Removed {Count} abandoned lobby/in-progress games created before {Cutoff:u}.",
-            abandoned.Count, cutoff);
+                int deleted = await dbContext.Games
+                    .Where(g => batchIds.Contains(g.Id))
+                    .ExecuteDeleteAsync();
+
+                totalRemoved += deleted;
+                if (batchIds.Count < batchSize || deleted == 0) break;
+            }
+        }
+        else
+        {
+            // EF Core InMemory does not support ExecuteDeleteAsync; delete in bounded batches and clear
+            // the change tracker between iterations so large sweeps stay O(batchSize) in RAM.
+            while (true)
+            {
+                var batch = await dbContext.Games
+                    .Where(g => statuses.Contains(g.Status) && g.CreatedAt < cutoff)
+                    .OrderBy(g => g.CreatedAt)
+                    .Take(batchSize)
+                    .ToListAsync();
+
+                if (batch.Count == 0) break;
+
+                dbContext.Games.RemoveRange(batch);
+                await dbContext.SaveChangesAsync();
+                dbContext.ChangeTracker.Clear();
+
+                totalRemoved += batch.Count;
+                if (batch.Count < batchSize) break;
+            }
+        }
+
+        if (totalRemoved > 0)
+        {
+            logger.LogInformation(
+                "Removed {Count} abandoned lobby/in-progress games created before {Cutoff:u}.",
+                totalRemoved, cutoff);
+        }
+
+        return totalRemoved;
     }
 
     /// <summary>

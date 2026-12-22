@@ -160,6 +160,8 @@ public sealed class AppStack : Stack
         Dictionary<string, string> BuildEnv(string serviceRole, int dbMaxPoolSize) => new()
         {
             ["ASPNETCORE_ENVIRONMENT"] = "Production",
+            // Leave 30% container RAM headroom for ONNX Runtime native weights/buffers inside t4g.small.
+            ["DOTNET_GCHeapHardLimitPercent"] = "70",
             ["Database__Provider"] = "Postgres",
             ["Redis__ConnectionString"] = redisCs,
             ["Redis__ChannelPrefix"] = "imperial2030",

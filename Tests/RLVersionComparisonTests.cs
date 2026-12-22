@@ -34,7 +34,7 @@ public class RLVersionComparisonTests
     private const int ScenarioCount = 12;
     private static readonly TimeSpan HardTimeout = TimeSpan.FromMinutes(8);
 
-    private static readonly string[] ModelTypes = ["RL-5", "RL-6", "RL-8", "RL-9"];
+    private static readonly string[] ModelTypes = ["RL-5", "RL-6", "RL-8", "RL-9", "RL-10"];
     private static readonly string[] OpponentTypes = ["Random", "Default", "Greedy", "Aggressive", "Friendly"];
 
     private readonly ITestOutputHelper _output;

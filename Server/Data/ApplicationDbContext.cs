@@ -40,6 +40,7 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser>
                 .HasMaxLength(GameConstants.MaxGameStatusLength);
             entity.HasIndex(g => new { g.Status, g.CreatedAt });
             entity.HasIndex(g => g.CreatedAt);
+            entity.HasIndex(g => g.Name);
         });
 
         builder.Entity<Player>()

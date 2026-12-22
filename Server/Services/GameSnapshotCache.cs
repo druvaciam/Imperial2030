@@ -37,6 +37,7 @@ public sealed record CachedGameSnapshot(
 public sealed class GameSnapshotCache : IDisposable
 {
     public const int RecentActionsTailSize = 50;
+    public const int MaxTrackedVersions = 4096;
     public static readonly TimeSpan DefaultSlidingExpiration = TimeSpan.FromSeconds(15);
     public static readonly TimeSpan DefaultAbsoluteExpiration = TimeSpan.FromSeconds(30);
 
@@ -46,6 +47,16 @@ public sealed class GameSnapshotCache : IDisposable
     private readonly object _gate = new();
     private readonly Dictionary<Guid, long> _versions = new();
     private long _nextVersion;
+    private long _evictedFloorVersion;
+
+    /// <summary>Test seam: number of per-game generation entries currently retained in memory.</summary>
+    internal int TrackedVersionCount
+    {
+        get
+        {
+            lock (_gate) return _versions.Count;
+        }
+    }
 
     public GameSnapshotCache(IMemoryCache cache, ISnapshotInvalidationBus? invalidationBus = null)
     {
@@ -81,7 +92,7 @@ public sealed class GameSnapshotCache : IDisposable
     {
         lock (_gate)
         {
-            return _versions.GetValueOrDefault(gameId, 0L);
+            return _versions.TryGetValue(gameId, out long version) ? version : _evictedFloorVersion;
         }
     }
 
@@ -94,7 +105,10 @@ public sealed class GameSnapshotCache : IDisposable
     {
         lock (_gate)
         {
-            if (_versions.GetValueOrDefault(gameId, 0L) != expectedVersion)
+            long currentVersion = _versions.TryGetValue(gameId, out long version)
+                ? version
+                : _evictedFloorVersion;
+            if (currentVersion != expectedVersion)
             {
                 return false;
             }
@@ -124,8 +138,32 @@ public sealed class GameSnapshotCache : IDisposable
         lock (_gate)
         {
             _versions[gameId] = ++_nextVersion;
+            if (_versions.Count > MaxTrackedVersions)
+            {
+                PruneOldVersionsLocked();
+            }
             _cache.Remove(Key(gameId));
         }
+    }
+
+    private void PruneOldVersionsLocked()
+    {
+        // Evict the oldest half of tracked game versions and advance _evictedFloorVersion so any
+        // pre-pruning in-flight read fails safe (rejected by TrySet) rather than caching stale data.
+        int targetRemove = _versions.Count - (MaxTrackedVersions / 2);
+        if (targetRemove <= 0) return;
+
+        var oldest = _versions.OrderBy(kv => kv.Value).Take(targetRemove).ToList();
+        long maxEvicted = _evictedFloorVersion;
+        foreach (var kv in oldest)
+        {
+            _versions.Remove(kv.Key);
+            if (kv.Value > maxEvicted)
+            {
+                maxEvicted = kv.Value;
+            }
+        }
+        _evictedFloorVersion = maxEvicted;
     }
 
     /// <summary>

@@ -77,16 +77,51 @@ public class GamesController : ControllerBase
             IsAllBots = g.Players.Any() && g.Players.All(p => p.IsBot)
         });
 
+    private void PopulateActivePlayerCounts(IEnumerable<GameDto> items)
+    {
+        foreach (var item in items)
+        {
+            item.ActivePlayerCount = item.Status == GameStatus.InProgress
+                ? _presenceTracker.GetActivePlayerCount(item.Id.ToString())
+                : 0;
+        }
+    }
+
     [HttpGet]
     [AllowAnonymous]
-    public async Task<ActionResult<IEnumerable<GameDto>>> GetGames()
+    public async Task<ActionResult<IEnumerable<GameDto>>> GetGames(CancellationToken cancellationToken = default)
     {
         var currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
 
-        return await ProjectToGameDto(
-                _context.Games.AsNoTracking().OrderByDescending(g => g.CreatedAt),
+        // Two-stage capped query: keeps the legacy unpaged endpoint O(1) via IX_Games_CreatedAt so an
+        // anonymous caller cannot trigger an unbounded full-table scan + correlated subqueries across
+        // tens of thousands of games. Callers needing full browsing should use GET /api/games/paged.
+        var recentIds = await _context.Games.AsNoTracking()
+            .OrderByDescending(g => g.CreatedAt)
+            .ThenByDescending(g => g.Id)
+            .Take(GameConstants.MaxUnpagedGamesLimit)
+            .Select(g => g.Id)
+            .ToListAsync(cancellationToken);
+
+        if (recentIds.Count == 0)
+        {
+            return new List<GameDto>();
+        }
+
+        var items = await ProjectToGameDto(
+                _context.Games.AsNoTracking().Where(g => recentIds.Contains(g.Id)),
                 currentUserId)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
+
+        var orderById = new Dictionary<Guid, int>(recentIds.Count);
+        for (int i = 0; i < recentIds.Count; i++)
+        {
+            orderById[recentIds[i]] = i;
+        }
+        items.Sort((a, b) => orderById[a.Id].CompareTo(orderById[b.Id]));
+        PopulateActivePlayerCounts(items);
+
+        return items;
     }
 
     [HttpGet("paged")]
@@ -99,6 +134,7 @@ public class GamesController : ControllerBase
         [FromQuery] bool includeFinished = true,
         [FromQuery] bool onlyMine = false,
         [FromQuery] string? search = null,
+        [FromQuery] bool onlyActive = false,
         CancellationToken cancellationToken = default)
     {
         page = Math.Max(1, page);
@@ -113,7 +149,7 @@ public class GamesController : ControllerBase
         if (includeInProgress) allowedStatuses.Add(GameStatus.InProgress);
         if (includeFinished) allowedStatuses.Add(GameStatus.Finished);
 
-        if (allowedStatuses.Count == 0 || (onlyMine && currentUserId == null))
+        if (allowedStatuses.Count == 0 || (onlyMine && currentUserId == null) || (onlyActive && !includeInProgress))
         {
             return new PagedResult<GameDto>
             {
@@ -124,9 +160,29 @@ public class GamesController : ControllerBase
             };
         }
 
+        HashSet<Guid>? activeGameIds = null;
+        if (onlyActive)
+        {
+            activeGameIds = _presenceTracker.GetActiveGameIds();
+            if (activeGameIds.Count == 0)
+            {
+                return new PagedResult<GameDto>
+                {
+                    Items = new List<GameDto>(),
+                    TotalCount = 0,
+                    Page = page,
+                    PageSize = pageSize
+                };
+            }
+        }
+
         IQueryable<Game> baseQuery = _context.Games.AsNoTracking();
 
-        if (allowedStatuses.Count == 1)
+        if (activeGameIds != null)
+        {
+            baseQuery = baseQuery.Where(g => g.Status == GameStatus.InProgress && activeGameIds.Contains(g.Id));
+        }
+        else if (allowedStatuses.Count == 1)
         {
             var singleStatus = allowedStatuses[0];
             baseQuery = baseQuery.Where(g => g.Status == singleStatus);
@@ -163,18 +219,25 @@ public class GamesController : ControllerBase
             };
         }
 
-        // Game.Status is stored via enum-to-string conversion ("Finished" < "InProgress" < "Lobby"),
-        // which is the reverse of the intended lobby order (Lobby -> InProgress -> Finished). Order
-        // explicitly by status rank when multiple statuses are included; when filtered to a single
-        // status, sort directly by CreatedAt so the (Status, CreatedAt) index can satisfy the query.
-        IOrderedQueryable<Game> orderedQuery = allowedStatuses.Count == 1
+        // Game.Status is stored via enum-to-string conversion on relational databases ("Lobby" >
+        // "InProgress" > "Finished" alphabetically — the exact reverse of the enum's numeric order
+        // Lobby=0, InProgress=1, Finished=2). Ordering directly by Status DESC on relational
+        // providers lets the (Status, CreatedAt) B-tree index satisfy the query via a backward
+        // index scan instead of a full-table CASE WHEN sort; non-relational providers (InMemory)
+        // compare the enum's integer value so ascending preserves the same Lobby -> InProgress -> Finished order.
+        IOrderedQueryable<Game> orderedQuery = (allowedStatuses.Count == 1 || onlyActive)
             ? baseQuery
                 .OrderByDescending(g => g.CreatedAt)
                 .ThenByDescending(g => g.Id)
-            : baseQuery
-                .OrderBy(g => g.Status == GameStatus.Lobby ? 0 : g.Status == GameStatus.InProgress ? 1 : 2)
-                .ThenByDescending(g => g.CreatedAt)
-                .ThenByDescending(g => g.Id);
+            : _context.Database.IsRelational()
+                ? baseQuery
+                    .OrderByDescending(g => g.Status)
+                    .ThenByDescending(g => g.CreatedAt)
+                    .ThenByDescending(g => g.Id)
+                : baseQuery
+                    .OrderBy(g => g.Status)
+                    .ThenByDescending(g => g.CreatedAt)
+                    .ThenByDescending(g => g.Id);
 
         // Two-stage query: fetch only the current page's IDs first so the correlated subqueries in
         // ProjectToGameDto run for at most PageSize rows instead of every game in the database.
@@ -206,6 +269,7 @@ public class GamesController : ControllerBase
             orderById[pageIds[i]] = i;
         }
         items.Sort((a, b) => orderById[a.Id].CompareTo(orderById[b.Id]));
+        PopulateActivePlayerCounts(items);
 
         return new PagedResult<GameDto>
         {

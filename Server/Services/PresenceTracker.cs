@@ -270,6 +270,28 @@ public class PresenceTracker
         return false;
     }
 
+    public int GetActivePlayerCount(string gameId)
+    {
+        if (_gamePlayers.TryGetValue(gameId, out var players))
+        {
+            return players.Count(kvp => kvp.Value > 0);
+        }
+        return 0;
+    }
+
+    public HashSet<Guid> GetActiveGameIds()
+    {
+        var activeIds = new HashSet<Guid>();
+        foreach (var (gameIdStr, players) in _gamePlayers)
+        {
+            if (Guid.TryParse(gameIdStr, out var gameId) && players.Any(kvp => kvp.Value > 0))
+            {
+                activeIds.Add(gameId);
+            }
+        }
+        return activeIds;
+    }
+
     public bool IsUserOnline(string userId)
     {
         return _userConnections.TryGetValue(userId, out var count) && count > 0;

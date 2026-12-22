@@ -15,7 +15,7 @@ namespace Imperial2030.Server.Migrations.SqliteMigrations
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
-            modelBuilder.HasAnnotation("ProductVersion", "10.0.3");
+            modelBuilder.HasAnnotation("ProductVersion", "10.0.16");
 
             modelBuilder.Entity("Imperial2030.Server.Models.ApplicationUser", b =>
                 {
@@ -210,6 +210,8 @@ namespace Imperial2030.Server.Migrations.SqliteMigrations
                     b.HasKey("Id");
 
                     b.HasIndex("CreatedAt");
+
+                    b.HasIndex("Name");
 
                     b.HasIndex("Status", "CreatedAt");
 
