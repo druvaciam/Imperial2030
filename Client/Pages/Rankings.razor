@@ -98,7 +98,11 @@
                         <span class="my-rank-badge">#@me.Rank.ToString("N0")</span>
                         <div>
                             <div class="text-white-50 small text-uppercase">@L["YourRank_Label"]</div>
-                            <div class="fw-bold text-white fs-5">@me.DisplayName</div>
+                            <a href="@($"/?player={Uri.EscapeDataString(me.DisplayName)}")"
+                               class="fw-bold text-white fs-5 text-decoration-none ranking-player-link"
+                               title="@L["ViewPlayerGames", me.DisplayName]">
+                                @me.DisplayName
+                            </a>
                         </div>
                     </div>
                     <div class="d-flex flex-wrap gap-4">
@@ -216,7 +220,11 @@
                                         }
                                     </td>
                                     <td>
-                                        <span class="fw-semibold text-white">@entry.DisplayName</span>
+                                        <a href="@($"/?player={Uri.EscapeDataString(entry.DisplayName)}")"
+                                           class="fw-semibold text-white text-decoration-none ranking-player-link"
+                                           title="@L["ViewPlayerGames", entry.DisplayName]">
+                                            @entry.DisplayName
+                                        </a>
                                         @if (isMe)
                                         {
                                             <span class="badge bg-info text-dark ms-2">@L["Badge_You"]</span>
@@ -354,6 +362,11 @@
 
     .ranking-row-me {
         background-color: rgba(52, 152, 219, 0.16) !important;
+    }
+
+    .ranking-player-link:hover {
+        color: #f1c40f !important;
+        text-decoration: underline !important;
     }
 
     .rank-medal {

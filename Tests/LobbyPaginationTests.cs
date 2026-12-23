@@ -566,5 +566,106 @@ namespace Imperial2030.Tests
             Assert.Equal(0, emptyResult!.TotalCount);
             Assert.Empty(emptyResult.Items);
         }
+
+        [Fact]
+        public async Task GetPagedGames_PlayerFilter_MatchesHumansBotsAndImportsWithoutMatchingThrowawayImportUsers()
+        {
+            var hostAliceGameId = Guid.NewGuid();
+            var participantAliceGameId = Guid.NewGuid();
+            var botRl10GameId = Guid.NewGuid();
+            var importedGameId = Guid.NewGuid();
+            var wildcardPlayerGameId = Guid.NewGuid();
+            var unrelatedGameId = Guid.NewGuid();
+
+            using (var seedContext = CreateContext())
+            {
+                await seedContext.Database.MigrateAsync();
+
+                var alice = new ApplicationUser { Id = "user-alice", UserName = "AliceSmith", NormalizedUserName = "ALICESMITH" };
+                var bob = new ApplicationUser { Id = "user-bob", UserName = "BobHost", NormalizedUserName = "BOBHOST" };
+                var wildUser = new ApplicationUser { Id = "user-wild", UserName = "100%_Winner", NormalizedUserName = "100%_WINNER" };
+                var importThrowaway = new ApplicationUser { Id = "user-import-throwaway", UserName = "import_internal_secret", NormalizedUserName = "IMPORT_INTERNAL_SECRET" };
+                seedContext.Users.AddRange(alice, bob, wildUser, importThrowaway);
+
+                var t0 = new DateTime(2026, 4, 2, 0, 0, 0, DateTimeKind.Utc);
+                seedContext.Games.AddRange(
+                    new Game { Id = hostAliceGameId, Name = "Alpha Match", Status = GameStatus.InProgress, CreatedAt = t0.AddMinutes(1), MaxPlayers = 6 },
+                    new Game { Id = participantAliceGameId, Name = "Beta Match", Status = GameStatus.Finished, CreatedAt = t0.AddMinutes(2), MaxPlayers = 6 },
+                    new Game { Id = botRl10GameId, Name = "Bot Arena", Status = GameStatus.Finished, CreatedAt = t0.AddMinutes(3), MaxPlayers = 6 },
+                    new Game { Id = importedGameId, Name = "Imported Replay", Status = GameStatus.Finished, CreatedAt = t0.AddMinutes(4), MaxPlayers = 6 },
+                    new Game { Id = wildcardPlayerGameId, Name = "Wildcard Match", Status = GameStatus.Lobby, CreatedAt = t0.AddMinutes(5), MaxPlayers = 6 },
+                    new Game { Id = unrelatedGameId, Name = "Unrelated Match", Status = GameStatus.Lobby, CreatedAt = t0.AddMinutes(6), MaxPlayers = 6 }
+                );
+
+                seedContext.Players.AddRange(
+                    new Player { Id = Guid.NewGuid(), GameId = hostAliceGameId, UserId = alice.Id, IsHost = true, IsBot = false },
+                    new Player { Id = Guid.NewGuid(), GameId = hostAliceGameId, IsHost = false, IsBot = true, BotName = "Bot Alpha (RL-9)", BotType = "RL-9" },
+
+                    new Player { Id = Guid.NewGuid(), GameId = participantAliceGameId, UserId = bob.Id, IsHost = true, IsBot = false },
+                    new Player { Id = Guid.NewGuid(), GameId = participantAliceGameId, UserId = alice.Id, IsHost = false, IsBot = false },
+
+                    new Player { Id = Guid.NewGuid(), GameId = botRl10GameId, UserId = bob.Id, IsHost = true, IsBot = false },
+                    new Player { Id = Guid.NewGuid(), GameId = botRl10GameId, IsHost = false, IsBot = true, BotName = "Bot Echo (RL-10)", BotType = "RL-10" },
+
+                    // Imported game: IsBot=true with a throwaway UserId linked to importThrowaway and original name in BotName.
+                    new Player { Id = Guid.NewGuid(), GameId = importedGameId, UserId = importThrowaway.Id, IsHost = true, IsBot = true, BotName = "HistoricChamp", BotType = "Default" },
+
+                    new Player { Id = Guid.NewGuid(), GameId = wildcardPlayerGameId, UserId = wildUser.Id, IsHost = true, IsBot = false },
+
+                    new Player { Id = Guid.NewGuid(), GameId = unrelatedGameId, UserId = bob.Id, IsHost = true, IsBot = false }
+                );
+
+                await seedContext.SaveChangesAsync();
+            }
+
+            using var readContext = CreateContext();
+            var (controller, _, _) = CreateController(readContext, userId: "user-bob");
+
+            // Case-insensitive partial match finds human whether Host or non-Host participant.
+            var aliceGames = (await controller.GetPagedGames(page: 1, pageSize: 24, player: "alicesm")).Value;
+            Assert.NotNull(aliceGames);
+            Assert.Equal(2, aliceGames!.TotalCount);
+            Assert.Contains(aliceGames.Items, g => g.Id == hostAliceGameId);
+            Assert.Contains(aliceGames.Items, g => g.Id == participantAliceGameId);
+
+            // Composes with game-name search and status filters.
+            var aliceBeta = (await controller.GetPagedGames(page: 1, pageSize: 24, search: "Beta", player: "alice")).Value;
+            Assert.NotNull(aliceBeta);
+            Assert.Equal(1, aliceBeta!.TotalCount);
+            Assert.Equal(participantAliceGameId, aliceBeta.Items[0].Id);
+
+            // Matches bots by BotType and BotName.
+            var rl10Games = (await controller.GetPagedGames(page: 1, pageSize: 24, player: "rl-10")).Value;
+            Assert.NotNull(rl10Games);
+            Assert.Equal(1, rl10Games!.TotalCount);
+            Assert.Equal(botRl10GameId, rl10Games.Items[0].Id);
+
+            var botEchoGames = (await controller.GetPagedGames(page: 1, pageSize: 24, player: "Bot Echo")).Value;
+            Assert.NotNull(botEchoGames);
+            Assert.Equal(1, botEchoGames!.TotalCount);
+            Assert.Equal(botRl10GameId, botEchoGames.Items[0].Id);
+
+            // Imported game matches original BotName, NOT throwaway ApplicationUser.UserName.
+            var importedByName = (await controller.GetPagedGames(page: 1, pageSize: 24, player: "HistoricChamp")).Value;
+            Assert.NotNull(importedByName);
+            Assert.Equal(1, importedByName!.TotalCount);
+            Assert.Equal(importedGameId, importedByName.Items[0].Id);
+
+            var importedThrowaway = (await controller.GetPagedGames(page: 1, pageSize: 24, player: "import_internal")).Value;
+            Assert.NotNull(importedThrowaway);
+            Assert.Equal(0, importedThrowaway!.TotalCount);
+
+            // Escapes SQL LIKE wildcards (% and _) so "100%_" only matches the literal username.
+            var wildcardMatch = (await controller.GetPagedGames(page: 1, pageSize: 24, player: "100%_")).Value;
+            Assert.NotNull(wildcardMatch);
+            Assert.Equal(1, wildcardMatch!.TotalCount);
+            Assert.Equal(wildcardPlayerGameId, wildcardMatch.Items[0].Id);
+
+            // Composes with onlyMine (current user is BobHost, who is in participantAliceGameId but not hostAliceGameId).
+            var mineWithAlice = (await controller.GetPagedGames(page: 1, pageSize: 24, onlyMine: true, player: "alice")).Value;
+            Assert.NotNull(mineWithAlice);
+            Assert.Equal(1, mineWithAlice!.TotalCount);
+            Assert.Equal(participantAliceGameId, mineWithAlice.Items[0].Id);
+        }
     }
 }

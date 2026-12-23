@@ -47,4 +47,5 @@
 
   <data name="Badge_You" xml:space="preserve"><value>Вы</value></data>
   <data name="Badge_Bot" xml:space="preserve"><value>Бот</value></data>
+  <data name="ViewPlayerGames" xml:space="preserve"><value>Паказаць гульні з {0}</value></data>
 </root>
