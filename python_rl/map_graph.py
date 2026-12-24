@@ -136,6 +136,9 @@ NATIONS_START = 0
 NATIONS_END = NUM_NATIONS * NATION_BLOCK_SIZE  # 534
 NATION_HOME_CITY_OFFSET = 3 + 9 * 7            # 66 (within each 89-float nation block: 4 home cities x 4 floats)
 
+CURRENT_TURN_NATION_START = NATIONS_END        # 534 (6 one-hot floats: game.CurrentTurnNation)
+CURRENT_TURN_NATION_END = NATIONS_END + NUM_NATIONS  # 540
+
 GLOBAL_EARLY_START = NATIONS_END               # 534
 GLOBAL_EARLY_END = 624                         # 90 floats
 

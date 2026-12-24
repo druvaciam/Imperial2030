@@ -47,4 +47,5 @@
 
   <data name="Badge_You" xml:space="preserve"><value>You</value></data>
   <data name="Badge_Bot" xml:space="preserve"><value>Bot</value></data>
+  <data name="ViewPlayerGames" xml:space="preserve"><value>View games with {0}</value></data>
 </root>

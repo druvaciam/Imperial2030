@@ -55,6 +55,16 @@ internal static class Program
         });
 
         appStack.AddStackDependency(dataStack);
+
+        _ = new SmallDeployStack(app, "Imperial2030-SmallDeploy", new SmallDeployStackProps
+        {
+            Env = env,
+            Ec2InstanceId = app.Node.TryGetContext("smallEc2InstanceId")?.ToString() ?? "i-032fd3bc63eaeff5d",
+            GitHubRepository = app.Node.TryGetContext("githubRepo")?.ToString() ?? "druvaciam/Imperial2030",
+            GitHubBranch = app.Node.TryGetContext("githubBranch")?.ToString() ?? "main",
+            Description = "Minimal CI/CD plumbing (ECR + GitHub OIDC + SSM) for auto-deploying to the small t4g.small EC2"
+        });
+
         app.Synth();
     }
 

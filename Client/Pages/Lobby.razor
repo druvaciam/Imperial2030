@@ -21,10 +21,18 @@
         <div class="col">
             <h1 class="display-4 text-white">@L["Title"]</h1>
         </div>
-        <div class="col-auto d-flex gap-2">
-            <div class="input-group">
+        <div class="col-auto d-flex flex-wrap gap-2 align-items-center">
+            <div class="input-group lobby-search-group">
                 <span class="input-group-text bg-dark text-white border-secondary"><span class="oi oi-magnifying-glass"></span></span>
                 <input type="text" class="form-control" placeholder="@L["SearchPlaceholder"]" value="@searchText" @oninput="OnSearchInput" />
+            </div>
+            <div class="input-group lobby-search-group">
+                <span class="input-group-text bg-dark text-white border-secondary"><i class="bi bi-person-fill"></i></span>
+                <input type="text" class="form-control" placeholder="@L["PlayerSearchPlaceholder"]" value="@playerSearchText" @oninput="OnPlayerSearchInput" />
+                @if (!string.IsNullOrEmpty(playerSearchText))
+                {
+                    <button type="button" class="btn btn-outline-secondary text-white" @onclick="ClearPlayerSearchAsync" title="@L["ClearPlayerSearch"]" aria-label="@L["ClearPlayerSearch"]">&times;</button>
+                }
             </div>
             @* authResolved, not just !isGuest — see the field's comment: without it these render on the
                first paint, before the auth state has been read, and a guest watches them disappear. *@
@@ -396,6 +404,12 @@
         padding-inline: 1.5rem;
     }
 
+    .lobby-search-group {
+        width: auto;
+        min-width: 190px;
+        max-width: 240px;
+    }
+
     .filter-check {
         display: inline-flex;
         align-items: center;
@@ -527,6 +541,9 @@
     [SupplyParameterFromQuery(Name = "page")]
     public int? QueryPage { get; set; }
 
+    [SupplyParameterFromQuery(Name = "player")]
+    public string? QueryPlayer { get; set; }
+
     private const int PageSize = GameConstants.DefaultLobbyPageSize;
     private const int SearchDebounceMs = 300;
     private const int SignalRRefreshDebounceMs = 500;
@@ -541,6 +558,7 @@
     private bool isPageLoading = false;
     private bool isRefreshInFlight = false;
     private string searchText = string.Empty;
+    private string playerSearchText = string.Empty;
     private HubConnection? hubConnection;
     private string? currentUserId;
 
@@ -555,7 +573,8 @@
     private int PageEndIndex => Math.Min(currentPage * PageSize, totalCount);
     private bool EffectiveOnlyMyGames => !isGuest && showOnlyMyGames;
     private bool HasActiveFiltersOrSearch =>
-        !showLobbyGames || !showInProgressGames || !showFinishedGames || showOnlyActiveGames || EffectiveOnlyMyGames || !string.IsNullOrWhiteSpace(searchText);
+        !showLobbyGames || !showInProgressGames || !showFinishedGames || showOnlyActiveGames || EffectiveOnlyMyGames
+        || !string.IsNullOrWhiteSpace(searchText) || !string.IsNullOrWhiteSpace(playerSearchText);
 
     private bool showLobbyGames = true;
     private bool showInProgressGames = true;
@@ -666,14 +685,35 @@
     {
         await SaveFiltersAsync();
         currentPage = 1;
-        SyncPageUrl(replace: true);
+        SyncUrl(replace: true);
         await LoadGamesAsync();
     }
 
     private void OnSearchInput(ChangeEventArgs e)
     {
         searchText = e.Value?.ToString() ?? string.Empty;
+        TriggerDebouncedSearch();
+    }
 
+    private void OnPlayerSearchInput(ChangeEventArgs e)
+    {
+        playerSearchText = e.Value?.ToString() ?? string.Empty;
+        TriggerDebouncedSearch();
+    }
+
+    private async Task ClearPlayerSearchAsync()
+    {
+        searchDebounceCts?.Cancel();
+        searchDebounceCts?.Dispose();
+        searchDebounceCts = null;
+        playerSearchText = string.Empty;
+        currentPage = 1;
+        SyncUrl(replace: true);
+        await LoadGamesAsync();
+    }
+
+    private void TriggerDebouncedSearch()
+    {
         searchDebounceCts?.Cancel();
         searchDebounceCts?.Dispose();
         var cts = new CancellationTokenSource();
@@ -691,7 +731,7 @@
             currentPage = 1;
             await InvokeAsync(async () =>
             {
-                SyncPageUrl(replace: true);
+                SyncUrl(replace: true);
                 await LoadGamesAsync();
                 StateHasChanged();
             });
@@ -768,7 +808,7 @@
         }
 
         currentPage = targetPage;
-        SyncPageUrl();
+        SyncUrl();
         await LoadGamesAsync();
 
         try
@@ -781,9 +821,14 @@
         }
     }
 
-    private void SyncPageUrl(bool replace = false)
+    private void SyncUrl(bool replace = false)
     {
-        var targetUri = NavigationManager.GetUriWithQueryParameter("page", currentPage > 1 ? currentPage : (int?)null);
+        var trimmedPlayer = playerSearchText.Trim();
+        var targetUri = NavigationManager.GetUriWithQueryParameters(new Dictionary<string, object?>
+        {
+            ["page"] = currentPage > 1 ? currentPage : null,
+            ["player"] = string.IsNullOrEmpty(trimmedPlayer) ? null : trimmedPlayer
+        });
         if (!string.Equals(NavigationManager.Uri, targetUri, StringComparison.Ordinal))
         {
             NavigationManager.NavigateTo(targetUri, forceLoad: false, replace: replace);
@@ -794,9 +839,23 @@
     {
         if (!isInitialized) return;
         int requestedPage = Math.Max(1, QueryPage ?? 1);
+        string requestedPlayer = QueryPlayer?.Trim() ?? string.Empty;
+        bool changed = false;
+
         if (requestedPage != currentPage)
         {
             currentPage = requestedPage;
+            changed = true;
+        }
+        if (!string.Equals(requestedPlayer, playerSearchText.Trim(), StringComparison.Ordinal))
+        {
+            searchDebounceCts?.Cancel();
+            playerSearchText = requestedPlayer;
+            changed = true;
+        }
+
+        if (changed)
+        {
             await LoadGamesAsync();
         }
     }
@@ -840,6 +899,7 @@
 
         await LoadFiltersAsync();
         currentPage = Math.Max(1, QueryPage ?? 1);
+        playerSearchText = QueryPlayer?.Trim() ?? string.Empty;
         isInitialized = true;
         await LoadGamesAsync();
 
@@ -892,6 +952,12 @@
             query += $"&search={Uri.EscapeDataString(trimmed)}";
         }
 
+        var trimmedPlayer = playerSearchText.Trim();
+        if (!string.IsNullOrEmpty(trimmedPlayer))
+        {
+            query += $"&player={Uri.EscapeDataString(trimmedPlayer)}";
+        }
+
         return query;
     }
 
@@ -930,7 +996,7 @@
             if (result.TotalPages > 0 && currentPage > result.TotalPages)
             {
                 currentPage = result.TotalPages;
-                SyncPageUrl(replace: true);
+                SyncUrl(replace: true);
                 result = await Http.GetFromJsonAsync<PagedResult<GameDto>>(BuildPagedGamesUrl(), ct);
                 if (ct.IsCancellationRequested || isDisposed || result == null) return;
             }

@@ -36,6 +36,8 @@ services:
       AzureFunctionNotificationUrl: "${AZURE_FUNCTION_NOTIFICATION_URL:-}"
       AzureFunctionNotificationKey: "${AZURE_FUNCTION_NOTIFICATION_KEY:-}"
       TypeSafe__ApiKey: "${TYPESAFE_API_KEY:-}"
+      Authentication__Google__ClientId: "${GOOGLE_CLIENT_ID:-}"
+      PublicBaseUrl: "${PUBLIC_BASE_URL:-}"
     volumes:
       - app-logs:/app/logs
       - app-keys:/home/app/.aspnet/DataProtection-Keys

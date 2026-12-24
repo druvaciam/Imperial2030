@@ -205,6 +205,51 @@ namespace Imperial2030.Functions
                 return req.CreateResponse(HttpStatusCode.InternalServerError);
             }
         }
+
+        [Function("PasswordReset")]
+        public async Task<HttpResponseData> PasswordReset([HttpTrigger(AuthorizationLevel.Function, "post")] HttpRequestData req)
+        {
+            _logger.LogInformation("PasswordReset trigger function processed a request.");
+            try
+            {
+                var data = await req.ReadFromJsonAsync<PasswordResetPayload>();
+                if (data == null || string.IsNullOrWhiteSpace(data.ToEmail) || string.IsNullOrWhiteSpace(data.ResetUrl))
+                {
+                    _logger.LogWarning("PasswordReset received empty or incomplete payload.");
+                    return req.CreateResponse(HttpStatusCode.BadRequest);
+                }
+
+                var trimmedUrl = data.ResetUrl.Trim();
+                if (!trimmedUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                    && !trimmedUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+                {
+                    return req.CreateResponse(HttpStatusCode.BadRequest);
+                }
+
+                var subject = "Imperial 2030: Password Reset Request";
+                var trimmedName = (data.UserName ?? string.Empty).Trim();
+                var greeting = string.IsNullOrEmpty(trimmedName) ? "Hello," : $"Hello {Esc(trimmedName)},";
+                var escapedUrl = Esc(trimmedUrl);
+                string htmlContent =
+                    "<h1>Imperial 2030 Password Reset</h1>" +
+                    $"<p>{greeting}</p>" +
+                    "<p>We received a request to reset the password for your Imperial 2030 account" +
+                    (string.IsNullOrEmpty(trimmedName) ? "" : $" (<strong>{Esc(trimmedName)}</strong>)") +
+                    ".</p>" +
+                    $"<p><a href=\"{escapedUrl}\" style=\"display:inline-block;padding:10px 18px;background:#0d6efd;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:bold;\">Reset Password</a></p>" +
+                    "<p>Or copy and paste this link into your browser:</p>" +
+                    $"<p><code>{escapedUrl}</code></p>" +
+                    "<p style=\"color:#666;font-size:12px;\">If you did not request a password reset, you can safely ignore this email.</p>";
+
+                await SendEmailAsync(data.ToEmail.Trim(), subject, htmlContent);
+                return req.CreateResponse(HttpStatusCode.OK);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Exception in PasswordReset");
+                return req.CreateResponse(HttpStatusCode.InternalServerError);
+            }
+        }
     }
 
     public class GameStartPayload
@@ -233,5 +278,12 @@ namespace Imperial2030.Functions
         public bool VariantBonusOnlyForTaxIncreases { get; set; }
         public string Summary { get; set; } = string.Empty;
         public List<string> PlayerEmails { get; set; } = new List<string>();
+    }
+
+    public class PasswordResetPayload
+    {
+        public string ToEmail { get; set; } = string.Empty;
+        public string UserName { get; set; } = string.Empty;
+        public string ResetUrl { get; set; } = string.Empty;
     }
 }

@@ -83,9 +83,13 @@ def _optional_float(payload: dict, key: str) -> float | None:
 
 
 def _detect_checkpoint_arch(payload: dict) -> str:
-    """Infer whether an SB3 checkpoint uses the GNN, residual MLP, or default MLP policy."""
+    """Infer whether an SB3 checkpoint uses GNN+Attention, GNN, residual MLP, or default MLP policy."""
     policy_class = payload.get("policy_class")
     if isinstance(policy_class, dict):
+        if policy_class.get("__module__") == "gnn_attn_policy":
+            return "gnn_attn"
+        if "GnnAttnMaskablePolicy" in str(policy_class.get("__init__", "")):
+            return "gnn_attn"
         if policy_class.get("__module__") == "gnn_policy":
             return "gnn"
         if "GnnMaskablePolicy" in str(policy_class.get("__init__", "")):
@@ -95,6 +99,8 @@ def _detect_checkpoint_arch(payload: dict) -> str:
         if "ResidualMaskablePolicy" in str(policy_class.get("__init__", "")):
             return "resmlp"
     elif isinstance(policy_class, str):
+        if "GnnAttnMaskablePolicy" in policy_class:
+            return "gnn_attn"
         if "GnnMaskablePolicy" in policy_class:
             return "gnn"
         if "ResidualMaskablePolicy" in policy_class:

@@ -23,7 +23,14 @@ docker build -f deploy/imperial2030-pg/Dockerfile -t imperial2030-pg-app .
 #   docker compose -f deploy/imperial2030-pg/docker-compose.yml down -v
 
 
-# --- 2. Update running AWS t4g.small to a new version (no EC2 stop/start, IP & HTTPS stay intact) ---
+# --- 2. Auto-deploy on git push to main (GitHub Actions OIDC -> ECR -> AWS SSM) ---
+# Workflow:   .github/workflows/deploy-aws-small.yml (runs dotnet test, builds arm64 image, pushes to ECR, triggers SSM)
+# CDK stack:  Imperial2030-SmallDeploy in deploy/aws-cdk/ (ECR repo + GitHub OIDC role + EC2 SSM/ECR profile; ~$0.03/mo)
+# Update CI/CD plumbing (if CDK changes):
+#   cd deploy/aws-cdk && cdk deploy Imperial2030-SmallDeploy
+
+
+# --- 2b. Manual update of running AWS t4g.small (no EC2 stop/start, IP & HTTPS stay intact) ---
 # Cross-compiles linux-arm64 natively on your PC's CPU (fast, no slow QEMU compile):
 docker build --platform linux/arm64 -f deploy/imperial2030-pg/Dockerfile -t imperial2030-pg-app:latest .
 docker save -o deploy/imperial2030-pg/imperial2030-pg-app.tar imperial2030-pg-app:latest

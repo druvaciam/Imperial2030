@@ -137,6 +137,7 @@ public class GamesController : ControllerBase
         [FromQuery] bool onlyMine = false,
         [FromQuery] string? search = null,
         [FromQuery] bool onlyActive = false,
+        [FromQuery] string? player = null,
         CancellationToken cancellationToken = default)
     {
         page = Math.Max(1, page);
@@ -207,6 +208,25 @@ public class GamesController : ControllerBase
             baseQuery = _context.Database.IsNpgsql()
                 ? baseQuery.Where(g => EF.Functions.ILike(g.Name, likePattern, "\\"))
                 : baseQuery.Where(g => EF.Functions.Like(g.Name, likePattern, "\\"));
+        }
+
+        var trimmedPlayer = player?.Trim();
+        if (!string.IsNullOrEmpty(trimmedPlayer))
+        {
+            var playerLikePattern = $"%{EscapeLikePattern(trimmedPlayer)}%";
+            // Match human players by UserName (requiring !IsBot so throwaway import accounts linked via
+            // UserId never produce false hits), and bot/imported players by BotName or BotType.
+            baseQuery = _context.Database.IsNpgsql()
+                ? baseQuery.Where(g => g.Players.Any(p =>
+                    (!p.IsBot && p.User != null && p.User.UserName != null && EF.Functions.ILike(p.User.UserName, playerLikePattern, "\\"))
+                    || (p.IsBot && (
+                        (p.BotName != null && EF.Functions.ILike(p.BotName, playerLikePattern, "\\"))
+                        || (p.BotType != null && EF.Functions.ILike(p.BotType, playerLikePattern, "\\"))))))
+                : baseQuery.Where(g => g.Players.Any(p =>
+                    (!p.IsBot && p.User != null && p.User.UserName != null && EF.Functions.Like(p.User.UserName, playerLikePattern, "\\"))
+                    || (p.IsBot && (
+                        (p.BotName != null && EF.Functions.Like(p.BotName, playerLikePattern, "\\"))
+                        || (p.BotType != null && EF.Functions.Like(p.BotType, playerLikePattern, "\\"))))));
         }
 
         var totalCount = await baseQuery.CountAsync(cancellationToken);

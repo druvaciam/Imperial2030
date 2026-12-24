@@ -15,6 +15,8 @@
 
   <data name="Title" xml:space="preserve"><value>Game Lobby</value></data>
   <data name="SearchPlaceholder" xml:space="preserve"><value>Search Game Name</value></data>
+  <data name="PlayerSearchPlaceholder" xml:space="preserve"><value>Search by Player</value></data>
+  <data name="ClearPlayerSearch" xml:space="preserve"><value>Clear player search</value></data>
   <data name="CreateGame" xml:space="preserve"><value>Create Game</value></data>
   <data name="ImportGame" xml:space="preserve"><value>Import Game</value></data>
 
