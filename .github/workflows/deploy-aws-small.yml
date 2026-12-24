@@ -99,11 +99,12 @@ jobs:
           NGINX_B64="$(base64 -w0 deploy/imperial2030-pg/nginx.conf)"
 
           SCRIPT="$(cat <<EOF
-          set -euo pipefail
+          set -eu
           printf '%s' '${COMPOSE_B64}' | base64 -d > /home/ubuntu/imperial2030-pg/docker-compose.yml
           printf '%s' '${NGINX_B64}' | base64 -d > /home/ubuntu/imperial2030-pg/nginx.conf
           chown ubuntu:ubuntu /home/ubuntu/imperial2030-pg/docker-compose.yml /home/ubuntu/imperial2030-pg/nginx.conf
-          aws ecr get-login-password --region ${AWS_REGION} | docker login --username AWS --password-stdin ${ECR_REGISTRY}
+          ECR_PW="\$(aws ecr get-login-password --region ${AWS_REGION})"
+          printf '%s' "\${ECR_PW}" | docker login --username AWS --password-stdin ${ECR_REGISTRY}
           docker pull ${IMAGE_URI}
           docker tag ${IMAGE_URI} imperial2030-pg-app:latest
           docker rmi ${IMAGE_URI} || true
