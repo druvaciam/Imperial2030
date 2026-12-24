@@ -31,6 +31,12 @@ body {
     min-height: 100vh;
 }
 
+/* Suppress the browser focus rectangle drawn when Blazor's <FocusOnNavigate Selector="h1" />
+   programmatically focuses the page heading after navigation (keeps screen-reader focus intact). */
+h1:focus {
+    outline: none;
+}
+
 a {
     color: var(--imperial-gold);
     text-decoration: none;
