@@ -30,7 +30,7 @@ public static class GameSetupHelper
     //    succeeds, same as before; BotName/UserName is what every UI surface actually displays).
     //  - `userManager` omitted (ReplaySessionManager's purely in-memory sessions): no relational FK exists to
     //    violate, so a plain synthetic GUID string is enough.
-    public static async Task<Dictionary<Guid, Guid>> ReconstructRosterAndSetupAsync(ApplicationDbContext context, Guid gameId, GameSetupMetadata setupMeta, UserManager<ApplicationUser>? userManager = null, string? startedBy = null)
+    public static async Task<Dictionary<Guid, Guid>> ReconstructRosterAndSetupAsync(ApplicationDbContext context, Guid gameId, GameSetupMetadata setupMeta, UserManager<ApplicationUser>? userManager = null, string? startedBy = null, bool persistNullUserIds = false)
     {
         // Fresh IDs (see above for why the originals can't be reused), but handed out so their relative sort
         // order matches the original roster's. PlayerHelper.GetOrderedPlayers() sorts by Player.Id, and that
@@ -50,8 +50,14 @@ public static class GameSetupHelper
 
         foreach (var entry in setupMeta.Players)
         {
-            string playerUserId;
-            if (userManager != null)
+            string? playerUserId;
+            if (persistNullUserIds)
+            {
+                // Forked games assign real UserIds to human seats and leave bot seats null after
+                // replay completes, avoiding throwaway AspNetUsers rows on relational databases.
+                playerUserId = null;
+            }
+            else if (userManager != null)
             {
                 var throwawayUser = new ApplicationUser
                 {

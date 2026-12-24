@@ -127,6 +127,9 @@ namespace Imperial2030.Server.Migrations.PostgresMigrations
                     b.Property<Guid?>("ActingPlayerId")
                         .HasColumnType("uuid");
 
+                    b.Property<bool>("AllowSeatTakeover")
+                        .HasColumnType("boolean");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 

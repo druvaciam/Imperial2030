@@ -212,4 +212,25 @@
   <data name="Replay_SpeedMultiplier" xml:space="preserve"><value>{0}×</value></data>
   <data name="Replay_ActionLabel" xml:space="preserve"><value>Дзеянне</value></data>
   <data name="Replay_JumpToAction" xml:space="preserve"><value>Перайсці да нумара дзеяння</value></data>
+  <data name="Replay_Fork" xml:space="preserve"><value>Адгалінаваць</value></data>
+  <data name="Replay_ForkDisabledFinished" xml:space="preserve"><value>Перайдзіце да больш ранняга дзеяння да завяршэння гульні, каб адгалінаваць</value></data>
+  <data name="ForkModal_Title" xml:space="preserve"><value>Адгалінаваць гульню з паўтору</value></data>
+  <data name="ForkModal_Point" xml:space="preserve"><value>Кропка адгалінавання: Дзеянне {0} / {1} (ход {2})</value></data>
+  <data name="ForkModal_GameName" xml:space="preserve"><value>Назва гульні</value></data>
+  <data name="ForkModal_Seats" xml:space="preserve"><value>Размеркаванне месцаў</value></data>
+  <data name="ForkModal_SeatYou" xml:space="preserve"><value>Вы ({0})</value></data>
+  <data name="ForkModal_OpenForPlayers" xml:space="preserve"><value>Адкрыць для іншых гульцоў (пачнецца на паўзе)</value></data>
+  <data name="ForkModal_Private" xml:space="preserve"><value>Прыватная гульня (патрэбны код)</value></data>
+  <data name="ForkModal_Confirm" xml:space="preserve"><value>Стварыць і гуляць</value></data>
+  <data name="ForkModal_Forking" xml:space="preserve"><value>Стварэнне…</value></data>
+  <data name="ForkModal_Failed" xml:space="preserve"><value>Не ўдалося адгалінаваць гульню: {0}</value></data>
+  <data name="OpenSeats_Banner" xml:space="preserve"><value>Гэтая гульня адкрыта для іншых гульцоў. Націсніце «Заняць месца» на любым боце ніжэй.</value></data>
+  <data name="OpenSeats_JoinCodePlaceholder" xml:space="preserve"><value>Увядзіце код прыватнай гульні</value></data>
+  <data name="OpenSeats_TakeSeat" xml:space="preserve"><value>Заняць месца</value></data>
+  <data name="OpenSeats_Taking" xml:space="preserve"><value>Далучэнне…</value></data>
+  <data name="OpenSeats_ClaimFailed" xml:space="preserve"><value>Не ўдалося заняць месца: {0}</value></data>
+  <data name="TopBar_OpenSeats" xml:space="preserve"><value>Адкрыць месцы</value></data>
+  <data name="TopBar_SeatsOpen" xml:space="preserve"><value>Месцы адкрыты ({0})</value></data>
+  <data name="TopBar_ToggleOpenSeatsTitle" xml:space="preserve"><value>Дазволіць ці забараніць іншым гульцам займаць месцы ботаў</value></data>
+  <data name="Toast_ToggleOpenSeatsFailed" xml:space="preserve"><value>Не ўдалося абнавіць статус адкрытых месцаў: {0}</value></data>
 </root>

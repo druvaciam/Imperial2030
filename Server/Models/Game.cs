@@ -38,6 +38,10 @@ public class Game
 
     public bool IsPaused { get; set; } = false;
 
+    // When true on an InProgress game (e.g. a forked game opened for friends), signed-in non-guest
+    // spectators can claim any remaining bot seat via POST /api/games/{gameId}/claim-seat.
+    public bool AllowSeatTakeover { get; set; } = false;
+
     // Investor Logic
     public Guid? InvestorCardHolderId { get; set; }
     public bool IsInvestorTurn { get; set; } = false;

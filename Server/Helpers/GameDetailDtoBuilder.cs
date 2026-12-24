@@ -28,6 +28,11 @@ public static class GameDetailDtoBuilder
             TurnCount = game.TurnCount,
             IsPrivate = game.IsPrivate,
             IsPaused = game.IsPaused,
+            AllowSeatTakeover = game.AllowSeatTakeover,
+            OpenSeatCount = game.AllowSeatTakeover && game.Status == GameStatus.InProgress
+                ? orderedPlayers.Count(p => p.IsBot)
+                : 0,
+            IsAllBots = orderedPlayers.Count > 0 && orderedPlayers.All(p => p.IsBot),
             VariantBonusOnlyForTaxIncreases = game.VariantBonusOnlyForTaxIncreases,
             IsCurrentUserInGame = userId != null && orderedPlayers.Any(p => !p.IsBot && p.UserId == userId),
             IsCurrentUserHost = userId != null && orderedPlayers.Any(p => !p.IsBot && p.UserId == userId && p.IsHost),

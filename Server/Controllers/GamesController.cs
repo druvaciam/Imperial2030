@@ -76,7 +76,11 @@ public class GamesController : ControllerBase
             TurnCount = g.TurnCount,
             WinnerName = g.WinnerName,
             IsPaused = g.IsPaused,
-            IsAllBots = g.Players.Any() && g.Players.All(p => p.IsBot)
+            IsAllBots = g.Players.Any() && g.Players.All(p => p.IsBot),
+            AllowSeatTakeover = g.AllowSeatTakeover,
+            OpenSeatCount = g.AllowSeatTakeover && g.Status == GameStatus.InProgress
+                ? g.Players.Count(p => p.IsBot)
+                : 0
         });
 
     private void PopulateActivePlayerCounts(IEnumerable<GameDto> items)
@@ -1024,6 +1028,430 @@ public class GamesController : ControllerBase
         return Ok(new { ActionIndex = applied.Value });
     }
 
+    private static string BuildForkedGameName(string? customName, string? originalGameName, int oneBasedActionNumber)
+    {
+        const int maxNameLength = GameConstants.MaxGameNameLength;
+        if (!string.IsNullOrWhiteSpace(customName))
+        {
+            var trimmed = customName.Trim();
+            return trimmed.Length > maxNameLength ? trimmed[..maxNameLength] : trimmed;
+        }
+
+        string suffix = $" (Fork #{oneBasedActionNumber})";
+        string baseName = string.IsNullOrWhiteSpace(originalGameName) ? "Forked Game" : originalGameName.Trim();
+        string full = baseName + suffix;
+        if (full.Length <= maxNameLength) return full;
+        int keep = Math.Max(0, maxNameLength - suffix.Length);
+        return baseName[..Math.Min(keep, baseName.Length)] + suffix;
+    }
+
+    private static string FormatForkBotName(PlayerRosterEntry entry, string botType)
+    {
+        string raw = !string.IsNullOrWhiteSpace(entry.DisplayName)
+            ? entry.DisplayName.Trim()
+            : (!string.IsNullOrWhiteSpace(entry.BotName) ? entry.BotName.Trim() : "Bot");
+
+        // Strip an existing trailing "(OldBotType)" tag so switching RL-9 -> RL-10 yields "Bot Alpha (RL-10)"
+        // rather than stacking "Bot Alpha (RL-9) (RL-10)".
+        int openIdx = raw.LastIndexOf(" (", StringComparison.Ordinal);
+        if (openIdx > 0 && raw.EndsWith(')'))
+        {
+            raw = raw[..openIdx].TrimEnd();
+        }
+
+        return $"{raw} ({botType})";
+    }
+
+    private string ResolveDefaultForkBotType(PlayerRosterEntry entry, IReadOnlyList<string> availableBots)
+    {
+        if (entry.IsBot && !string.IsNullOrWhiteSpace(entry.BotType)
+            && availableBots.Contains(entry.BotType, StringComparer.Ordinal))
+        {
+            return entry.BotType;
+        }
+        if (availableBots.Contains(GameConstants.BestRlBotType, StringComparer.Ordinal))
+        {
+            return GameConstants.BestRlBotType;
+        }
+        return availableBots.FirstOrDefault() ?? "Default";
+    }
+
+    /// <summary>
+    /// Creates a new live (InProgress) game forked from a finished game at the specified 0-based action
+    /// index, reconstructing the exact board state via <see cref="GameReplayService"/> and assigning the
+    /// requested seat to the caller (or all seats to bots). When <see cref="ForkGameRequest.AllowSeatTakeover"/>
+    /// is true, the forked game starts paused so other signed-in players can jump into bot seats first.
+    /// </summary>
+    [HttpPost("{gameId}/fork")]
+    [Authorize(Policy = GameConstants.NotGuestPolicy)]
+    public async Task<ActionResult<GameDto>> ForkGame(Guid gameId, [FromBody] ForkGameRequest request)
+    {
+        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (userId == null) return Unauthorized();
+        if (request == null) return BadRequest("Fork request body is required.");
+
+        var sourceGame = await _context.Games
+            .Include(g => g.Players)
+            .Include(g => g.Actions)
+            .AsSplitQuery()
+            .FirstOrDefaultAsync(g => g.Id == gameId);
+        if (sourceGame == null) return NotFound();
+        if (sourceGame.IsPrivate && !sourceGame.Players.Any(p => !p.IsBot && p.UserId == userId))
+        {
+            return Forbid();
+        }
+        if (sourceGame.Status != GameStatus.Finished)
+        {
+            return BadRequest("Only finished games can be forked from replay.");
+        }
+
+        var orderedActions = sourceGame.Actions
+            .OrderBy(a => a.OrderIndex)
+            .ThenBy(a => a.Timestamp)
+            .Select(a => new GameActionDto
+            {
+                Id = a.Id,
+                OrderIndex = a.OrderIndex,
+                Timestamp = a.Timestamp,
+                PlayerName = a.PlayerName,
+                Nation = a.Nation,
+                ActionType = a.ActionType,
+                Message = a.Message,
+                Metadata = a.Metadata ?? string.Empty
+            })
+            .ToList();
+
+        if (orderedActions.Count == 0)
+        {
+            return BadRequest("Source game has no logged actions.");
+        }
+        if (request.ActionIndex < 0 || request.ActionIndex >= orderedActions.Count)
+        {
+            return BadRequest($"ActionIndex must be between 0 and {orderedActions.Count - 1}.");
+        }
+
+        var startGameAction = orderedActions.FirstOrDefault(a => a.ActionType == "StartGame");
+        if (startGameAction == null || string.IsNullOrEmpty(startGameAction.Metadata))
+        {
+            return BadRequest("This game predates the roster/setup snapshot needed for forking.");
+        }
+
+        GameSetupMetadata? setupMeta;
+        try
+        {
+            setupMeta = JsonSerializer.Deserialize<GameSetupMetadata>(startGameAction.Metadata, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        }
+        catch (JsonException)
+        {
+            return BadRequest("Could not parse the StartGame action's metadata.");
+        }
+        if (setupMeta == null || setupMeta.Players.Count < 2 || setupMeta.NationDistribution.Count == 0)
+        {
+            return BadRequest("Roster/nation-distribution snapshot is missing or incomplete.");
+        }
+
+        var rosterInSeatingOrder = setupMeta.Players.OrderBy(p => p.PlayerId).ToList();
+        if (request.HumanSeatIndex.HasValue
+            && (request.HumanSeatIndex.Value < 0 || request.HumanSeatIndex.Value >= rosterInSeatingOrder.Count))
+        {
+            return BadRequest($"HumanSeatIndex must be between 0 and {rosterInSeatingOrder.Count - 1}.");
+        }
+
+        var availableBots = GetAvailableBotTypes();
+        if (request.SeatBotTypes != null)
+        {
+            foreach (var (seatIdx, requestedBotType) in request.SeatBotTypes)
+            {
+                if (seatIdx < 0 || seatIdx >= rosterInSeatingOrder.Count)
+                {
+                    return BadRequest($"SeatBotTypes contains out-of-range seat index {seatIdx}.");
+                }
+                if (string.IsNullOrWhiteSpace(requestedBotType)
+                    || !availableBots.Contains(requestedBotType, StringComparer.Ordinal))
+                {
+                    return BadRequest($"Unsupported bot type '{requestedBotType}' for seat {seatIdx}.");
+                }
+            }
+        }
+
+        var newGameId = Guid.NewGuid();
+        string forkedName = BuildForkedGameName(request.Name, sourceGame.Name, request.ActionIndex + 1);
+        string? joinCode = request.IsPrivate ? GenerateJoinCode() : null;
+
+        Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction = null;
+        if (_context.Database.IsRelational())
+        {
+            transaction = await _context.Database.BeginTransactionAsync();
+        }
+
+        try
+        {
+            var newGame = new Game
+            {
+                Id = newGameId,
+                Name = forkedName,
+                Status = GameStatus.Lobby,
+                MaxPlayers = setupMeta.MaxPlayers > 0 ? setupMeta.MaxPlayers : rosterInSeatingOrder.Count,
+                IsPrivate = request.IsPrivate,
+                JoinCode = joinCode,
+                VariantBonusOnlyForTaxIncreases = setupMeta.VariantBonusOnlyForTaxIncreases,
+                AllowSeatTakeover = request.AllowSeatTakeover
+            };
+            _context.Games.Add(newGame);
+            await _context.SaveChangesAsync();
+
+            await GameSetupHelper.ReconstructRosterAndSetupAsync(
+                _context, newGameId, setupMeta,
+                userManager: null,
+                startedBy: User.Identity?.Name,
+                persistNullUserIds: true);
+
+            var replayService = new Imperial2030.Server.Services.GameReplayService();
+            var replayResult = await replayService.ReplayActionsAsync(
+                _context, newGameId, orderedActions,
+                stopAfterIndex: request.ActionIndex);
+
+            if (!replayResult.Success)
+            {
+                if (transaction != null) { await transaction.RollbackAsync(); }
+                return BadRequest($"Fork failed while replaying action #{replayResult.FailedActionOrderIndex} ({replayResult.FailedActionType}): {replayResult.ErrorMessage}");
+            }
+
+            var forkedGame = await _context.Games.FirstAsync(g => g.Id == newGameId);
+            if (forkedGame.Status != GameStatus.InProgress)
+            {
+                if (transaction != null) { await transaction.RollbackAsync(); }
+                return BadRequest("Cannot fork after the game has already finished. Jump to an earlier action first.");
+            }
+
+            // Backdate historical prefix actions so GameMap's recent-move animation window does not draw
+            // hundreds of pre-fork arrows when players open the forked game.
+            var backdatedUtc = DateTime.UtcNow - TimeSpan.FromHours(1);
+            var prefixActions = await _context.GameActions.Where(a => a.GameId == newGameId).ToListAsync();
+            foreach (var action in prefixActions)
+            {
+                action.Timestamp = backdatedUtc;
+            }
+
+            var forkedPlayers = (await _context.Players.Where(p => p.GameId == newGameId).ToListAsync())
+                .GetOrderedPlayers()
+                .ToList();
+
+            for (int seatIdx = 0; seatIdx < forkedPlayers.Count; seatIdx++)
+            {
+                var player = forkedPlayers[seatIdx];
+                var originalEntry = rosterInSeatingOrder[seatIdx];
+
+                if (request.HumanSeatIndex.HasValue && seatIdx == request.HumanSeatIndex.Value)
+                {
+                    player.UserId = userId;
+                    player.IsBot = false;
+                    player.IsHost = true;
+                    player.BotName = null;
+                    player.BotType = null;
+                }
+                else
+                {
+                    string botType = request.SeatBotTypes != null && request.SeatBotTypes.TryGetValue(seatIdx, out var overrideBot)
+                        ? overrideBot
+                        : ResolveDefaultForkBotType(originalEntry, availableBots);
+
+                    player.UserId = null;
+                    player.IsBot = true;
+                    player.IsHost = false;
+                    player.BotType = botType;
+                    player.BotName = FormatForkBotName(originalEntry, botType);
+                }
+            }
+
+            // Start paused when open for other players so friends can inspect the board and claim seats
+            // before bots move; the host resumes once everyone is seated.
+            if (request.AllowSeatTakeover)
+            {
+                forkedGame.IsPaused = true;
+            }
+
+            await _context.SaveChangesAsync();
+            if (transaction != null) { await transaction.CommitAsync(); }
+
+            int maxPower = await _context.NationStates
+                .Where(ns => ns.GameId == newGameId)
+                .Select(ns => (int?)ns.Power)
+                .MaxAsync() ?? 0;
+
+            bool isAllBots = forkedPlayers.All(p => p.IsBot);
+            int openSeatCount = forkedGame.AllowSeatTakeover ? forkedPlayers.Count(p => p.IsBot) : 0;
+            string? hostName = request.HumanSeatIndex.HasValue
+                ? User.Identity?.Name
+                : null;
+
+            var dto = new GameDto
+            {
+                Id = forkedGame.Id,
+                Name = forkedGame.Name,
+                Status = forkedGame.Status,
+                CreatedAt = forkedGame.CreatedAt,
+                FinishedAt = forkedGame.FinishedAt,
+                WinnerName = forkedGame.WinnerName,
+                PlayerCount = forkedPlayers.Count,
+                MaxPlayers = forkedGame.MaxPlayers,
+                IsPrivate = forkedGame.IsPrivate,
+                JoinCode = request.HumanSeatIndex.HasValue ? forkedGame.JoinCode : null,
+                IsCurrentUserInGame = request.HumanSeatIndex.HasValue,
+                IsCurrentUserHost = request.HumanSeatIndex.HasValue,
+                HostName = hostName,
+                MaxPower = maxPower,
+                TurnCount = forkedGame.TurnCount,
+                VariantBonusOnlyForTaxIncreases = forkedGame.VariantBonusOnlyForTaxIncreases,
+                IsPaused = forkedGame.IsPaused,
+                IsAllBots = isAllBots,
+                AllowSeatTakeover = forkedGame.AllowSeatTakeover,
+                OpenSeatCount = openSeatCount
+            };
+
+            var broadcastDto = new GameDto
+            {
+                Id = dto.Id,
+                Name = dto.Name,
+                Status = dto.Status,
+                CreatedAt = dto.CreatedAt,
+                FinishedAt = dto.FinishedAt,
+                WinnerName = dto.WinnerName,
+                PlayerCount = dto.PlayerCount,
+                MaxPlayers = dto.MaxPlayers,
+                IsPrivate = dto.IsPrivate,
+                JoinCode = null,
+                IsCurrentUserInGame = false,
+                IsCurrentUserHost = false,
+                HostName = dto.HostName,
+                MaxPower = dto.MaxPower,
+                TurnCount = dto.TurnCount,
+                VariantBonusOnlyForTaxIncreases = dto.VariantBonusOnlyForTaxIncreases,
+                IsPaused = dto.IsPaused,
+                IsAllBots = dto.IsAllBots,
+                AllowSeatTakeover = dto.AllowSeatTakeover,
+                OpenSeatCount = dto.OpenSeatCount
+            };
+
+            await _hubContext.Clients.All.SendAsync("GameCreated", broadcastDto);
+
+            if (!forkedGame.IsPaused)
+            {
+                _botService.TriggerBotTurn(newGameId);
+            }
+
+            return Ok(dto);
+        }
+        catch (Exception ex)
+        {
+            if (transaction != null) { await transaction.RollbackAsync(); }
+            _logger.LogError(ex, "ForkGame failed for source game {SourceGameId} at action {ActionIndex}", gameId, request.ActionIndex);
+            return StatusCode(500, ErrorResponses.Internal(HttpContext?.TraceIdentifier));
+        }
+    }
+
+    /// <summary>
+    /// Lets a signed-in non-guest user take over an existing bot seat in an open InProgress game
+    /// (<see cref="Game.AllowSeatTakeover"/> == true), preserving all of that seat's cash, bonds,
+    /// nation control, and turn state.
+    /// </summary>
+    [HttpPost("{gameId}/claim-seat")]
+    [Authorize(Policy = GameConstants.NotGuestPolicy)]
+    public async Task<IActionResult> ClaimSeat(Guid gameId, [FromBody] ClaimSeatRequest req)
+    {
+        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (userId == null) return Unauthorized();
+        if (req == null || req.PlayerId == Guid.Empty) return BadRequest("A valid PlayerId is required.");
+
+        using var gameLock = await _gameLocks.AcquireAsync(gameId);
+
+        var game = await _context.Games
+            .Include(g => g.Players)
+            .FirstOrDefaultAsync(g => g.Id == gameId);
+        if (game == null) return NotFound();
+        if (game.Status != GameStatus.InProgress)
+        {
+            return BadRequest("Seats can only be claimed while a game is in progress.");
+        }
+        if (!game.AllowSeatTakeover)
+        {
+            return BadRequest("This game is not open for other players to join.");
+        }
+        if (game.Players.Any(p => !p.IsBot && p.UserId == userId))
+        {
+            return BadRequest("You are already playing in this game.");
+        }
+        if (game.IsPrivate)
+        {
+            if (string.IsNullOrWhiteSpace(req.JoinCode)
+                || !string.Equals(req.JoinCode.Trim(), game.JoinCode, StringComparison.OrdinalIgnoreCase))
+            {
+                return BadRequest("Invalid join code provided for a private game.");
+            }
+        }
+
+        var targetSeat = game.Players.FirstOrDefault(p => p.Id == req.PlayerId);
+        if (targetSeat == null) return NotFound("Seat not found in this game.");
+        if (!targetSeat.IsBot) return BadRequest("That seat is already controlled by a human player.");
+
+        bool hasHumanHost = game.Players.Any(p => !p.IsBot && p.IsHost);
+
+        targetSeat.UserId = userId;
+        targetSeat.IsBot = false;
+        targetSeat.IsHost = !hasHumanHost;
+        targetSeat.BotName = null;
+        targetSeat.BotType = null;
+
+        string actorName = User.Identity?.Name ?? GameConstants.SystemPlayerName;
+        GameLogger.LogJoinGame(_context, game, actorName);
+        await _context.SaveChangesAsync();
+
+        _snapshotCache?.Invalidate(gameId);
+        await _hubContext.Clients.All.SendAsync("GameUpdated", gameId);
+        await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
+
+        return Ok();
+    }
+
+    /// <summary>
+    /// Lets the host (or any signed-in non-guest on an all-bot game) open or close remaining bot seats
+    /// for other players to take over during an InProgress game.
+    /// </summary>
+    [HttpPost("{gameId}/toggle-open-seats")]
+    [Authorize(Policy = GameConstants.NotGuestPolicy)]
+    public async Task<IActionResult> ToggleOpenSeats(Guid gameId)
+    {
+        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (userId == null) return Unauthorized();
+
+        using var gameLock = await _gameLocks.AcquireAsync(gameId);
+
+        var game = await _context.Games
+            .Include(g => g.Players)
+            .FirstOrDefaultAsync(g => g.Id == gameId);
+        if (game == null) return NotFound("Game not found.");
+        if (game.Status != GameStatus.InProgress)
+        {
+            return BadRequest("Game is not in progress.");
+        }
+
+        bool isAllBots = game.Players.All(p => p.IsBot);
+        bool isHost = game.Players.Any(p => !p.IsBot && p.UserId == userId && p.IsHost);
+        if (!isHost && !isAllBots)
+        {
+            return Forbid();
+        }
+
+        game.AllowSeatTakeover = !game.AllowSeatTakeover;
+        await _context.SaveChangesAsync();
+
+        _snapshotCache?.Invalidate(gameId);
+        await _hubContext.Clients.All.SendAsync("GameUpdated", gameId);
+        await _hubContext.Clients.Group(gameId.ToString()).SendAsync("GameUpdated", gameId);
+
+        return Ok(new { AllowSeatTakeover = game.AllowSeatTakeover });
+    }
+
     [HttpPost("replay/{replaySessionId}/stop")]
     [AllowAnonymous]
     public async Task<IActionResult> StopReplay(Guid replaySessionId, [FromServices] Imperial2030.Server.Services.ReplaySessionManager replaySessionManager)
@@ -1531,15 +1959,32 @@ public class GamesController : ControllerBase
         if (game.Status != GameStatus.InProgress) return BadRequest("Game is not in progress.");
 
         var humanPlayers = game.Players.Where(p => !p.IsBot).ToList();
-        if (humanPlayers.Count > 1) return BadRequest("Pause is only available in single-player games.");
-
         var myPlayer = humanPlayers.FirstOrDefault(p => p.UserId == userId);
-        if (myPlayer == null) return Forbid();
+
+        if (humanPlayers.Count > 1)
+        {
+            // Multi-human games only allow the host to pause/unpause while seats are open for joining
+            // (or to resume a game that was started paused for friends to claim seats).
+            if (!game.AllowSeatTakeover && !game.IsPaused)
+                return BadRequest("Pause is only available in single-player games.");
+            if (myPlayer == null || !myPlayer.IsHost)
+                return Forbid();
+        }
+        else if (humanPlayers.Count == 1)
+        {
+            if (myPlayer == null) return Forbid();
+        }
+        else
+        {
+            // All-bot open fork started paused: allow any signed-in non-guest user to resume/pause.
+            if (!game.AllowSeatTakeover || userId == null || User.IsInRole("Guest"))
+                return Forbid();
+        }
 
         game.IsPaused = !game.IsPaused;
         _context.Entry(game).Property(g => g.IsPaused).IsModified = true;
 
-        string actorName = myPlayer.User?.UserName ?? User.Identity?.Name ?? "Player";
+        string actorName = myPlayer?.User?.UserName ?? User.Identity?.Name ?? "Player";
         if (game.IsPaused)
         {
             GameLogger.LogPauseGame(_context, game, actorName);

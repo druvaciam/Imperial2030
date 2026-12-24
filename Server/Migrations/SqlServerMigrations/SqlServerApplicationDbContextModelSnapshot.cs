@@ -127,6 +127,9 @@ namespace Imperial2030.Server.Migrations
                     b.Property<Guid?>("ActingPlayerId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<bool>("AllowSeatTakeover")
+                        .HasColumnType("bit");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
 

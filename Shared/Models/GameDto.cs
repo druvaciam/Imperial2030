@@ -41,4 +41,10 @@ public class GameDto
     // Live connected human players currently active in this game room (populated from in-memory
     // PresenceTracker for InProgress games only; not persisted in the database).
     public int ActivePlayerCount { get; set; }
+
+    // True when an InProgress game allows signed-in non-guest players to claim remaining bot seats.
+    public bool AllowSeatTakeover { get; set; } = false;
+
+    // Number of bot seats currently open to be claimed when AllowSeatTakeover is true and the game is InProgress.
+    public int OpenSeatCount { get; set; }
 }

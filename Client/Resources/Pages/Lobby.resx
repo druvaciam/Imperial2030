@@ -51,6 +51,9 @@
   <data name="Card_FinishedTurns" xml:space="preserve"><value>Finished ({0} turns)</value></data>
   <data name="Card_Live" xml:space="preserve"><value>Live ({0})</value></data>
   <data name="Card_LiveTooltip" xml:space="preserve"><value>{0} player(s) currently active in this game</value></data>
+  <data name="Card_OpenSeats" xml:space="preserve"><value>Open ({0})</value></data>
+  <data name="Card_OpenSeatsTooltip" xml:space="preserve"><value>{0} bot seat(s) open for players to take over</value></data>
+  <data name="Card_TakeSeat" xml:space="preserve"><value>Take Seat</value></data>
   <data name="Card_Private" xml:space="preserve"><value>Private</value></data>
   <data name="Card_Players" xml:space="preserve"><value>Players: {0} / {1}</value></data>
   <data name="Card_JoinCode" xml:space="preserve"><value>Join Code:</value></data>

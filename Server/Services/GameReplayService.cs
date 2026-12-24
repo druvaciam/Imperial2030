@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using Imperial2030.Server.Data;
 using Imperial2030.Server.Engine;
 using Imperial2030.Server.Helpers;
@@ -276,7 +276,10 @@ public class GameReplayService
         // preceding replayed move already produced — they advance the index but change no state, so a
         // paced viewer (ReplaySessionManager) can advance past them instantly instead of spending a full
         // beat showing nothing.
-        Func<GameActionDto, int, bool, Task>? onActionReplayed = null)
+        Func<GameActionDto, int, bool, Task>? onActionReplayed = null,
+        // When set, stops cleanly right after replaying actions[stopAfterIndex.Value] while still keeping
+        // the full `actions` list visible to FindAutoResolvedBattleTarget lookahead on that action.
+        int? stopAfterIndex = null)
     {
         var replayGameId = gameId;
 
@@ -298,7 +301,10 @@ public class GameReplayService
 
         try
         {
-            for (int i = 0; i < actions.Count; i++)
+            int maxIndex = stopAfterIndex.HasValue
+                ? Math.Min(stopAfterIndex.Value, actions.Count - 1)
+                : actions.Count - 1;
+            for (int i = 0; i <= maxIndex; i++)
             {
                 // Unlike production (a fresh DI-scoped DbContext per HTTP request), this replay reuses one
                 // long-lived DbContext across all actions. Clearing the change
