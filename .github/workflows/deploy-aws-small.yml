@@ -1,0 +1,175 @@
+name: Deploy to AWS (Small EC2)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "Server/**"
+      - "Client/**"
+      - "Shared/**"
+      - "deploy/imperial2030-pg/**"
+      - ".github/workflows/deploy-aws-small.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-aws-small
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: eu-central-1
+  ECR_REPOSITORY: imperial2030-app
+  EC2_INSTANCE_ID: i-032fd3bc63eaeff5d
+  DEPLOY_ROLE_ARN: arn:aws:iam::267950237925:role/Imperial2030-GitHubSmallDeployRole
+  PUBLIC_HEALTH_URL: https://dgh6mkpmz81a1.cloudfront.net/api/games/available-bots
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore dependencies
+        run: dotnet restore
+
+      - name: Build
+        run: dotnet build --no-restore
+
+      # Exclude only the probabilistic RL win-rate benchmark so statistical variance does not
+      # block production deploys; every deterministic unit and integration test must pass.
+      - name: Test
+        run: dotnet test --no-build --filter "FullyQualifiedName!~TestRLBotWinRate"
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Set up QEMU (arm64 final stage)
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push linux/arm64 Docker image to ECR
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/imperial2030-pg/Dockerfile
+          platforms: linux/arm64
+          push: true
+          tags: |
+            ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}
+            ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Pull image and restart app on t4g.small via AWS SSM
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_URI: ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}
+        run: |
+          set -euo pipefail
+          COMPOSE_B64="$(base64 -w0 deploy/imperial2030-pg/docker-compose.yml)"
+          NGINX_B64="$(base64 -w0 deploy/imperial2030-pg/nginx.conf)"
+
+          SCRIPT="$(cat <<EOF
+          set -euo pipefail
+          printf '%s' '${COMPOSE_B64}' | base64 -d > /home/ubuntu/imperial2030-pg/docker-compose.yml
+          printf '%s' '${NGINX_B64}' | base64 -d > /home/ubuntu/imperial2030-pg/nginx.conf
+          chown ubuntu:ubuntu /home/ubuntu/imperial2030-pg/docker-compose.yml /home/ubuntu/imperial2030-pg/nginx.conf
+          aws ecr get-login-password --region ${AWS_REGION} | docker login --username AWS --password-stdin ${ECR_REGISTRY}
+          docker pull ${IMAGE_URI}
+          docker tag ${IMAGE_URI} imperial2030-pg-app:latest
+          docker rmi ${IMAGE_URI} || true
+          rm -f /home/ubuntu/imperial2030-pg/imperial2030-pg-app.tar
+          sh /home/ubuntu/imperial2030-pg/start.sh
+          EOF
+          )"
+
+          PARAMS_JSON="$(jq -n --arg cmd "$SCRIPT" '{commands: [$cmd]}')"
+
+          CMD_ID="$(aws ssm send-command \
+            --region "${AWS_REGION}" \
+            --instance-ids "${EC2_INSTANCE_ID}" \
+            --document-name "AWS-RunShellScript" \
+            --comment "GitHub Actions deploy ${GITHUB_SHA::8}" \
+            --timeout-seconds 300 \
+            --parameters "${PARAMS_JSON}" \
+            --query "Command.CommandId" \
+            --output text)"
+
+          echo "SSM Command ID: ${CMD_ID}"
+          aws ssm wait command-executed \
+            --region "${AWS_REGION}" \
+            --command-id "${CMD_ID}" \
+            --instance-id "${EC2_INSTANCE_ID}" || true
+
+          STATUS="$(aws ssm get-command-invocation \
+            --region "${AWS_REGION}" \
+            --command-id "${CMD_ID}" \
+            --instance-id "${EC2_INSTANCE_ID}" \
+            --query "Status" \
+            --output text)"
+
+          echo "=== SSM Output ==="
+          aws ssm get-command-invocation \
+            --region "${AWS_REGION}" \
+            --command-id "${CMD_ID}" \
+            --instance-id "${EC2_INSTANCE_ID}" \
+            --query "StandardOutputContent" \
+            --output text
+
+          STDERR="$(aws ssm get-command-invocation \
+            --region "${AWS_REGION}" \
+            --command-id "${CMD_ID}" \
+            --instance-id "${EC2_INSTANCE_ID}" \
+            --query "StandardErrorContent" \
+            --output text)"
+          if [ -n "${STDERR}" ] && [ "${STDERR}" != "None" ]; then
+            echo "=== SSM Stderr ==="
+            echo "${STDERR}"
+          fi
+
+          if [ "${STATUS}" != "Success" ]; then
+            echo "SSM deploy failed with status: ${STATUS}" >&2
+            exit 1
+          fi
+
+      - name: Smoke-check live CloudFront endpoint
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 12); do
+            if BODY="$(curl -fsS "${PUBLIC_HEALTH_URL}")"; then
+              echo "Live available-bots: ${BODY}"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Health check failed after 60s: ${PUBLIC_HEALTH_URL}" >&2
+          exit 1

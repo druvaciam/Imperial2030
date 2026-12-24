@@ -35,3 +35,12 @@ cdk deploy Imperial2030-App `
 # Tear down everything cleanly (default context ephemeral=true destroys RDS, Valkey, Secrets, Logs)
 cdk destroy --all
 ```
+
+## Small Single-EC2 Auto-Deploy Stack (`Imperial2030-SmallDeploy`)
+
+Independent of `Imperial2030-Data` / `Imperial2030-App` — deploys only the near-zero-cost CI/CD plumbing (~$0.03/month for ECR) so GitHub Actions (`.github/workflows/deploy-aws-small.yml`) auto-deploys pushes to `main` onto the small `t4g.small` EC2 (`i-032fd3bc63eaeff5d`) via OIDC + ECR + SSM without static keys or opening SSH port 22:
+
+```powershell
+cdk diff Imperial2030-SmallDeploy
+cdk deploy Imperial2030-SmallDeploy
+```
