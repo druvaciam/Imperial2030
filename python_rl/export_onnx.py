@@ -8,6 +8,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 from imperial_env import ImperialEnv
 import residual_policy  # noqa: F401 - models trained with --arch resmlp refer to its classes by module name
 import gnn_policy  # noqa: F401 - models trained with --arch gnn refer to its classes by module name
+import gnn_attn_policy  # noqa: F401 - models trained with --arch gnn_attn refer to its classes by module name
 
 import argparse
 
