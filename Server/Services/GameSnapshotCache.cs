@@ -257,6 +257,8 @@ public sealed class GameSnapshotCache : IDisposable
             VariantBonusOnlyForTaxIncreases = b.VariantBonusOnlyForTaxIncreases,
             WinnerName = b.WinnerName,
             IsPaused = b.IsPaused,
+            AllowSeatTakeover = b.AllowSeatTakeover,
+            OpenSeatCount = b.OpenSeatCount,
             IsAllBots = b.IsAllBots,
             Players = players,
             CurrentTurnNation = b.CurrentTurnNation,

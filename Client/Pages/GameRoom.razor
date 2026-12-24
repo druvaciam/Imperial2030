@@ -43,7 +43,7 @@ else
                 {
                     <span class="badge bg-warning text-dark ms-2">@L["TopBar_VariantTaxBonus"]</span>
                 }
-                @if (game.Status == GameStatus.InProgress && IsSinglePlayerGame() && MyPlayer != null)
+                @if (game.Status == GameStatus.InProgress && !isReplayMode && CanTogglePause())
                 {
                     <button class="btn btn-sm @(game.IsPaused ? "btn-warning" : "btn-outline-light") ms-3 px-3 py-0 d-inline-flex align-items-center gap-1 fw-bold shadow-sm"
                             style="height: 28px; border-radius: 6px;"
@@ -52,6 +52,18 @@ else
                             title="@(game.IsPaused ? L["TopBar_ResumeGame"].Value : L["TopBar_PauseGame"].Value)">
                         <i class="bi @(game.IsPaused ? "bi-play-fill" : "bi-pause-fill")"></i>
                         @(game.IsPaused ? L["TopBar_Resume"] : L["TopBar_Pause"])
+                    </button>
+                }
+                @if (game.Status == GameStatus.InProgress && !isReplayMode && CanToggleOpenSeats())
+                {
+                    int botSeatCount = game.Players.Count(p => p.IsBot);
+                    <button class="btn btn-sm @(game.AllowSeatTakeover ? "btn-info text-dark" : "btn-outline-info") ms-2 px-2 py-0 d-inline-flex align-items-center gap-1 fw-bold shadow-sm"
+                            style="height: 28px; border-radius: 6px;"
+                            @onclick="ToggleOpenSeatsAsync"
+                            disabled="@isTogglingOpenSeats"
+                            title="@L["TopBar_ToggleOpenSeatsTitle"]">
+                        <i class="bi @(game.AllowSeatTakeover ? "bi-unlock-fill" : "bi-person-plus-fill")"></i>
+                        @(game.AllowSeatTakeover ? L["TopBar_SeatsOpen", botSeatCount] : L["TopBar_OpenSeats"])
                     </button>
                 }
             </SectionContent>
@@ -164,6 +176,24 @@ else
                     @{
                         var winnerPlayerId = GetWinnerPlayerId();
                     }
+                    @if (CanClaimSeats && game.Players.Any(p => p.IsBot))
+                    {
+                        <div class="alert alert-info py-2 px-2 mb-2 small" role="alert">
+                            <div><i class="bi bi-person-plus-fill me-1"></i>@L["OpenSeats_Banner"]</div>
+                            @if (game.IsPrivate)
+                            {
+                                <input type="text"
+                                       class="form-control form-control-sm mt-2"
+                                       placeholder="@L["OpenSeats_JoinCodePlaceholder"]"
+                                       @bind="claimJoinCode"
+                                       @bind:event="oninput" />
+                            }
+                            @if (!string.IsNullOrEmpty(claimSeatError))
+                            {
+                                <div class="text-danger fw-semibold mt-1">@claimSeatError</div>
+                            }
+                        </div>
+                    }
                     <ul class="list-group list-group-flush bg-transparent">
                     @foreach (var player in game.Players.OrderBy(p => p.Id))
                     {
@@ -217,6 +247,15 @@ else
                                         <div class="w-100 mt-2 text-center text-info fw-bold" style="background-color: rgba(23, 162, 184, 0.1); padding: 2px 0; border-radius: 4px; font-size: 0.85em; letter-spacing: 1px;">
                                             @L["Players_InvestorCard"]
                                         </div>
+                                    }
+                                    @if (CanClaimSeats && player.IsBot)
+                                    {
+                                        <button type="button"
+                                                class="btn btn-sm btn-info text-dark fw-semibold w-100 mt-2 py-0"
+                                                disabled="@(isClaimingSeat || (game.IsPrivate && string.IsNullOrWhiteSpace(claimJoinCode)))"
+                                                @onclick="@(() => ClaimSeatAsync(player.Id))">
+                                            <i class="bi bi-person-check-fill me-1"></i>@(isClaimingSeat ? L["OpenSeats_Taking"] : L["OpenSeats_TakeSeat"])
+                                        </button>
                                     }
                                 </li>
                     }
@@ -565,6 +604,16 @@ else
             <div class="d-flex justify-content-center gap-2 my-2 mx-auto" style="background-color: #2c3e50; border-radius: 8px; padding: 0.5rem 1rem; width: fit-content;">
                 <button class="btn btn-sm btn-outline-light d-flex align-items-center justify-content-center" @onclick="TogglePauseReplay" disabled="@(replayState?.IsComplete == true)"><i class="bi @(replayState?.IsPaused == true ? "bi-play-fill" : "bi-pause-fill")"></i> @(replayState?.IsPaused == true ? L["Replay_Resume"] : L["Replay_Pause"])</button>
                 <button class="btn btn-sm btn-outline-light d-flex align-items-center justify-content-center" @onclick="ResetReplayViewing"><i class="bi bi-arrow-counterclockwise"></i> @L["Replay_Reset"]</button>
+                @if (!isGuest && !string.IsNullOrEmpty(currentUserId))
+                {
+                    bool forkDisabled = isSeekingReplay || replayState == null || replayState.IsComplete || replayState.Game == null;
+                    <button class="btn btn-sm btn-outline-warning d-flex align-items-center justify-content-center gap-1"
+                            @onclick="OpenForkModalAsync"
+                            disabled="@forkDisabled"
+                            title="@(replayState?.IsComplete == true ? L["Replay_ForkDisabledFinished"].Value : L["Replay_Fork"].Value)">
+                        <i class="bi bi-diagram-2"></i> @L["Replay_Fork"]
+                    </button>
+                }
                 <button class="btn btn-sm btn-outline-danger d-flex align-items-center justify-content-center" @onclick="ExitReplayViewing"><i class="bi bi-x-lg"></i> @L["Replay_Exit"]</button>
 
                 <span class="replay-speed-divider" aria-hidden="true"></span>
@@ -958,6 +1007,95 @@ else
                 </div>
             </div>
         </div>
+
+        @if (isForkModalOpen)
+        {
+            <div class="modal fade show d-block" tabindex="-1" style="background-color: rgba(0,0,0,0.65); z-index: 1060;">
+                <div class="modal-dialog modal-lg">
+                    <div class="modal-content bg-dark text-white border-secondary">
+                        <div class="modal-header border-secondary">
+                            <h5 class="modal-title"><i class="bi bi-diagram-2 text-warning me-2"></i>@L["ForkModal_Title"]</h5>
+                            <button type="button" class="btn-close btn-close-white" @onclick="CloseForkModal" disabled="@isForkingGame"></button>
+                        </div>
+                        <div class="modal-body">
+                            @if (replayState != null)
+                            {
+                                <p class="text-info small mb-3">
+                                    @L["ForkModal_Point", forkActionIndex + 1, replayState.TotalActions, Names.Nation(game.CurrentTurnNation)]
+                                </p>
+                            }
+                            @if (!string.IsNullOrEmpty(forkErrorMessage))
+                            {
+                                <div class="alert alert-danger py-2">@forkErrorMessage</div>
+                            }
+                            <div class="mb-3">
+                                <label class="form-label">@L["ForkModal_GameName"]</label>
+                                <input type="text"
+                                       class="form-control"
+                                       maxlength="@GameConstants.MaxGameNameLength"
+                                       @bind="forkGameName"
+                                       @bind:event="oninput"
+                                       disabled="@isForkingGame" />
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label">@L["ForkModal_Seats"]</label>
+                                <div class="d-flex flex-column gap-2">
+                                    @foreach (var seat in forkSeats)
+                                    {
+                                        var seatIdx = seat.SeatIndex;
+                                        string selectedValue = forkHumanSeatIndex == seatIdx ? ForkHumanOptionValue : seat.BotType;
+                                        <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 p-2 rounded" style="background-color: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1);">
+                                            <div class="d-flex align-items-center gap-2" style="min-width: 0;">
+                                                <span class="fw-semibold text-white">@seat.OriginalName</span>
+                                                @if (!string.IsNullOrEmpty(seat.ControlledNations))
+                                                {
+                                                    <span class="badge bg-secondary">@seat.ControlledNations</span>
+                                                }
+                                                <span class="badge bg-warning text-dark">$@(seat.Cash)M</span>
+                                            </div>
+                                            <select class="form-select form-select-sm bg-dark text-white border-secondary"
+                                                    style="width: auto; min-width: 190px;"
+                                                    value="@selectedValue"
+                                                    disabled="@isForkingGame"
+                                                    @onchange="@(e => OnForkSeatSelectionChanged(seatIdx, e.Value?.ToString()))">
+                                                <option value="@ForkHumanOptionValue">@L["ForkModal_SeatYou", currentUserName]</option>
+                                                @foreach (var botType in availableBotTypes)
+                                                {
+                                                    <option value="@botType">@L["Host_BotOption", Names.BotType(botType)]</option>
+                                                }
+                                            </select>
+                                        </div>
+                                    }
+                                </div>
+                            </div>
+                            <div class="mb-2 form-check">
+                                <input type="checkbox" class="form-check-input" id="forkOpenSeatsCheck" @bind="forkAllowSeatTakeover" disabled="@isForkingGame" />
+                                <label class="form-check-label" for="forkOpenSeatsCheck">@L["ForkModal_OpenForPlayers"]</label>
+                            </div>
+                            <div class="mb-2 form-check">
+                                <input type="checkbox" class="form-check-input" id="forkPrivateCheck" @bind="forkIsPrivate" disabled="@isForkingGame" />
+                                <label class="form-check-label" for="forkPrivateCheck">@L["ForkModal_Private"]</label>
+                            </div>
+                        </div>
+                        <div class="modal-footer border-secondary">
+                            <button type="button" class="btn btn-secondary" @onclick="CloseForkModal" disabled="@isForkingGame">@Shared["Common_Cancel"]</button>
+                            <button type="button" class="btn btn-warning text-dark fw-bold" @onclick="ConfirmForkGameAsync" disabled="@(isForkingGame || string.IsNullOrWhiteSpace(forkGameName))">
+                                @if (isForkingGame)
+                                {
+                                    <span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>
+                                    <span>@L["ForkModal_Forking"]</span>
+                                }
+                                else
+                                {
+                                    <i class="bi bi-diagram-2 me-1"></i>
+                                    <span>@L["ForkModal_Confirm"]</span>
+                                }
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        }
 }
 
 <style>
@@ -1575,6 +1713,8 @@ else
     private HubConnection? hubConnection;
     private bool IsHost = false;
     private string? currentUserId;
+    private string currentUserName = string.Empty;
+    private bool isGuest = false;
     private int observerCount = 0;
     private string? observerLimitMessage;
     private PlayerDto? MyPlayer => game?.Players.FirstOrDefault(p => p.UserId == currentUserId);
@@ -1924,6 +2064,8 @@ else
         currentUserId = user.FindFirst(c => c.Type == "sub")?.Value;
         if (currentUserId == null)
             currentUserId = user.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        currentUserName = user.Identity?.Name ?? string.Empty;
+        isGuest = user.IsInRole("Guest");
 
 
         await LoadGame();
@@ -3144,7 +3286,311 @@ else
     }
 
     private bool isTogglingPause = false;
+    private bool isTogglingOpenSeats = false;
+    private bool isClaimingSeat = false;
+    private string claimJoinCode = string.Empty;
+    private string claimSeatError = string.Empty;
+
+    private const string ForkHumanOptionValue = "__HUMAN__";
+    private bool isForkModalOpen = false;
+    private bool isForkingGame = false;
+    private string forkErrorMessage = string.Empty;
+    private int forkActionIndex = 0;
+    private string forkGameName = string.Empty;
+    private bool forkIsPrivate = false;
+    private bool forkAllowSeatTakeover = false;
+    private int? forkHumanSeatIndex = 0;
+    private List<ForkSeatOption> forkSeats = new();
+
+    private sealed class ForkSeatOption
+    {
+        public int SeatIndex { get; init; }
+        public string OriginalName { get; init; } = string.Empty;
+        public string ControlledNations { get; init; } = string.Empty;
+        public int Cash { get; init; }
+        public string BotType { get; set; } = "Default";
+    }
+
     private bool IsSinglePlayerGame() => game != null && game.Players.Count(p => !p.IsBot) <= 1;
+
+    private bool CanTogglePause() =>
+        game != null && (
+            (IsSinglePlayerGame() && MyPlayer != null)
+            || (MyPlayer?.IsHost == true && (game.AllowSeatTakeover || game.IsPaused))
+            || (game.IsAllBots && game.AllowSeatTakeover && !isGuest && !string.IsNullOrEmpty(currentUserId)));
+
+    private bool CanToggleOpenSeats() =>
+        game != null
+        && game.Players.Any(p => p.IsBot)
+        && ((MyPlayer?.IsHost == true) || (game.IsAllBots && !isGuest && !string.IsNullOrEmpty(currentUserId)));
+
+    private bool CanClaimSeats =>
+        game != null
+        && !isReplayMode
+        && game.Status == GameStatus.InProgress
+        && game.AllowSeatTakeover
+        && MyPlayer == null
+        && !isGuest
+        && !string.IsNullOrEmpty(currentUserId);
+
+    private string InferBotTypeFromName(string? displayName)
+    {
+        if (!string.IsNullOrWhiteSpace(displayName))
+        {
+            int openIdx = displayName.LastIndexOf(" (", StringComparison.Ordinal);
+            if (openIdx > 0 && displayName.EndsWith(')'))
+            {
+                var candidate = displayName[(openIdx + 2)..^1].Trim();
+                if (availableBotTypes.Contains(candidate, StringComparer.Ordinal))
+                {
+                    return candidate;
+                }
+            }
+        }
+        if (availableBotTypes.Contains(GameConstants.BestRlBotType, StringComparer.Ordinal))
+        {
+            return GameConstants.BestRlBotType;
+        }
+        return availableBotTypes.FirstOrDefault() ?? "Default";
+    }
+
+    private async Task OpenForkModalAsync()
+    {
+        if (game == null || replayState == null || replayState.IsComplete || isSeekingReplay) return;
+
+        // Freeze replay playback on the exact action currently visible before presenting the fork dialog.
+        if (replaySessionId != null && !replayState.IsPaused)
+        {
+            try
+            {
+                await Http.PostAsync($"api/games/replay/{replaySessionId}/pause", null);
+                replayState.IsPaused = true;
+            }
+            catch
+            {
+                // Best effort; fork still uses the exact captured forkActionIndex below.
+            }
+        }
+
+        forkActionIndex = Math.Max(0, replayState.CurrentActionIndex);
+        forkErrorMessage = string.Empty;
+        forkIsPrivate = false;
+        forkAllowSeatTakeover = false;
+
+        string sourceBase = game.Name;
+        const string replaySuffix = " (Replay)";
+        if (sourceBase.EndsWith(replaySuffix, StringComparison.Ordinal))
+        {
+            sourceBase = sourceBase[..^replaySuffix.Length];
+        }
+        string forkSuffix = $" (Fork #{forkActionIndex + 1})";
+        int maxBase = Math.Max(0, GameConstants.MaxGameNameLength - forkSuffix.Length);
+        forkGameName = (sourceBase.Length > maxBase ? sourceBase[..maxBase] : sourceBase) + forkSuffix;
+
+        var orderedPlayers = game.Players.OrderBy(p => p.Id).ToList();
+        var activeControllerId = game.IsInvestorTurn
+            ? game.ActingPlayerId
+            : game.NationStates.FirstOrDefault(ns => ns.Nation == game.CurrentTurnNation)?.ControllerId;
+
+        int? defaultHumanSeat = null;
+        if (!string.IsNullOrWhiteSpace(currentUserName))
+        {
+            int ownIdx = orderedPlayers.FindIndex(p => string.Equals(p.UserName, currentUserName, StringComparison.OrdinalIgnoreCase));
+            if (ownIdx >= 0) defaultHumanSeat = ownIdx;
+        }
+        if (!defaultHumanSeat.HasValue && activeControllerId.HasValue)
+        {
+            int activeIdx = orderedPlayers.FindIndex(p => p.Id == activeControllerId.Value);
+            if (activeIdx >= 0) defaultHumanSeat = activeIdx;
+        }
+        forkHumanSeatIndex = defaultHumanSeat ?? (orderedPlayers.Count > 0 ? 0 : null);
+
+        forkSeats = orderedPlayers.Select((p, idx) => new ForkSeatOption
+        {
+            SeatIndex = idx,
+            OriginalName = p.UserName,
+            ControlledNations = GetPlayerControlledNationsString(p),
+            Cash = p.Cash,
+            BotType = InferBotTypeFromName(p.UserName)
+        }).ToList();
+
+        isForkModalOpen = true;
+    }
+
+    private void CloseForkModal()
+    {
+        if (isForkingGame) return;
+        isForkModalOpen = false;
+        forkErrorMessage = string.Empty;
+    }
+
+    private void OnForkSeatSelectionChanged(int seatIndex, string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return;
+        if (value == ForkHumanOptionValue)
+        {
+            forkHumanSeatIndex = seatIndex;
+            return;
+        }
+
+        if (forkHumanSeatIndex == seatIndex)
+        {
+            forkHumanSeatIndex = null;
+        }
+        var seat = forkSeats.FirstOrDefault(s => s.SeatIndex == seatIndex);
+        if (seat != null)
+        {
+            seat.BotType = value;
+        }
+    }
+
+    private async Task ConfirmForkGameAsync()
+    {
+        if (isForkingGame || string.IsNullOrWhiteSpace(forkGameName)) return;
+        isForkingGame = true;
+        forkErrorMessage = string.Empty;
+        StateHasChanged();
+
+        try
+        {
+            var seatBots = new Dictionary<int, string>();
+            foreach (var seat in forkSeats)
+            {
+                if (forkHumanSeatIndex != seat.SeatIndex)
+                {
+                    seatBots[seat.SeatIndex] = seat.BotType;
+                }
+            }
+
+            var req = new ForkGameRequest
+            {
+                ActionIndex = forkActionIndex,
+                Name = forkGameName.Trim(),
+                HumanSeatIndex = forkHumanSeatIndex,
+                SeatBotTypes = seatBots,
+                IsPrivate = forkIsPrivate,
+                AllowSeatTakeover = forkAllowSeatTakeover
+            };
+
+            var response = await Http.PostAsJsonAsync($"api/games/{GameId}/fork", req);
+            if (!response.IsSuccessStatusCode)
+            {
+                var body = await response.Content.ReadAsStringAsync();
+                forkErrorMessage = L["ForkModal_Failed", string.IsNullOrWhiteSpace(body) ? response.StatusCode.ToString() : body];
+                return;
+            }
+
+            var created = await response.Content.ReadFromJsonAsync<GameDto>();
+            if (created == null)
+            {
+                forkErrorMessage = L["ForkModal_Failed", "Empty response"];
+                return;
+            }
+
+            // Release the in-memory replay session before navigating into the live forked game.
+            var sessionToStop = replaySessionId;
+            _replayPollGeneration++;
+            _replayPollCts?.Cancel();
+            replaySessionId = null;
+            if (sessionToStop.HasValue)
+            {
+                try { await Http.PostAsync($"api/games/replay/{sessionToStop.Value}/stop", null); } catch { }
+            }
+
+            isForkModalOpen = false;
+            // Full reload initializes a clean SignalR group subscription and fresh board state for the new GameId.
+            Navigation.NavigateTo($"/game/{created.Id}", forceLoad: true);
+        }
+        catch (Exception ex)
+        {
+            forkErrorMessage = L["ForkModal_Failed", ex.Message];
+        }
+        finally
+        {
+            isForkingGame = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task ToggleOpenSeatsAsync()
+    {
+        if (isTogglingOpenSeats || game == null) return;
+        isTogglingOpenSeats = true;
+        try
+        {
+            var response = await Http.PostAsync($"api/games/{GameId}/toggle-open-seats", null);
+            if (response.IsSuccessStatusCode)
+            {
+                var result = await response.Content.ReadFromJsonAsync<ToggleOpenSeatsResponse>();
+                if (result != null)
+                {
+                    game.AllowSeatTakeover = result.AllowSeatTakeover;
+                    game.OpenSeatCount = result.AllowSeatTakeover ? game.Players.Count(p => p.IsBot) : 0;
+                }
+            }
+            else
+            {
+                var body = await response.Content.ReadAsStringAsync();
+                await ShowToast(L["Toast_ToggleOpenSeatsFailed", body], true);
+            }
+        }
+        catch (Exception ex)
+        {
+            await ShowToast(L["Toast_ToggleOpenSeatsFailed", ex.Message], true);
+        }
+        finally
+        {
+            isTogglingOpenSeats = false;
+        }
+    }
+
+    private async Task ClaimSeatAsync(Guid playerId)
+    {
+        if (isClaimingSeat || game == null) return;
+        isClaimingSeat = true;
+        claimSeatError = string.Empty;
+        try
+        {
+            var req = new ClaimSeatRequest
+            {
+                PlayerId = playerId,
+                JoinCode = game.IsPrivate ? claimJoinCode.Trim() : null
+            };
+            var response = await Http.PostAsJsonAsync($"api/games/{GameId}/claim-seat", req);
+            if (response.IsSuccessStatusCode)
+            {
+                claimJoinCode = string.Empty;
+                await LoadGame();
+                if (hubConnection?.State == HubConnectionState.Connected)
+                {
+                    try
+                    {
+                        observerCount = await hubConnection.InvokeAsync<int>("JoinGameGroup", GameId.ToString(), false);
+                    }
+                    catch { }
+                }
+            }
+            else
+            {
+                var body = await response.Content.ReadAsStringAsync();
+                claimSeatError = L["OpenSeats_ClaimFailed", string.IsNullOrWhiteSpace(body) ? response.StatusCode.ToString() : body];
+            }
+        }
+        catch (Exception ex)
+        {
+            claimSeatError = L["OpenSeats_ClaimFailed", ex.Message];
+        }
+        finally
+        {
+            isClaimingSeat = false;
+            StateHasChanged();
+        }
+    }
+
+    private sealed class ToggleOpenSeatsResponse
+    {
+        public bool AllowSeatTakeover { get; set; }
+    }
 
     private async Task TogglePauseGame()
     {

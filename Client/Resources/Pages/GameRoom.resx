@@ -212,4 +212,25 @@
   <data name="Replay_SpeedMultiplier" xml:space="preserve"><value>{0}×</value></data>
   <data name="Replay_ActionLabel" xml:space="preserve"><value>Action</value></data>
   <data name="Replay_JumpToAction" xml:space="preserve"><value>Jump to action number</value></data>
+  <data name="Replay_Fork" xml:space="preserve"><value>Fork Game</value></data>
+  <data name="Replay_ForkDisabledFinished" xml:space="preserve"><value>Jump to an earlier action before the game finished to fork</value></data>
+  <data name="ForkModal_Title" xml:space="preserve"><value>Fork Game from Replay</value></data>
+  <data name="ForkModal_Point" xml:space="preserve"><value>Forking at Action {0} / {1} ({2}'s turn)</value></data>
+  <data name="ForkModal_GameName" xml:space="preserve"><value>Game Name</value></data>
+  <data name="ForkModal_Seats" xml:space="preserve"><value>Seat Assignments</value></data>
+  <data name="ForkModal_SeatYou" xml:space="preserve"><value>You ({0})</value></data>
+  <data name="ForkModal_OpenForPlayers" xml:space="preserve"><value>Open for other players to join (starts paused)</value></data>
+  <data name="ForkModal_Private" xml:space="preserve"><value>Private Game (Requires Code)</value></data>
+  <data name="ForkModal_Confirm" xml:space="preserve"><value>Fork &amp; Play</value></data>
+  <data name="ForkModal_Forking" xml:space="preserve"><value>Forking…</value></data>
+  <data name="ForkModal_Failed" xml:space="preserve"><value>Failed to fork game: {0}</value></data>
+  <data name="OpenSeats_Banner" xml:space="preserve"><value>This game is open for players to join. Click Take Seat on any bot below to take over.</value></data>
+  <data name="OpenSeats_JoinCodePlaceholder" xml:space="preserve"><value>Enter private join code</value></data>
+  <data name="OpenSeats_TakeSeat" xml:space="preserve"><value>Take Seat</value></data>
+  <data name="OpenSeats_Taking" xml:space="preserve"><value>Joining…</value></data>
+  <data name="OpenSeats_ClaimFailed" xml:space="preserve"><value>Could not take seat: {0}</value></data>
+  <data name="TopBar_OpenSeats" xml:space="preserve"><value>Open Seats</value></data>
+  <data name="TopBar_SeatsOpen" xml:space="preserve"><value>Seats Open ({0})</value></data>
+  <data name="TopBar_ToggleOpenSeatsTitle" xml:space="preserve"><value>Allow or disallow other signed-in players to take over bot seats</value></data>
+  <data name="Toast_ToggleOpenSeatsFailed" xml:space="preserve"><value>Failed to update open seats: {0}</value></data>
 </root>

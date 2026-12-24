@@ -121,6 +121,9 @@ namespace Imperial2030.Server.Migrations.SqliteMigrations
                     b.Property<Guid?>("ActingPlayerId")
                         .HasColumnType("TEXT");
 
+                    b.Property<bool>("AllowSeatTakeover")
+                        .HasColumnType("INTEGER");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
 

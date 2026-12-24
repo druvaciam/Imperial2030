@@ -51,6 +51,9 @@
   <data name="Card_FinishedTurns" xml:space="preserve"><value>Завершана ({0} хадоў)</value></data>
   <data name="Card_Live" xml:space="preserve"><value>Анлайн ({0})</value></data>
   <data name="Card_LiveTooltip" xml:space="preserve"><value>Зараз у гульні актыўных гульцоў: {0}</value></data>
+  <data name="Card_OpenSeats" xml:space="preserve"><value>Свабодна ({0})</value></data>
+  <data name="Card_OpenSeatsTooltip" xml:space="preserve"><value>Адкрыта месцаў ботаў для гульцоў: {0}</value></data>
+  <data name="Card_TakeSeat" xml:space="preserve"><value>Заняць месца</value></data>
   <data name="Card_Private" xml:space="preserve"><value>Прыватная</value></data>
   <data name="Card_Players" xml:space="preserve"><value>Гульцы: {0} / {1}</value></data>
   <data name="Card_JoinCode" xml:space="preserve"><value>Код далучэння:</value></data>

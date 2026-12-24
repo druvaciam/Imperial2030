@@ -191,6 +191,10 @@
                                 {
                                     <span class="badge badge-live ms-1" title="@L["Card_LiveTooltip", game.ActivePlayerCount]">@L["Card_Live", game.ActivePlayerCount]</span>
                                 }
+                                @if (game.Status == GameStatus.InProgress && game.AllowSeatTakeover && game.OpenSeatCount > 0)
+                                {
+                                    <span class="badge bg-info text-dark ms-1" title="@L["Card_OpenSeatsTooltip", game.OpenSeatCount]">@L["Card_OpenSeats", game.OpenSeatCount]</span>
+                                }
                                 @if (game.IsPrivate)
                                 {
                                     <span class="badge bg-secondary ms-1">@L["Card_Private"]</span>
@@ -230,6 +234,12 @@
                                     <button class="btn btn-secondary btn-sm" @onclick="@(() => InitiateJoinGame(game))"
                                         disabled="@(game.IsFull || game.Status != GameStatus.Lobby)">
                                         @(game.Status == GameStatus.Finished ? L["Filter_Finished"] : game.Status == GameStatus.InProgress ? L["Filter_InProgress"] : game.IsFull ? L["Card_Full"] : L["Card_JoinGame"])
+                                    </button>
+                                }
+                                @if (!isGuest && game.Status == GameStatus.InProgress && game.AllowSeatTakeover && game.OpenSeatCount > 0)
+                                {
+                                    <button class="btn btn-info btn-sm ms-2" @onclick="@(() => NavigationManager.NavigateTo($"/game/{game.Id}"))">
+                                        @L["Card_TakeSeat"]
                                     </button>
                                 }
                                 @if ((game.Status == GameStatus.InProgress || game.Status == GameStatus.Finished) && !game.IsPrivate)
