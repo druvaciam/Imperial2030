@@ -797,8 +797,8 @@ else
                                                 <tr class="text-white-50 border-bottom border-secondary">
                                                     <th class="text-start text-nowrap score-col-rank">@L["GameOver_Rank"]</th>
                                                     <th class="text-start">@L["GameOver_Player"]</th>
-                                                    <th class="text-end text-nowrap d-none d-sm-table-cell">@L["GameOver_Cash"]</th>
-                                                    <th class="text-end d-none d-sm-table-cell">@L["GameOver_BondValue"]</th>
+                                                    <th class="text-end text-nowrap d-none d-md-table-cell">@L["GameOver_Cash"]</th>
+                                                    <th class="text-end d-none d-md-table-cell">@L["GameOver_BondValue"]</th>
                                                     <th class="text-end text-nowrap score-col-vp">@L["GameOver_TotalVp"]</th>
                                                 </tr>
                                             </thead>
@@ -820,14 +820,14 @@ else
                                                             </td>
                                                             <td class="text-start score-col-player">
                                                                 <div class="fw-bold score-player-name">@item.Player.UserName</div>
-                                                                <div class="d-sm-none score-mobile-breakdown">
+                                                                <div class="d-md-none score-mobile-breakdown">
                                                                     <span class="text-success">@item.Player.Cash&nbsp;M</span>
                                                                     <span class="text-white-50 mx-1">+</span>
                                                                     <span class="text-info score-bond-link" title="@GetBondValueBreakdownTooltip(item.Player)">@L["Players_Vp", bondVp]</span>
                                                                 </div>
                                                             </td>
-                                                            <td class="text-end text-success text-nowrap d-none d-sm-table-cell">@item.Player.Cash&nbsp;M</td>
-                                                            <td class="text-end text-info text-nowrap d-none d-sm-table-cell score-bond-link" title="@GetBondValueBreakdownTooltip(item.Player)">@L["Players_Vp", bondVp]</td>
+                                                            <td class="text-end text-success text-nowrap d-none d-md-table-cell">@item.Player.Cash&nbsp;M</td>
+                                                            <td class="text-end text-info text-nowrap d-none d-md-table-cell score-bond-link" title="@GetBondValueBreakdownTooltip(item.Player)">@L["Players_Vp", bondVp]</td>
                                                             <td class="text-end fw-bolder score-total-vp text-nowrap @(rank == 1 ? "text-warning" : "")" style="cursor: help;" title="@GetTotalVpBreakdownTooltip(item.Player)">@item.Score</td>
                                                         </tr>
                                             rank++;
@@ -1703,7 +1703,7 @@ else
         align-items: stretch;
     }
 
-    @@media (max-width: 575.98px) {
+    @@media (max-width: 767.98px) {
         .game-over-overlay {
             padding: 0.5rem;
         }
@@ -1775,6 +1775,66 @@ else
         }
         .game-over-btn-lobby {
             grid-column: 1 / -1;
+        }
+    }
+
+    /* Short viewports (phones in landscape): compress header, table rows, and buttons so all 6 players fit */
+    @@media (max-height: 560px) {
+        .game-over-overlay {
+            padding: 0.35rem;
+        }
+        .game-over-card {
+            padding: 0.55rem 0.9rem;
+            border-radius: 12px;
+            max-height: calc(100dvh - 0.7rem);
+        }
+        .game-over-close {
+            top: 0.45rem;
+            right: 0.6rem;
+            font-size: 0.72rem;
+        }
+        .game-over-title.text-gradient {
+            font-size: 1.25rem;
+            letter-spacing: 0.8px;
+            margin-bottom: 0.1rem !important;
+        }
+        .game-over-subtitle {
+            font-size: 0.75rem;
+            margin-bottom: 0.3rem !important;
+            line-height: 1.2;
+        }
+        .leaderboard-container {
+            margin-top: 0.15rem;
+            margin-bottom: 0.15rem;
+            padding: 0.25rem 0.5rem;
+        }
+        .score-table th {
+            font-size: 0.68rem;
+            padding: 0.2rem 0.45rem;
+        }
+        .score-table td {
+            font-size: 0.8rem;
+            padding: 0.22rem 0.45rem;
+        }
+        .score-total-vp {
+            font-size: 0.95rem;
+        }
+        .crown {
+            font-size: 0.9rem;
+            margin-right: 3px;
+        }
+        .game-over-actions {
+            display: flex;
+            flex-wrap: nowrap;
+            gap: 0.45rem;
+            margin-top: 0.4rem !important;
+        }
+        .game-over-btn {
+            font-size: 0.78rem !important;
+            padding: 0.3rem 0.7rem !important;
+        }
+        .game-over-btn-lobby {
+            grid-column: auto;
         }
     }
 
