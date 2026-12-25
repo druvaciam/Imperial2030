@@ -39,8 +39,11 @@ services:
       # creates the database and runs every migration on its first start.
       ConnectionStrings__DefaultConnection: "Server=sqlserver,1433;Database=Imperial2030;User Id=sa;Password=${MSSQL_SA_PASSWORD};TrustServerCertificate=True"
       Jwt__Key: "${JWT_KEY:?run start.sh, it creates .env}"
+      AzureFunctionNotificationUrl: "${AZURE_FUNCTION_NOTIFICATION_URL:-}"
       AzureFunctionNotificationKey: "${AZURE_FUNCTION_NOTIFICATION_KEY:-}"
       TypeSafe__ApiKey: "${TYPESAFE_API_KEY:-}"
+      Authentication__Google__ClientId: "${GOOGLE_CLIENT_ID:-}"
+      PublicBaseUrl: "${PUBLIC_BASE_URL:-}"
     volumes:
       - app-logs:/app/logs
       - app-keys:/home/app/.aspnet/DataProtection-Keys

@@ -59,10 +59,11 @@ internal static class Program
         _ = new SmallDeployStack(app, "Imperial2030-SmallDeploy", new SmallDeployStackProps
         {
             Env = env,
-            Ec2InstanceId = app.Node.TryGetContext("smallEc2InstanceId")?.ToString() ?? "i-032fd3bc63eaeff5d",
+            DeployTagKey = app.Node.TryGetContext("smallDeployTagKey")?.ToString() ?? "DeployTarget",
+            DeployTagValue = app.Node.TryGetContext("smallDeployTagValue")?.ToString() ?? "imperial2030-small",
             GitHubRepository = app.Node.TryGetContext("githubRepo")?.ToString() ?? "druvaciam/Imperial2030",
             GitHubBranch = app.Node.TryGetContext("githubBranch")?.ToString() ?? "main",
-            Description = "Minimal CI/CD plumbing (ECR + GitHub OIDC + SSM) for auto-deploying to the small t4g.small EC2"
+            Description = "Minimal CI/CD plumbing (ECR + GitHub OIDC + SSM + S3 DB backups) for auto-deploying to the small t4g.small EC2"
         });
 
         app.Synth();

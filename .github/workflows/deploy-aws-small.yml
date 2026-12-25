@@ -19,9 +19,10 @@ concurrency:
 env:
   AWS_REGION: eu-central-1
   ECR_REPOSITORY: imperial2030-app
-  EC2_INSTANCE_ID: i-032fd3bc63eaeff5d
+  EC2_DEPLOY_TAG_KEY: DeployTarget
+  EC2_DEPLOY_TAG_VALUE: imperial2030-small
   DEPLOY_ROLE_ARN: arn:aws:iam::267950237925:role/Imperial2030-GitHubSmallDeployRole
-  PUBLIC_HEALTH_URL: https://dgh6mkpmz81a1.cloudfront.net/api/games/available-bots
+  PUBLIC_HEALTH_URL: https://imperial2030.cc/api/games/available-bots
 
 jobs:
   test:
@@ -97,12 +98,21 @@ jobs:
           set -euo pipefail
           COMPOSE_B64="$(base64 -w0 deploy/imperial2030-pg/docker-compose.yml)"
           NGINX_B64="$(base64 -w0 deploy/imperial2030-pg/nginx.conf)"
+          START_B64="$(base64 -w0 deploy/imperial2030-pg/start.sh)"
+          BACKUP_B64="$(base64 -w0 deploy/imperial2030-pg/backup-db.sh)"
 
           SCRIPT="$(cat <<EOF
           set -eu
+          mkdir -p /home/ubuntu/imperial2030-pg
           printf '%s' '${COMPOSE_B64}' | base64 -d > /home/ubuntu/imperial2030-pg/docker-compose.yml
           printf '%s' '${NGINX_B64}' | base64 -d > /home/ubuntu/imperial2030-pg/nginx.conf
-          chown ubuntu:ubuntu /home/ubuntu/imperial2030-pg/docker-compose.yml /home/ubuntu/imperial2030-pg/nginx.conf
+          printf '%s' '${START_B64}' | base64 -d | tr -d '\r' > /home/ubuntu/imperial2030-pg/start.sh
+          printf '%s' '${BACKUP_B64}' | base64 -d | tr -d '\r' > /home/ubuntu/imperial2030-pg/backup-db.sh
+          chmod 755 /home/ubuntu/imperial2030-pg/start.sh /home/ubuntu/imperial2030-pg/backup-db.sh
+          chown ubuntu:ubuntu /home/ubuntu/imperial2030-pg/docker-compose.yml /home/ubuntu/imperial2030-pg/nginx.conf /home/ubuntu/imperial2030-pg/start.sh /home/ubuntu/imperial2030-pg/backup-db.sh
+          printf 'SHELL=/bin/sh\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n15 3 * * * root /home/ubuntu/imperial2030-pg/backup-db.sh >> /var/log/imperial2030-db-backup.log 2>&1\n' > /etc/cron.d/imperial2030-db-backup
+          chmod 644 /etc/cron.d/imperial2030-db-backup
+          chown root:root /etc/cron.d/imperial2030-db-backup
           ECR_PW="\$(aws ecr get-login-password --region ${AWS_REGION})"
           printf '%s' "\${ECR_PW}" | docker login --username AWS --password-stdin ${ECR_REGISTRY}
           docker pull ${IMAGE_URI}
@@ -117,7 +127,7 @@ jobs:
 
           CMD_ID="$(aws ssm send-command \
             --region "${AWS_REGION}" \
-            --instance-ids "${EC2_INSTANCE_ID}" \
+            --targets "Key=tag:${EC2_DEPLOY_TAG_KEY},Values=${EC2_DEPLOY_TAG_VALUE}" \
             --document-name "AWS-RunShellScript" \
             --comment "GitHub Actions deploy ${GITHUB_SHA::8}" \
             --timeout-seconds 300 \
@@ -126,39 +136,67 @@ jobs:
             --output text)"
 
           echo "SSM Command ID: ${CMD_ID}"
-          aws ssm wait command-executed \
-            --region "${AWS_REGION}" \
-            --command-id "${CMD_ID}" \
-            --instance-id "${EC2_INSTANCE_ID}" || true
 
-          STATUS="$(aws ssm get-command-invocation \
-            --region "${AWS_REGION}" \
-            --command-id "${CMD_ID}" \
-            --instance-id "${EC2_INSTANCE_ID}" \
-            --query "Status" \
-            --output text)"
+          # Wait briefly for SSM to resolve tag targets into concrete instance invocations.
+          INSTANCE_IDS=""
+          for i in $(seq 1 15); do
+            INSTANCE_IDS="$(aws ssm list-command-invocations \
+              --region "${AWS_REGION}" \
+              --command-id "${CMD_ID}" \
+              --query "CommandInvocations[*].InstanceId" \
+              --output text)"
+            if [ -n "${INSTANCE_IDS}" ]; then
+              break
+            fi
+            sleep 2
+          done
 
-          echo "=== SSM Output ==="
-          aws ssm get-command-invocation \
-            --region "${AWS_REGION}" \
-            --command-id "${CMD_ID}" \
-            --instance-id "${EC2_INSTANCE_ID}" \
-            --query "StandardOutputContent" \
-            --output text
-
-          STDERR="$(aws ssm get-command-invocation \
-            --region "${AWS_REGION}" \
-            --command-id "${CMD_ID}" \
-            --instance-id "${EC2_INSTANCE_ID}" \
-            --query "StandardErrorContent" \
-            --output text)"
-          if [ -n "${STDERR}" ] && [ "${STDERR}" != "None" ]; then
-            echo "=== SSM Stderr ==="
-            echo "${STDERR}"
+          if [ -z "${INSTANCE_IDS}" ]; then
+            echo "No EC2 instances matched tag ${EC2_DEPLOY_TAG_KEY}=${EC2_DEPLOY_TAG_VALUE} for SSM command ${CMD_ID}" >&2
+            exit 1
           fi
 
-          if [ "${STATUS}" != "Success" ]; then
-            echo "SSM deploy failed with status: ${STATUS}" >&2
+          FAILED=0
+          for IID in ${INSTANCE_IDS}; do
+            echo "Waiting for instance ${IID}..."
+            aws ssm wait command-executed \
+              --region "${AWS_REGION}" \
+              --command-id "${CMD_ID}" \
+              --instance-id "${IID}" || true
+
+            STATUS="$(aws ssm get-command-invocation \
+              --region "${AWS_REGION}" \
+              --command-id "${CMD_ID}" \
+              --instance-id "${IID}" \
+              --query "Status" \
+              --output text)"
+
+            echo "=== SSM Output (${IID}, Status: ${STATUS}) ==="
+            aws ssm get-command-invocation \
+              --region "${AWS_REGION}" \
+              --command-id "${CMD_ID}" \
+              --instance-id "${IID}" \
+              --query "StandardOutputContent" \
+              --output text
+
+            STDERR="$(aws ssm get-command-invocation \
+              --region "${AWS_REGION}" \
+              --command-id "${CMD_ID}" \
+              --instance-id "${IID}" \
+              --query "StandardErrorContent" \
+              --output text)"
+            if [ -n "${STDERR}" ] && [ "${STDERR}" != "None" ]; then
+              echo "=== SSM Stderr (${IID}) ==="
+              echo "${STDERR}"
+            fi
+
+            if [ "${STATUS}" != "Success" ]; then
+              echo "SSM deploy failed on ${IID} with status: ${STATUS}" >&2
+              FAILED=1
+            fi
+          done
+
+          if [ "${FAILED}" -ne 0 ]; then
             exit 1
           fi
 
