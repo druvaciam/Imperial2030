@@ -21,6 +21,13 @@
             {
                 <div class="terminal-line">
                     <span class="timestamp">[@action.Timestamp.ToLocalTime().ToString("HH:mm:ss")]</span>
+                    @* Nation badge comes before the player name so the player (the grammatical subject)
+                       sits directly next to the verb (e.g. "[БРАЗІЛІЯ] player1 перайшоў ..."), while
+                       system entries without a player read "[БРАЗІЛІЯ] выплаціла ...". *@
+                    @if (action.Nation.HasValue)
+                    {
+                        <span class="nation-tag nation-@action.Nation.ToString()?.ToLower()">@Names.Nation(action.Nation.Value)</span>
+                    }
                     @* GameConstants.SystemPlayerName marks an entry with no human/bot actor — a
                        consequence computed by the game itself, such as interest paid out of a national
                        treasury. Printing the sentinel would read as a player called "System" performing
@@ -28,10 +35,6 @@
                     @if (action.PlayerName != GameConstants.SystemPlayerName)
                     {
                         <span class="player">@action.PlayerName</span>
-                    }
-                    @if (action.Nation.HasValue)
-                    {
-                        <span class="nation-tag nation-@action.Nation.ToString()?.ToLower()">@Names.Nation(action.Nation.Value)</span>
                     }
                     @if (!string.IsNullOrEmpty(action.Message))
                     {
@@ -448,11 +451,11 @@
                             {
                                 if (meta.Type == "InterestPaid")
                                 {
-                                    <span class="message">@L["InterestPaid", meta.PaidAmount, meta.PayeeName]</span>
+                                    <span class="message">@L[NationVerbKey("InterestPaid", action.Nation), meta.PaidAmount, meta.PayeeName]</span>
                                 }
                                 else if (meta.Type == "InterestPartial")
                                 {
-                                    <span class="message">@L["InterestPartial", meta.PaidAmount, meta.PayeeName, meta.ExpectedAmount]</span>
+                                    <span class="message">@L[NationVerbKey("InterestPartial", action.Nation), meta.PaidAmount, meta.PayeeName, meta.ExpectedAmount]</span>
                                 }
                                 else if (meta.Type == "UnableToPay")
                                 {
@@ -500,6 +503,13 @@
 
     [Parameter]
     public List<GameActionDto> Actions { get; set; } = new();
+
+    private static string NationVerbKey(string baseKey, Nation? nation) => nation switch
+    {
+        Nation.China => $"{baseKey}_M",
+        Nation.USA => $"{baseKey}_Pl",
+        _ => $"{baseKey}_F"
+    };
 
     private ElementReference terminalBodyRef;
 

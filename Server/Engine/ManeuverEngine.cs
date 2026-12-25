@@ -167,11 +167,11 @@ public static class ManeuverEngine
 
     /// <summary>
     /// Moves a fleet one region. <paramref name="battleTargetNation"/> / <paramref name="battleTargetUnitType"/>
-    /// name the exact unit to fight on arrival - set by replay from the already-logged battle; live play
-    /// leaves them null and the engine decides from the rules.
+    /// / <paramref name="battleTargetIsHostile"/> name the exact unit to fight on arrival - set by replay from
+    /// the already-logged battle; live play leaves them null and the engine decides from the rules.
     /// </summary>
     public static UnitMoveOutcome MoveFleet(ApplicationDbContext? context, Game game, Guid unitId, string destinationId, bool isHostile,
-        Nation? battleTargetNation = null, UnitType? battleTargetUnitType = null)
+        Nation? battleTargetNation = null, UnitType? battleTargetUnitType = null, bool? battleTargetIsHostile = null)
     {
         var refusal = ActiveNationRefusal(game, out var nation, out var controller);
         if (refusal != null) return UnitMoveOutcome.Fail(refusal);
@@ -186,7 +186,7 @@ public static class ManeuverEngine
         refusal = FleetDestinationRefusal(game, unit, destinationId, controller);
         if (refusal != null) return UnitMoveOutcome.Fail(refusal);
 
-        return Arrive(context, game, unit, destinationId, isHostile, battleTargetNation, battleTargetUnitType, routeVia: null, nation, controller);
+        return Arrive(context, game, unit, destinationId, isHostile, battleTargetNation, battleTargetUnitType, battleTargetIsHostile, routeVia: null, nation, controller);
     }
 
     /// <summary>
@@ -195,7 +195,7 @@ public static class ManeuverEngine
     /// the carrying fleets, which is an explicit instruction to go by sea.
     /// </summary>
     public static UnitMoveOutcome MoveArmy(ApplicationDbContext? context, Game game, Guid unitId, string destinationId, bool isHostile,
-        IReadOnlyList<Guid>? convoyFleetIds = null, Nation? battleTargetNation = null, UnitType? battleTargetUnitType = null)
+        IReadOnlyList<Guid>? convoyFleetIds = null, Nation? battleTargetNation = null, UnitType? battleTargetUnitType = null, bool? battleTargetIsHostile = null)
     {
         var refusal = ActiveNationRefusal(game, out var nation, out var controller);
         if (refusal != null) return UnitMoveOutcome.Fail(refusal);
@@ -243,7 +243,7 @@ public static class ManeuverEngine
         }
 
         // The protection check comes before anything is mutated, so a refusal leaves the fleets unflagged.
-        var outcome = Arrive(context, game, unit, destinationId, isHostile, battleTargetNation, battleTargetUnitType, routeVia, nation, controller, dryRun: true);
+        var outcome = Arrive(context, game, unit, destinationId, isHostile, battleTargetNation, battleTargetUnitType, battleTargetIsHostile, routeVia, nation, controller, dryRun: true);
         if (!outcome.Ok) return outcome;
 
         if (usedFleets != null)
@@ -255,7 +255,7 @@ public static class ManeuverEngine
             }
         }
 
-        return Arrive(context, game, unit, destinationId, isHostile, battleTargetNation, battleTargetUnitType, routeVia, nation, controller);
+        return Arrive(context, game, unit, destinationId, isHostile, battleTargetNation, battleTargetUnitType, battleTargetIsHostile, routeVia, nation, controller);
     }
 
     /// <summary>
@@ -264,7 +264,7 @@ public static class ManeuverEngine
     /// evaluated and nothing is mutated.
     /// </summary>
     private static UnitMoveOutcome Arrive(ApplicationDbContext? context, Game game, Unit unit, string destinationId, bool isHostile,
-        Nation? battleTargetNation, UnitType? battleTargetUnitType, List<string>? routeVia, Nation nation, Player controller, bool dryRun = false)
+        Nation? battleTargetNation, UnitType? battleTargetUnitType, bool? battleTargetIsHostile, List<string>? routeVia, Nation nation, Player controller, bool dryRun = false)
     {
         // p.10: "may not be entered by hostile armies" - no exception for an entry that would fight.
         if (isHostile && MustEnterPeacefully(game, nation, destinationId, unit.Id))
@@ -299,15 +299,20 @@ public static class ManeuverEngine
         if (battleTargetNation.HasValue)
         {
             var targetNation = battleTargetNation.Value;
-            var enemy = battleTargetUnitType.HasValue
-                ? game.Units.FirstOrDefault(u => u.TerritoryId == destinationId && u.Nation == targetNation && u.UnitType == battleTargetUnitType.Value)
-                : game.Units.FirstOrDefault(u => u.TerritoryId == destinationId && u.Nation == targetNation);
+            var enemy = (battleTargetIsHostile.HasValue
+                    ? game.Units.FirstOrDefault(u => u.TerritoryId == destinationId && u.Nation == targetNation
+                        && (!battleTargetUnitType.HasValue || u.UnitType == battleTargetUnitType.Value)
+                        && u.IsHostile == battleTargetIsHostile.Value)
+                    : null)
+                ?? (battleTargetUnitType.HasValue
+                    ? game.Units.FirstOrDefault(u => u.TerritoryId == destinationId && u.Nation == targetNation && u.UnitType == battleTargetUnitType.Value)
+                    : game.Units.FirstOrDefault(u => u.TerritoryId == destinationId && u.Nation == targetNation));
             if (enemy != null)
             {
                 GameLogger.LogUnitMove(context, game, unit.UnitType, sourceWasHostile, sourceTerritory, destinationId, true, nation, playerName, routeVia);
                 RemoveUnit(context, game, unit);
                 RemoveUnit(context, game, enemy);
-                GameLogger.LogBattleDestruction(context, game, unit.UnitType, targetNation, enemy.UnitType, destinationId, nation, playerName);
+                GameLogger.LogBattleDestruction(context, game, unit.UnitType, targetNation, enemy.UnitType, destinationId, nation, playerName, enemy.IsHostile);
                 return new UnitMoveOutcome(true, MoverDestroyed: true, DefeatedNation: targetNation, RouteVia: routeVia);
             }
         }
@@ -330,7 +335,7 @@ public static class ManeuverEngine
                     GameLogger.LogUnitMove(context, game, unit.UnitType, sourceWasHostile, sourceTerritory, destinationId, true, nation, playerName, routeVia);
                     RemoveUnit(context, game, unit);
                     RemoveUnit(context, game, enemy);
-                    GameLogger.LogBattleDestruction(context, game, unit.UnitType, targetNation, enemy.UnitType, destinationId, nation, playerName);
+                    GameLogger.LogBattleDestruction(context, game, unit.UnitType, targetNation, enemy.UnitType, destinationId, nation, playerName, enemy.IsHostile);
                     return new UnitMoveOutcome(true, MoverDestroyed: true, DefeatedNation: targetNation, RouteVia: routeVia);
                 }
             }
@@ -480,7 +485,7 @@ public static class ManeuverEngine
 
             RemoveUnit(context, game, unit);
             RemoveUnit(context, game, enemy);
-            GameLogger.LogBattleDestruction(context, game, unit.UnitType, targetNation, enemy.UnitType, territoryId, nation, controller.GetPlayerName(context));
+            GameLogger.LogBattleDestruction(context, game, unit.UnitType, targetNation, enemy.UnitType, territoryId, nation, controller.GetPlayerName(context), enemy.IsHostile);
             return new UnitMoveOutcome(true, MoverDestroyed: true, DefeatedNation: targetNation);
         }
 
@@ -511,7 +516,7 @@ public static class ManeuverEngine
 
         RemoveUnit(context, game, unit);
         RemoveUnit(context, game, enemyUnit);
-        GameLogger.LogBattleDestruction(context, game, unit.UnitType, targetNation, enemyUnit.UnitType, unit.TerritoryId, nation, controller.GetPlayerName(context));
+        GameLogger.LogBattleDestruction(context, game, unit.UnitType, targetNation, enemyUnit.UnitType, unit.TerritoryId, nation, controller.GetPlayerName(context), enemyUnit.IsHostile);
         return EngineResult.Success;
     }
 
@@ -636,7 +641,7 @@ public static class ManeuverEngine
             {
                 RemoveUnit(context, game, myUnit);
                 RemoveUnit(context, game, aggUnit);
-                GameLogger.LogBattleResponseDestruction(context, game, respondingNation, myUnit.UnitType, aggressorNation, aggUnit.UnitType, territoryId, responderName);
+                GameLogger.LogBattleResponseDestruction(context, game, respondingNation, myUnit.UnitType, aggressorNation, aggUnit.UnitType, territoryId, responderName, myUnit.IsHostile);
             }
         }
         else

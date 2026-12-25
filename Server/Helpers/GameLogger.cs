@@ -66,14 +66,14 @@ public static class GameLogger
         LogAction(context, game, actionType, nation, playerName, new ActionMetadata { FromTerritoryId = originId, ToTerritoryId = targetId, IsHostileMove = isHostileMove, DefendersStr = defendersStr, SourceIsHostile = sourceIsHostile, RouteVia = routeVia });
     }
 
-    public static void LogBattleDestruction(ApplicationDbContext? context, Game game, UnitType attackerType, Nation targetNation, UnitType defenderType, string territoryId, Nation nation, string playerName)
+    public static void LogBattleDestruction(ApplicationDbContext? context, Game game, UnitType attackerType, Nation targetNation, UnitType defenderType, string territoryId, Nation nation, string playerName, bool? defenderIsHostile = null)
     {
-        LogAction(context, game, "Battle", nation, playerName, new ActionMetadata { TerritoryId = territoryId, AggressorNation = nation, DefenderNation = targetNation, UnitType = attackerType, DefenderUnitType = defenderType, IsResponse = false });
+        LogAction(context, game, "Battle", nation, playerName, new ActionMetadata { TerritoryId = territoryId, AggressorNation = nation, DefenderNation = targetNation, UnitType = attackerType, DefenderUnitType = defenderType, DefenderIsHostile = defenderIsHostile, IsResponse = false });
     }
 
-    public static void LogBattleResponseDestruction(ApplicationDbContext? context, Game game, Nation respondingNation, UnitType responderType, Nation aggressorNation, UnitType aggressorType, string territoryId, string playerName)
+    public static void LogBattleResponseDestruction(ApplicationDbContext? context, Game game, Nation respondingNation, UnitType responderType, Nation aggressorNation, UnitType aggressorType, string territoryId, string playerName, bool? defenderIsHostile = null)
     {
-        LogAction(context, game, "Battle", respondingNation, playerName, new ActionMetadata { TerritoryId = territoryId, AggressorNation = aggressorNation, DefenderNation = respondingNation, UnitType = aggressorType, DefenderUnitType = responderType, IsResponse = true });
+        LogAction(context, game, "Battle", respondingNation, playerName, new ActionMetadata { TerritoryId = territoryId, AggressorNation = aggressorNation, DefenderNation = respondingNation, UnitType = aggressorType, DefenderUnitType = responderType, DefenderIsHostile = defenderIsHostile, IsResponse = true });
     }
 
     public static void LogTerritoryControlChange(ApplicationDbContext? context, Game game, string territoryName, Nation? oldController, Nation? newController, string playerName)

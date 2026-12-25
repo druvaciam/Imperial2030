@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Security.Claims;
@@ -1430,6 +1430,96 @@ namespace Imperial2030.Tests
             Assert.True(result.Success, $"Replay failed at action {result.FailedActionOrderIndex} ({result.FailedActionType}): {result.ErrorMessage}");
 
             Assert.Equal(new[] { ("MoveFleet", false), ("FlagPlacement", true) }, reported);
+        }
+
+        /// <summary>
+        /// When two defending armies of the same nation share a home province with different
+        /// <c>IsHostile</c> flags (one standing upright blocking rail, one lying peacefully), an
+        /// auto-resolved battle on replay must remove the one whose hostility matches the logged
+        /// <c>Battle</c> entry. Killing the friendly one instead leaves the hostile one blocking rail
+        /// and makes the next logged rail move into that province fail.
+        /// </summary>
+        [Fact]
+        public async Task ReplayedAutoResolvedBattle_MatchesDefenderHostilitySoRailStaysOpen()
+        {
+            var dbOptions = new DbContextOptionsBuilder<ApplicationDbContext>()
+                .UseInMemoryDatabase($"ReplayDefenderHostility_{Guid.NewGuid()}")
+                .Options;
+            await using var replayContext = new ApplicationDbContext(dbOptions);
+
+            var gameId = Guid.NewGuid();
+            var usaPlayerId = Guid.NewGuid();
+            var brazilPlayerId = Guid.NewGuid();
+            var game = new Game
+            {
+                Id = gameId,
+                Name = "DefenderHostilityReplay",
+                Status = GameStatus.InProgress,
+                CurrentTurnNation = Nation.USA,
+                CurrentManeuverPhase = ManeuverPhase.Armies
+            };
+            game.Players.Add(new Player { Id = usaPlayerId, GameId = gameId, IsBot = true, BotName = "USAPlayer" });
+            game.Players.Add(new Player { Id = brazilPlayerId, GameId = gameId, IsBot = true, BotName = "BrazilPlayer" });
+            game.NationStates.Add(new NationState { Id = Guid.NewGuid(), GameId = gameId, Nation = Nation.USA, ControllerId = usaPlayerId });
+            game.NationStates.Add(new NationState { Id = Guid.NewGuid(), GameId = gameId, Nation = Nation.Brazil, ControllerId = brazilPlayerId });
+            foreach (var t in TerritoryData.AllTerritories)
+            {
+                game.TerritoryStates.Add(new TerritoryState { Id = Guid.NewGuid(), GameId = gameId, TerritoryId = t.Id, HasFactory = false });
+            }
+
+            // Deliberately insert the friendly Brazil army BEFORE the hostile one so FirstOrDefault
+            // picks the wrong one unless DefenderIsHostile disambiguates them.
+            game.Units.Add(new Unit { Id = new Guid("00000000-0000-0000-0000-000000000001"), GameId = gameId, Nation = Nation.Brazil, UnitType = UnitType.Army, TerritoryId = "NewOrleans", IsHostile = false });
+            game.Units.Add(new Unit { Id = new Guid("ffffffff-ffff-ffff-ffff-ffffffffffff"), GameId = gameId, Nation = Nation.Brazil, UnitType = UnitType.Army, TerritoryId = "NewOrleans", IsHostile = true });
+            game.Units.Add(new Unit { Id = Guid.NewGuid(), GameId = gameId, Nation = Nation.USA, UnitType = UnitType.Army, TerritoryId = "NewYork", IsHostile = false });
+            game.Units.Add(new Unit { Id = Guid.NewGuid(), GameId = gameId, Nation = Nation.USA, UnitType = UnitType.Army, TerritoryId = "Canada", IsHostile = false });
+
+            replayContext.Games.Add(game);
+            await replayContext.SaveChangesAsync();
+
+            var now = DateTime.UtcNow;
+            var actions = new List<GameActionDto>
+            {
+                new()
+                {
+                    Id = Guid.NewGuid(), OrderIndex = 1, Timestamp = now, PlayerName = "USAPlayer", Nation = Nation.USA,
+                    ActionType = "MoveArmy", Message = string.Empty,
+                    Metadata = JsonSerializer.Serialize(new ActionMetadata { FromTerritoryId = "NewYork", ToTerritoryId = "NewOrleans", SourceIsHostile = false, IsHostileMove = true })
+                },
+                new()
+                {
+                    Id = Guid.NewGuid(), OrderIndex = 2, Timestamp = now, PlayerName = "USAPlayer", Nation = Nation.USA,
+                    ActionType = "Battle", Message = string.Empty,
+                    Metadata = JsonSerializer.Serialize(new ActionMetadata { TerritoryId = "NewOrleans", AggressorNation = Nation.USA, DefenderNation = Nation.Brazil, UnitType = UnitType.Army, DefenderUnitType = UnitType.Army, DefenderIsHostile = true, IsResponse = false })
+                },
+                new()
+                {
+                    Id = Guid.NewGuid(), OrderIndex = 3, Timestamp = now, PlayerName = "USAPlayer", Nation = Nation.USA,
+                    ActionType = "MoveArmy", Message = string.Empty,
+                    Metadata = JsonSerializer.Serialize(new ActionMetadata { FromTerritoryId = "Canada", ToTerritoryId = "NewOrleans", SourceIsHostile = false, IsHostileMove = true, RouteVia = new List<string> { "NewYork" } })
+                },
+                new()
+                {
+                    Id = Guid.NewGuid(), OrderIndex = 4, Timestamp = now, PlayerName = "USAPlayer", Nation = Nation.USA,
+                    ActionType = "Battle", Message = string.Empty,
+                    Metadata = JsonSerializer.Serialize(new ActionMetadata { TerritoryId = "NewOrleans", AggressorNation = Nation.USA, DefenderNation = Nation.Brazil, UnitType = UnitType.Army, DefenderUnitType = UnitType.Army, DefenderIsHostile = false, IsResponse = false })
+                }
+            };
+
+            var service = new GameReplayService(Microsoft.Extensions.Logging.Abstractions.NullLogger<GameReplayService>.Instance);
+            var result = await service.ReplayActionsAsync(replayContext, gameId, actions);
+            Assert.True(result.Success, $"Replay failed at action {result.FailedActionOrderIndex} ({result.FailedActionType}): {result.ErrorMessage}");
+
+            var loggedMoves = await replayContext.GameActions
+                .Where(a => a.GameId == gameId && a.ActionType == "MoveArmy")
+                .OrderBy(a => a.OrderIndex)
+                .ToListAsync();
+            Assert.Equal(2, loggedMoves.Count);
+            var secondMeta = JsonSerializer.Deserialize<ActionMetadata>(loggedMoves[1].Metadata, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            Assert.Equal("Canada", secondMeta?.FromTerritoryId);
+            Assert.Equal("NewOrleans", secondMeta?.ToTerritoryId);
+            Assert.Equal(new[] { "NewYork" }, secondMeta?.RouteVia);
+            Assert.Empty(await replayContext.Units.Where(u => u.GameId == gameId && u.TerritoryId == "NewOrleans").ToListAsync());
         }
 
         /// <summary>

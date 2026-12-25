@@ -95,8 +95,12 @@
 
   <!-- Investor interest -->
   <data name="ReceivedInvestorBonus" xml:space="preserve"><value>received {0}M Investor bonus</value></data>
-  <data name="InterestPaid" xml:space="preserve"><value>paid {0}M interest to {1}</value></data>
-  <data name="InterestPartial" xml:space="preserve"><value>paid partial {0}M interest to {1} (insufficient funds for full {2}M)</value></data>
+  <data name="InterestPaid_F" xml:space="preserve"><value>paid {0}M interest to {1}</value></data>
+  <data name="InterestPaid_M" xml:space="preserve"><value>paid {0}M interest to {1}</value></data>
+  <data name="InterestPaid_Pl" xml:space="preserve"><value>paid {0}M interest to {1}</value></data>
+  <data name="InterestPartial_F" xml:space="preserve"><value>paid partial {0}M interest to {1} (insufficient funds for full {2}M)</value></data>
+  <data name="InterestPartial_M" xml:space="preserve"><value>paid partial {0}M interest to {1} (insufficient funds for full {2}M)</value></data>
+  <data name="InterestPartial_Pl" xml:space="preserve"><value>paid partial {0}M interest to {1} (insufficient funds for full {2}M)</value></data>
   <data name="UnableToPayTreasuryEmpty" xml:space="preserve"><value>unable to pay interest to {0} (treasury empty)</value></data>
   <data name="UnableToPay" xml:space="preserve"><value>unable to pay {0}M interest to {1} (insufficient funds)</value></data>
   <data name="PersonallyContributed" xml:space="preserve"><value>personally contributed {0}M to cover interest deficit</value></data>

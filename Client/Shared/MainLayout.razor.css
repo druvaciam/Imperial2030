@@ -147,6 +147,33 @@ main {
     }
 }
 
+/* Desktop (>=768px): keep the top bar 100% flush edge-to-edge and scroll only the content area
+   below it so scrollbars never slice through the right edge of the header. */
+@media (min-width: 768px) {
+    .page {
+        height: 100%;
+        overflow: hidden;
+    }
+
+    main {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        overflow: hidden;
+    }
+
+    .top-row {
+        flex: 0 0 auto;
+    }
+
+    article.content {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        overflow-x: clip;
+    }
+}
+
 @media (min-width: 1400px) {
     .page {
         flex-direction: row;

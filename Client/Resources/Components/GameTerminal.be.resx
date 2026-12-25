@@ -18,7 +18,7 @@
 
   <!-- Investment -->
   <data name="PassedOnInvestment" xml:space="preserve"><value>адмовіўся ад інвестыцыяў</value></data>
-  <data name="UpgradedBond" xml:space="preserve"><value>палепшыў аблігацыю {0} з {1}M да {2}M</value></data>
+  <data name="UpgradedBond" xml:space="preserve"><value>абмяняў аблігацыю {0} {1}M на {2}M</value></data>
   <data name="BoughtBond" xml:space="preserve"><value>купіў аблігацыю {0} на {1}M</value></data>
   <data name="TookControlOfNation" xml:space="preserve"><value> і ўзяў кантроль над {0}</value></data>
   <data name="TookControlOfNationFrom" xml:space="preserve"><value> і адабраў кантроль над {0} у {1}</value></data>
@@ -95,8 +95,12 @@
 
   <!-- Investor interest -->
   <data name="ReceivedInvestorBonus" xml:space="preserve"><value>атрымаў бонус Інвестара {0}M</value></data>
-  <data name="InterestPaid" xml:space="preserve"><value>выплаціў {0}M адсоткаў гульцу {1}</value></data>
-  <data name="InterestPartial" xml:space="preserve"><value>выплаціў гульцу {1} толькі {0}M адсоткаў (не хапіла сродкаў на поўныя {2}M)</value></data>
+  <data name="InterestPaid_F" xml:space="preserve"><value>выплаціла {0}M адсоткаў гульцу {1}</value></data>
+  <data name="InterestPaid_M" xml:space="preserve"><value>выплаціў {0}M адсоткаў гульцу {1}</value></data>
+  <data name="InterestPaid_Pl" xml:space="preserve"><value>выплацілі {0}M адсоткаў гульцу {1}</value></data>
+  <data name="InterestPartial_F" xml:space="preserve"><value>выплаціла гульцу {1} толькі {0}M адсоткаў (не хапіла сродкаў на поўныя {2}M)</value></data>
+  <data name="InterestPartial_M" xml:space="preserve"><value>выплаціў гульцу {1} толькі {0}M адсоткаў (не хапіла сродкаў на поўныя {2}M)</value></data>
+  <data name="InterestPartial_Pl" xml:space="preserve"><value>выплацілі гульцу {1} толькі {0}M адсоткаў (не хапіла сродкаў на поўныя {2}M)</value></data>
   <data name="UnableToPayTreasuryEmpty" xml:space="preserve"><value>не змог выплаціць адсоткі гульцу {0} (казна пустая)</value></data>
   <data name="UnableToPay" xml:space="preserve"><value>не змог выплаціць {0}M адсоткаў гульцу {1} (не хапае сродкаў)</value></data>
   <data name="PersonallyContributed" xml:space="preserve"><value>асабіста ўнёс {0}M, каб пакрыць дэфіцыт адсоткаў</value></data>

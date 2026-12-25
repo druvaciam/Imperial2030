@@ -14,7 +14,7 @@
   </resheader>
 
   <data name="Title" xml:space="preserve"><value>Рэйтынг гульцоў</value></data>
-  <data name="Subtitle" xml:space="preserve"><value>Табліца лідараў па ўсіх завершаных гульнях Imperial 2030 з улікам афіцыйнага падліку VP і тай-брэйкаў.</value></data>
+  <data name="Subtitle" xml:space="preserve"><value>Табліца лідараў па ўсіх завершаных гульнях Imperial 2030 з улікам афіцыйнага падліку VP і правілаў пры роўнасці вынікаў.</value></data>
   <data name="Refresh" xml:space="preserve"><value>Абнавіць</value></data>
   <data name="BackToLobby" xml:space="preserve"><value>Вярнуцца ў лобі</value></data>
   <data name="LoadError" xml:space="preserve"><value>Не ўдалося загрузіць рэйтынг. Паспрабуйце зноў.</value></data>
