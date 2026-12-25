@@ -242,7 +242,7 @@
                                         @L["Card_TakeSeat"]
                                     </button>
                                 }
-                                @if ((game.Status == GameStatus.InProgress || game.Status == GameStatus.Finished) && !game.IsPrivate)
+                                @if ((game.Status == GameStatus.InProgress || game.Status == GameStatus.Finished) && (!game.IsPrivate || (game.Status == GameStatus.Finished && game.IsAllBots)))
                                 {
                                     <button class="btn btn-outline-info btn-sm ms-2" @onclick="@(() => NavigationManager.NavigateTo($"/game/{game.Id}"))">
                                         @L["Card_Watch"]

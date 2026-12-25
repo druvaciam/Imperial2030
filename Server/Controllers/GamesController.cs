@@ -71,7 +71,7 @@ public class GamesController : ControllerBase
             JoinCode = currentUserId != null && g.Players.Any(p => p.UserId == currentUserId && p.IsHost) ? g.JoinCode : null,
             IsCurrentUserInGame = currentUserId != null && g.Players.Any(p => p.UserId == currentUserId),
             IsCurrentUserHost = currentUserId != null && g.Players.Any(p => p.IsHost && p.UserId == currentUserId),
-            HostName = g.Players.Where(p => p.IsHost).Select(p => p.User != null ? p.User.UserName : null).FirstOrDefault(),
+            HostName = g.Players.Where(p => p.IsHost).Select(p => !string.IsNullOrEmpty(p.BotName) ? p.BotName : (p.User != null ? p.User.UserName : null)).FirstOrDefault(),
             MaxPower = g.NationStates.Any() ? g.NationStates.Max(ns => ns.Power) : 0,
             TurnCount = g.TurnCount,
             WinnerName = g.WinnerName,
@@ -758,7 +758,10 @@ public class GamesController : ControllerBase
                 Name = BuildImportedGameName(import.OriginalGameName),
                 Status = GameStatus.Lobby,
                 MaxPlayers = setupMeta.MaxPlayers > 0 ? setupMeta.MaxPlayers : setupMeta.Players.Count,
-                IsPrivate = setupMeta.IsPrivate,
+                // An imported game is a finished, all-bot replay archive with throwaway accounts (no real user
+                // is ever a member or host), so preserving IsPrivate = true locks everyone — including the
+                // importer — out of watching or forking it.
+                IsPrivate = false,
                 VariantBonusOnlyForTaxIncreases = setupMeta.VariantBonusOnlyForTaxIncreases
             };
             _context.Games.Add(newGame);
@@ -1096,7 +1099,9 @@ public class GamesController : ControllerBase
             .AsSplitQuery()
             .FirstOrDefaultAsync(g => g.Id == gameId);
         if (sourceGame == null) return NotFound();
-        if (sourceGame.IsPrivate && !sourceGame.Players.Any(p => !p.IsBot && p.UserId == userId))
+        if (sourceGame.IsPrivate
+            && sourceGame.Players.Any(p => !p.IsBot)
+            && !sourceGame.Players.Any(p => !p.IsBot && p.UserId == userId))
         {
             return Forbid();
         }
