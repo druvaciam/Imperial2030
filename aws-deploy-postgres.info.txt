@@ -3,8 +3,9 @@
 # Everything it needs is deploy/imperial2030-pg.
 
 # --- Current AWS deployment (eu-central-1, Graviton ARM64 t4g.small) ---
-# HTTPS URL:       https://dgh6mkpmz81a1.cloudfront.net
+# HTTPS URL:       https://imperial2030.cc (also www.imperial2030.cc & https://dgh6mkpmz81a1.cloudfront.net)
 # CloudFront ID:   E148S90ZL42MXW
+# ACM Cert (us-e1): arn:aws:acm:us-east-1:267950237925:certificate/4c61e9b0-9aa0-40cf-9a86-94984818f921
 # EC2 Instance:    i-032fd3bc63eaeff5d (t4g.small, Ubuntu 24.04 ARM64, CpuCredits=standard, IMDSv2)
 # EC2 Public IP:   54.93.68.118
 # EC2 Public DNS:  ec2-54-93-68-118.eu-central-1.compute.amazonaws.com
@@ -24,8 +25,8 @@ docker build -f deploy/imperial2030-pg/Dockerfile -t imperial2030-pg-app .
 
 
 # --- 2. Auto-deploy on git push to main (GitHub Actions OIDC -> ECR -> AWS SSM) ---
-# Workflow:   .github/workflows/deploy-aws-small.yml (runs dotnet test, builds arm64 image, pushes to ECR, triggers SSM)
-# CDK stack:  Imperial2030-SmallDeploy in deploy/aws-cdk/ (ECR repo + GitHub OIDC role + EC2 SSM/ECR profile; ~$0.03/mo)
+# Workflow:   .github/workflows/deploy-aws-small.yml (runs dotnet test, builds arm64 image, pushes to ECR, triggers SSM by EC2 tag DeployTarget=imperial2030-small)
+# CDK stack:  Imperial2030-SmallDeploy in deploy/aws-cdk/ (ECR repo + GitHub OIDC role + EC2 SSM/ECR/S3-backup profile + S3 backup bucket; ~$0.03/mo)
 # Update CI/CD plumbing (if CDK changes):
 #   cd deploy/aws-cdk && cdk deploy Imperial2030-SmallDeploy
 
@@ -96,3 +97,17 @@ python -m unittest discover -s aws_lambda/notifications -v
 
 # Tail Lambda CloudWatch logs:
 aws logs tail /aws/lambda/imperial2030-notifications --region eu-central-1 --follow
+
+
+# --- 7. Automated Daily PostgreSQL Backups (S3: imperial2030-db-backups-267950237925-eu-central-1) ---
+# Cron on EC2 (/etc/cron.d/imperial2030-db-backup) runs /home/ubuntu/imperial2030-pg/backup-db.sh daily at 03:15 UTC.
+# S3 lifecycle automatically expires daily/* objects after 30 days (~$0.004/mo); EC2 keeps the last 3 local copies.
+# List S3 backups:
+aws s3 ls s3://imperial2030-db-backups-267950237925-eu-central-1/daily/ --region eu-central-1
+
+# Download latest backup to local backups/ folder (gitignored):
+aws s3 cp s3://imperial2030-db-backups-267950237925-eu-central-1/daily/<filename>.dump backups/ --region eu-central-1
+
+# Restore a .dump file into the EC2 PostgreSQL container (replaces existing data!):
+#   scp -i ~/.ssh/imperial2030-aws.pem backups/<filename>.dump ubuntu@54.93.68.118:~/imperial2030-pg/backups/
+#   ssh -i ~/.ssh/imperial2030-aws.pem ubuntu@54.93.68.118 "cd ~/imperial2030-pg && sudo docker compose stop app && sudo docker compose exec -T postgres pg_restore -U imperial -d imperial2030 --clean --if-exists < backups/<filename>.dump && sudo docker compose start app"

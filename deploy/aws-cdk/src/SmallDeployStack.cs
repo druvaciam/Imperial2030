@@ -2,13 +2,15 @@ using System.Collections.Generic;
 using Amazon.CDK;
 using Amazon.CDK.AWS.ECR;
 using Amazon.CDK.AWS.IAM;
+using S3 = Amazon.CDK.AWS.S3;
 using Constructs;
 
 namespace Imperial2030.AwsCdk;
 
 public sealed class SmallDeployStackProps : StackProps
 {
-    public required string Ec2InstanceId { get; set; }
+    public string DeployTagKey { get; set; } = "DeployTarget";
+    public string DeployTagValue { get; set; } = "imperial2030-small";
     public required string GitHubRepository { get; set; }
     public string GitHubBranch { get; set; } = "main";
     public string RepositoryName { get; set; } = "imperial2030-app";
@@ -27,6 +29,7 @@ public sealed class SmallDeployStack : Stack
     public Repository AppRepository { get; }
     public Role GitHubDeployRole { get; }
     public InstanceProfile Ec2InstanceProfile { get; }
+    public S3.Bucket BackupBucket { get; }
 
     public SmallDeployStack(Construct scope, string id, SmallDeployStackProps props) : base(scope, id, props)
     {
@@ -81,14 +84,32 @@ public sealed class SmallDeployStack : Stack
 
         AppRepository.GrantPullPush(GitHubDeployRole);
 
-        // Allow triggering AWS-RunShellScript ONLY on the single target EC2 instance.
+        // Allow triggering AWS-RunShellScript ONLY on EC2 instances carrying the deploy tag
+        // (avoids hardcoding an EC2 instance ID). Split into two statements because the SSM document
+        // resource itself does not carry EC2 instance tags.
         GitHubDeployRole.AddToPolicy(new PolicyStatement(new PolicyStatementProps
         {
-            Sid = "AllowSsmSendCommandToSmallEc2",
+            Sid = "AllowSsmSendCommandToTaggedEc2",
             Actions = new[] { "ssm:SendCommand" },
             Resources = new[]
             {
-                $"arn:{Aws.PARTITION}:ec2:{Aws.REGION}:{Aws.ACCOUNT_ID}:instance/{props.Ec2InstanceId}",
+                $"arn:{Aws.PARTITION}:ec2:{Aws.REGION}:{Aws.ACCOUNT_ID}:instance/*"
+            },
+            Conditions = new Dictionary<string, object>
+            {
+                ["StringEquals"] = new Dictionary<string, object>
+                {
+                    [$"ssm:resourceTag/{props.DeployTagKey}"] = props.DeployTagValue
+                }
+            }
+        }));
+
+        GitHubDeployRole.AddToPolicy(new PolicyStatement(new PolicyStatementProps
+        {
+            Sid = "AllowSsmRunShellScriptDocument",
+            Actions = new[] { "ssm:SendCommand" },
+            Resources = new[]
+            {
                 $"arn:{Aws.PARTITION}:ssm:{Aws.REGION}::document/AWS-RunShellScript"
             }
         }));
@@ -114,6 +135,29 @@ public sealed class SmallDeployStack : Stack
 
         AppRepository.GrantPull(ec2Role);
 
+        BackupBucket = new S3.Bucket(this, "DbBackupBucket", new S3.BucketProps
+        {
+            BucketName = $"imperial2030-db-backups-{Aws.ACCOUNT_ID}-{Aws.REGION}",
+            BlockPublicAccess = S3.BlockPublicAccess.BLOCK_ALL,
+            Encryption = S3.BucketEncryption.S3_MANAGED,
+            EnforceSSL = true,
+            RemovalPolicy = RemovalPolicy.RETAIN,
+            LifecycleRules = new S3.ILifecycleRule[]
+            {
+                new S3.LifecycleRule
+                {
+                    Id = "ExpireDailyDumpsAfter30Days",
+                    Prefix = "daily/",
+                    Expiration = Duration.Days(30),
+                    AbortIncompleteMultipartUploadAfter = Duration.Days(7)
+                }
+            }
+        });
+
+        // Write-only upload into daily/*: the EC2 instance can create new timestamped backups
+        // but cannot list, read, or delete historical backups in S3.
+        BackupBucket.GrantPut(ec2Role, "daily/*");
+
         Ec2InstanceProfile = new InstanceProfile(this, "SmallEc2InstanceProfile", new InstanceProfileProps
         {
             InstanceProfileName = "Imperial2030-SmallEc2Profile",
@@ -136,6 +180,12 @@ public sealed class SmallDeployStack : Stack
         {
             Value = Ec2InstanceProfile.InstanceProfileName,
             Description = "IAM Instance Profile to attach to the existing t4g.small EC2"
+        });
+
+        _ = new CfnOutput(this, "BackupBucketName", new CfnOutputProps
+        {
+            Value = BackupBucket.BucketName,
+            Description = "Private S3 bucket for daily compressed PostgreSQL backups (30-day retention)"
         });
     }
 }

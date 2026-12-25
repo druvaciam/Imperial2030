@@ -118,6 +118,9 @@ Tests/TestArtifacts/
 
 # The SQL Server deployment: its secrets (created on the server) and the built game image
 deploy/**/.env
+
+# Local PostgreSQL backup dumps
+backups/
 deploy/**/*.tar
 
 # Load tester cached JWT tokens and generated reports
