@@ -144,6 +144,9 @@ namespace Imperial2030.Server.Migrations.SqliteMigrations
                     b.Property<bool>("InvestorTurnPending")
                         .HasColumnType("INTEGER");
 
+                    b.Property<bool>("IsForked")
+                        .HasColumnType("INTEGER");
+
                     b.Property<bool>("IsInvestorTurn")
                         .HasColumnType("INTEGER");
 
@@ -220,6 +223,8 @@ namespace Imperial2030.Server.Migrations.SqliteMigrations
                     b.HasIndex("Name");
 
                     b.HasIndex("Status", "CreatedAt");
+
+                    b.HasIndex("Status", "IsForked");
 
                     b.HasIndex("Status", "IsRankingProcessed");
 
@@ -378,6 +383,9 @@ namespace Imperial2030.Server.Migrations.SqliteMigrations
                         .HasMaxLength(64)
                         .HasColumnType("TEXT");
 
+                    b.Property<bool>("ExcludesForked")
+                        .HasColumnType("INTEGER");
+
                     b.Property<int>("GamesPlayed")
                         .HasColumnType("INTEGER");
 
@@ -406,19 +414,19 @@ namespace Imperial2030.Server.Migrations.SqliteMigrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("IsBot", "BestVp")
-                        .IsDescending(false, true)
-                        .HasDatabaseName("IX_PlayerRankingStats_IsBot_BestVp");
+                    b.HasIndex("IsBot", "ExcludesForked", "BestVp")
+                        .IsDescending(false, false, true)
+                        .HasDatabaseName("IX_PlayerRankingStats_IsBot_ExcludesForked_BestVp");
 
-                    b.HasIndex("IsBot", "DisplayName")
-                        .HasDatabaseName("IX_PlayerRankingStats_IsBot_DisplayName");
+                    b.HasIndex("IsBot", "ExcludesForked", "DisplayName")
+                        .HasDatabaseName("IX_PlayerRankingStats_IsBot_ExcludesForked_DisplayName");
 
-                    b.HasIndex("IsBot", "PlayerKey")
+                    b.HasIndex("IsBot", "ExcludesForked", "PlayerKey")
                         .IsUnique()
-                        .HasDatabaseName("IX_PlayerRankingStats_IsBot_PlayerKey");
+                        .HasDatabaseName("IX_PlayerRankingStats_IsBot_ExcludesForked_PlayerKey");
 
-                    b.HasIndex("IsBot", "Wins", "WinRate", "AverageRank", "AverageVp", "DisplayName")
-                        .IsDescending(false, true, true, false, true, false)
+                    b.HasIndex("IsBot", "ExcludesForked", "Wins", "WinRate", "AverageRank", "AverageVp", "DisplayName")
+                        .IsDescending(false, false, true, true, false, true, false)
                         .HasDatabaseName("IX_PlayerRankingStats_Leaderboard");
 
                     b.ToTable("PlayerRankingStats");

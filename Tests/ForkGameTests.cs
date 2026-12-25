@@ -257,6 +257,7 @@ namespace Imperial2030.Tests
 
             var forkedGame = await verifyCtx.LoadGameDetailAsync(forkedDto.Id);
             Assert.NotNull(forkedGame);
+            Assert.True(forkedGame!.IsForked);
             var forkedBoard = GameDetailDtoBuilder.Build(forkedGame!, "user-friend", verifyCtx, presence: null);
 
             // Board parity with ReplaySessionManager.SeekAsync at the exact same ActionIndex.

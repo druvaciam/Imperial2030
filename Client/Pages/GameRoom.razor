@@ -774,8 +774,8 @@ else
                              <GameMap Game="@game" IsMyTurn="@false" IsObserver="@(MyPlayer == null)" NewUnitIds="@(_newUnitTimestamps.Keys.ToHashSet())" NewFactoryIds="@(_newFactoryTimestamps.Keys.ToHashSet())" PowerBlinkNations="@(_nationPowerChanges.Keys.ToHashSet())" TaxBlinkNations="@(_nationTaxChanges.Keys.ToHashSet())" VisualResetToken="@_mapVisualResetToken" />
                              @if (showGameOverPopup)
                              {
-                                 <div class="game-over-overlay">
-                                    <div class="game-over-card" style="position: relative;">
+                                 <div class="game-over-overlay" @onclick="() => showGameOverPopup = false">
+                                    <div class="game-over-card" style="position: relative;" @onclick:stopPropagation="true">
                                         <button type="button" class="btn-close btn-close-white" style="position: absolute; top: 1rem; right: 1rem; z-index: 100; cursor: pointer;" @onclick="() => showGameOverPopup = false" aria-label="@Shared["Common_Close"]"></button>
                                         <h1 class="text-gradient mb-2">@L["GameOver_Title"]</h1>
                                         <h5 class="text-white-50 mb-4">@L["GameOver_EndedBy", GetWinningNation(), GameConstants.MaxPowerPoints]</h5>
@@ -784,10 +784,10 @@ else
                                         <table class="table table-dark table-borderless table-sm score-table">
                                             <thead>
                                                 <tr class="text-white-50 border-bottom border-secondary">
-                                                    <th class="text-nowrap">@L["GameOver_Rank"]</th>
-                                                    <th>@L["GameOver_Player"]</th>
-                                                    <th class="text-end text-nowrap" style="min-width: 4.75rem;">@L["GameOver_Cash"]</th>
-                                                    <th class="text-end text-nowrap">@L["GameOver_BondValue"]</th>
+                                                    <th class="text-start text-nowrap">@L["GameOver_Rank"]</th>
+                                                    <th class="text-start">@L["GameOver_Player"]</th>
+                                                    <th class="text-end text-nowrap">@L["GameOver_Cash"]</th>
+                                                    <th class="text-end">@L["GameOver_BondValue"]</th>
                                                     <th class="text-end text-nowrap">@L["GameOver_TotalVp"]</th>
                                                 </tr>
                                             </thead>
@@ -799,14 +799,14 @@ else
                                         @foreach (var item in rankedPlayers)
                                         {
                                                         <tr class="@(rank == 1 ? "winner-row" : "")">
-                                                            <td class="text-nowrap">
+                                                            <td class="text-start text-nowrap">
                                                     @if (rank == 1)
                                                     {
                                                         <span class="crown">👑</span>
                                                     } 
                                                                 #@rank
                                                             </td>
-                                                            <td class="fw-bold">@item.Player.UserName</td>
+                                                            <td class="text-start fw-bold">@item.Player.UserName</td>
                                                             <td class="text-end text-success text-nowrap">@item.Player.Cash&nbsp;M</td>
                                                             <td class="text-end text-info text-nowrap" style="cursor: help; text-decoration: underline dotted rgba(13, 202, 240, 0.55); text-underline-offset: 3px;" title="@GetBondValueBreakdownTooltip(item.Player)">@L["Players_Vp", item.Score - item.Player.Cash]</td>
                                                             <td class="text-end fw-bolder fs-5 text-nowrap" style="cursor: help;" title="@GetTotalVpBreakdownTooltip(item.Player)">@item.Score</td>
@@ -817,10 +817,10 @@ else
                                         </table>
                                     </div>
 
-                                    <div class="mt-4 d-flex gap-2 justify-content-center align-items-stretch">
+                                    <div class="mt-4 d-flex flex-wrap gap-2 justify-content-center align-items-stretch">
                                         <button class="btn btn-outline-light btn-lg px-4 shadow-lg d-flex align-items-center justify-content-center" @onclick="StartReplayViewing" disabled="@isReplayMode"><i class="bi bi-film me-2"></i>@L["Replay_Start"]</button>
                                         <a class="btn btn-outline-light btn-lg px-4 shadow-lg d-flex align-items-center justify-content-center" href="@($"api/games/{GameId}/export")" download><i class="bi bi-download me-2"></i>@L["Replay_Export"]</a>
-                                        <button class="btn btn-primary btn-lg px-5 shadow-lg d-flex align-items-center justify-content-center" style="text-transform: none;" @onclick="@(() => Navigation.NavigateTo("/"))">@L["ReturnToLobby"]</button>
+                                        <button class="btn btn-secondary btn-lg px-4 shadow-lg d-flex align-items-center justify-content-center" style="text-transform: none;" @onclick="@(() => Navigation.NavigateTo("/"))">@L["ReturnToLobby"]</button>
                                     </div>
                                 </div>
                             </div>
@@ -1010,9 +1010,9 @@ else
 
         @if (isForkModalOpen)
         {
-            <div class="modal fade show d-block" tabindex="-1" style="background-color: rgba(0,0,0,0.65); z-index: 1060;">
+            <div class="modal fade show d-block" tabindex="-1" style="background-color: rgba(0,0,0,0.65); z-index: 1060;" @onclick="CloseForkModal">
                 <div class="modal-dialog modal-lg">
-                    <div class="modal-content bg-dark text-white border-secondary">
+                    <div class="modal-content bg-dark text-white border-secondary" @onclick:stopPropagation="true">
                         <div class="modal-header border-secondary">
                             <h5 class="modal-title"><i class="bi bi-diagram-2 text-warning me-2"></i>@L["ForkModal_Title"]</h5>
                             <button type="button" class="btn-close btn-close-white" @onclick="CloseForkModal" disabled="@isForkingGame"></button>
@@ -1549,27 +1549,21 @@ else
         background: rgba(30, 40, 50, 0.95);
         border: 1px solid rgba(255, 255, 255, 0.1);
         border-radius: 20px;
-        padding: 3rem;
+        padding: 2.25rem;
         box-shadow: 0 20px 50px rgba(0,0,0,0.5), 0 0 30px rgba(46, 204, 113, 0.2);
         text-align: center;
-        max-width: 600px;
-        width: 90%;
+        max-width: 720px;
+        width: 92%;
         max-height: calc(100% - 2rem);
         display: flex;
         flex-direction: column;
         animation: cardScaleIn 0.4s ease-out backwards;
     }
 
-    .leaderboard-container {
-        overflow-y: auto;
-        flex: 1;
-        min-height: 0;
-        margin-bottom: 1rem;
-    }
-
     @@media (max-width: 767.98px) {
         .game-over-card {
-            padding: 1.5rem;
+            padding: 1.25rem;
+            width: 95%;
         }
         .btn-close {
             top: 1rem;
@@ -1599,27 +1593,36 @@ else
     }
 
     .leaderboard-container {
-        margin-top: 2rem;
+        overflow-y: auto;
+        overflow-x: auto;
+        flex: 1;
+        min-height: 0;
+        margin-top: 1.5rem;
+        margin-bottom: 1rem;
         background: rgba(0,0,0,0.3);
         border-radius: 10px;
-        padding: 1rem;
+        padding: 0.85rem 1rem;
         border: 1px solid rgba(255,255,255,0.05);
     }
 
     .score-table {
         margin: 0;
+        width: 100%;
     }
 
     .score-table th {
         font-weight: 600;
         text-transform: uppercase;
-        font-size: 0.8rem;
-        letter-spacing: 1px;
+        font-size: 0.78rem;
+        letter-spacing: 0.5px;
+        line-height: 1.25;
+        vertical-align: bottom;
+        padding: 0.5rem 0.6rem;
     }
 
     .score-table td {
         vertical-align: middle;
-        padding: 0.75rem 0.5rem;
+        padding: 0.65rem 0.6rem;
     }
 
     .winner-row {
@@ -1907,17 +1910,37 @@ else
             // panel kept whatever order LoadGame established for the finished game and never
             // moved for the whole replay, since LoadGame is the only other caller.
             UpdateDisplayedNation(state.Game.CurrentTurnNation, immediate: true);
+            var previousGame = game;
             game = state.Game;
-            // A replay session's Players are freshly-generated GUIDs in its own in-memory game copy
-            // — nothing like the real game's player IDs selectedPlayerId was set from before Start
-            // Replay was clicked. Left stale, the Assets panel's dropdown-driven lookup matches no
-            // one and silently renders empty (the <select> itself still shows a value since HTML
-            // falls back to displaying its first <option> even when none match the bound value).
+            // A replay session (and every Seek/Reset rebuild) creates freshly-generated GUIDs for its
+            // in-memory Players while preserving seating order and display names. Remap selectedPlayerId
+            // by seat index / display name so jumping to Action N or resetting keeps the chosen player
+            // selected in the Assets dropdown instead of snapping back to Players[0].
             if (!game.Players.Any(p => p.Id == selectedPlayerId))
             {
-                selectedPlayerId = game.Players.FirstOrDefault()?.Id ?? Guid.Empty;
+                selectedPlayerId = ResolvePreservedPlayerId(previousGame, game, selectedPlayerId)
+                    ?? game.Players.FirstOrDefault()?.Id
+                    ?? Guid.Empty;
             }
         }
+    }
+
+    private static Guid? ResolvePreservedPlayerId(GameDetailDto? previousGame, GameDetailDto nextGame, Guid? previousSelectedId)
+    {
+        if (previousGame == null || !previousSelectedId.HasValue || nextGame.Players.Count == 0)
+            return null;
+
+        int prevIdx = previousGame.Players.FindIndex(p => p.Id == previousSelectedId.Value);
+        if (prevIdx < 0) return null;
+
+        string prevName = previousGame.Players[prevIdx].UserName;
+        if (prevIdx < nextGame.Players.Count
+            && string.Equals(nextGame.Players[prevIdx].UserName, prevName, StringComparison.Ordinal))
+        {
+            return nextGame.Players[prevIdx].Id;
+        }
+
+        return nextGame.Players.FirstOrDefault(p => string.Equals(p.UserName, prevName, StringComparison.Ordinal))?.Id;
     }
 
     private async Task PollReplayLoop(CancellationToken token, int generation, bool delayFirstPoll = false)
@@ -2369,6 +2392,7 @@ else
                 UpdateDisplayedNation(newGame.CurrentTurnNation);
                 CaptureStateChangeAnimations(newGame);
             }
+            var previousGame = game;
             game = newGame;
 
             if (game != null && currentUserId != null)
@@ -2381,7 +2405,12 @@ else
                 // freshly-generated ids in a separate in-memory copy that don't carry over to the real game.
                 if (selectedPlayerId == null || !game.Players.Any(p => p.Id == selectedPlayerId))
                 {
-                    if (me != null)
+                    var preservedId = ResolvePreservedPlayerId(previousGame, game, selectedPlayerId);
+                    if (preservedId.HasValue)
+                    {
+                        selectedPlayerId = preservedId.Value;
+                    }
+                    else if (me != null)
                     {
                         selectedPlayerId = me.Id;
                     }

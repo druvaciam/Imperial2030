@@ -176,11 +176,11 @@ class CloudSyncTests(unittest.TestCase):
 
     def test_exclude_opponents_omits_specified_bot_from_curriculum_and_evaluation(self):
         self.assertEqual(
-            ("RL-2", "RL-3", "RL-4", "RL-5"),
+            ("RL-4", "RL-5"),
             previous_rl_opponents("RL-8", exclude=("RL-6",)),
         )
         self.assertEqual(
-            ("RL-2", "RL-3", "RL-4", "RL-5", "Default"),
+            ("RL-4", "RL-5", "Default"),
             evaluation_opponents("RL-8", exclude=("RL-6",)),
         )
         curriculum = OpponentCurriculum("RL-8", exclude=("RL-6",))

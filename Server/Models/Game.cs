@@ -42,6 +42,9 @@ public class Game
     // spectators can claim any remaining bot seat via POST /api/games/{gameId}/claim-seat.
     public bool AllowSeatTakeover { get; set; } = false;
 
+    // True when this game was forked from a finished game's replay via POST /api/games/{gameId}/fork.
+    public bool IsForked { get; set; } = false;
+
     // Investor Logic
     public Guid? InvestorCardHolderId { get; set; }
     public bool IsInvestorTurn { get; set; } = false;

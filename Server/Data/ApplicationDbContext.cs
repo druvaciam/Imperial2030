@@ -41,6 +41,7 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser>
                 .HasMaxLength(GameConstants.MaxGameStatusLength);
             entity.HasIndex(g => new { g.Status, g.CreatedAt });
             entity.HasIndex(g => new { g.Status, g.IsRankingProcessed });
+            entity.HasIndex(g => new { g.Status, g.IsForked });
             entity.HasIndex(g => g.CreatedAt);
             entity.HasIndex(g => g.Name);
         });
@@ -50,22 +51,22 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser>
 
         builder.Entity<PlayerRankingStat>(entity =>
         {
-            entity.HasIndex(r => new { r.IsBot, r.PlayerKey })
+            entity.HasIndex(r => new { r.IsBot, r.ExcludesForked, r.PlayerKey })
                 .IsUnique()
-                .HasDatabaseName("IX_PlayerRankingStats_IsBot_PlayerKey");
+                .HasDatabaseName("IX_PlayerRankingStats_IsBot_ExcludesForked_PlayerKey");
 
             // Directional composite index matching the default leaderboard ORDER BY so SQLite,
             // SQL Server, and PostgreSQL serve slices via forward index scan with no temp sort.
-            entity.HasIndex(r => new { r.IsBot, r.Wins, r.WinRate, r.AverageRank, r.AverageVp, r.DisplayName })
-                .IsDescending(false, true, true, false, true, false)
+            entity.HasIndex(r => new { r.IsBot, r.ExcludesForked, r.Wins, r.WinRate, r.AverageRank, r.AverageVp, r.DisplayName })
+                .IsDescending(false, false, true, true, false, true, false)
                 .HasDatabaseName("IX_PlayerRankingStats_Leaderboard");
 
-            entity.HasIndex(r => new { r.IsBot, r.DisplayName })
-                .HasDatabaseName("IX_PlayerRankingStats_IsBot_DisplayName");
+            entity.HasIndex(r => new { r.IsBot, r.ExcludesForked, r.DisplayName })
+                .HasDatabaseName("IX_PlayerRankingStats_IsBot_ExcludesForked_DisplayName");
 
-            entity.HasIndex(r => new { r.IsBot, r.BestVp })
-                .IsDescending(false, true)
-                .HasDatabaseName("IX_PlayerRankingStats_IsBot_BestVp");
+            entity.HasIndex(r => new { r.IsBot, r.ExcludesForked, r.BestVp })
+                .IsDescending(false, false, true)
+                .HasDatabaseName("IX_PlayerRankingStats_IsBot_ExcludesForked_BestVp");
         });
     }
 }

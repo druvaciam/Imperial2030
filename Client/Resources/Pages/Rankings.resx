@@ -31,6 +31,7 @@
   <data name="Tab_Players" xml:space="preserve"><value>Players ({0})</value></data>
   <data name="Tab_Bots" xml:space="preserve"><value>Bots ({0})</value></data>
   <data name="ShowingTotal" xml:space="preserve"><value>{0} total</value></data>
+  <data name="ExcludeForkedGames" xml:space="preserve"><value>Exclude forked games</value></data>
   <data name="SearchPlaceholder" xml:space="preserve"><value>Filter by name...</value></data>
   <data name="NoRankingsYet" xml:space="preserve"><value>No finished games recorded in this category yet.</value></data>
   <data name="NoSearchMatches" xml:space="preserve"><value>No players match your search.</value></data>

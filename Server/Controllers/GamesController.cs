@@ -1195,7 +1195,8 @@ public class GamesController : ControllerBase
                 IsPrivate = request.IsPrivate,
                 JoinCode = joinCode,
                 VariantBonusOnlyForTaxIncreases = setupMeta.VariantBonusOnlyForTaxIncreases,
-                AllowSeatTakeover = request.AllowSeatTakeover
+                AllowSeatTakeover = request.AllowSeatTakeover,
+                IsForked = true
             };
             _context.Games.Add(newGame);
             await _context.SaveChangesAsync();
