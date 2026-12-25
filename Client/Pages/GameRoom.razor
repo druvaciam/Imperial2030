@@ -45,7 +45,7 @@ else
                 }
                 @if (game.Status == GameStatus.InProgress && !isReplayMode && CanTogglePause())
                 {
-                    <button class="btn btn-sm @(game.IsPaused ? "btn-warning" : "btn-outline-light") ms-3 px-3 py-0 d-inline-flex align-items-center gap-1 fw-bold shadow-sm"
+                    <button class="btn btn-sm @(game.IsPaused ? "btn-warning" : "btn-outline-light") ms-md-2 px-3 py-0 d-inline-flex align-items-center gap-1 fw-bold shadow-sm"
                             style="height: 28px; border-radius: 6px;"
                             @onclick="TogglePauseGame"
                             disabled="@isTogglingPause"
@@ -57,7 +57,7 @@ else
                 @if (game.Status == GameStatus.InProgress && !isReplayMode && CanToggleOpenSeats())
                 {
                     int botSeatCount = game.Players.Count(p => p.IsBot);
-                    <button class="btn btn-sm @(game.AllowSeatTakeover ? "btn-info text-dark" : "btn-outline-info") ms-2 px-2 py-0 d-inline-flex align-items-center gap-1 fw-bold shadow-sm"
+                    <button class="btn btn-sm @(game.AllowSeatTakeover ? "btn-info text-dark" : "btn-outline-info") ms-md-1 px-2 py-0 d-inline-flex align-items-center gap-1 fw-bold shadow-sm"
                             style="height: 28px; border-radius: 6px;"
                             @onclick="ToggleOpenSeatsAsync"
                             disabled="@isTogglingOpenSeats"
@@ -601,20 +601,20 @@ else
         }
         else if (isReplayMode)
         {
-            <div class="d-flex justify-content-center gap-2 my-2 mx-auto" style="background-color: #2c3e50; border-radius: 8px; padding: 0.5rem 1rem; width: fit-content;">
-                <button class="btn btn-sm btn-outline-light d-flex align-items-center justify-content-center" @onclick="TogglePauseReplay" disabled="@(replayState?.IsComplete == true)"><i class="bi @(replayState?.IsPaused == true ? "bi-play-fill" : "bi-pause-fill")"></i> @(replayState?.IsPaused == true ? L["Replay_Resume"] : L["Replay_Pause"])</button>
-                <button class="btn btn-sm btn-outline-light d-flex align-items-center justify-content-center" @onclick="ResetReplayViewing"><i class="bi bi-arrow-counterclockwise"></i> @L["Replay_Reset"]</button>
+            <div class="replay-toolbar">
+                <button class="btn btn-sm btn-outline-light d-inline-flex align-items-center justify-content-center gap-1 text-nowrap" @onclick="TogglePauseReplay" disabled="@(replayState?.IsComplete == true)"><i class="bi @(replayState?.IsPaused == true ? "bi-play-fill" : "bi-pause-fill")"></i> @(replayState?.IsPaused == true ? L["Replay_Resume"] : L["Replay_Pause"])</button>
+                <button class="btn btn-sm btn-outline-light d-inline-flex align-items-center justify-content-center gap-1 text-nowrap" @onclick="ResetReplayViewing"><i class="bi bi-arrow-counterclockwise"></i> @L["Replay_Reset"]</button>
                 @if (!isGuest && !string.IsNullOrEmpty(currentUserId))
                 {
                     bool forkDisabled = isSeekingReplay || replayState == null || replayState.IsComplete || replayState.Game == null;
-                    <button class="btn btn-sm btn-outline-warning d-flex align-items-center justify-content-center gap-1"
+                    <button class="btn btn-sm btn-outline-warning d-inline-flex align-items-center justify-content-center gap-1 text-nowrap"
                             @onclick="OpenForkModalAsync"
                             disabled="@forkDisabled"
                             title="@(replayState?.IsComplete == true ? L["Replay_ForkDisabledFinished"].Value : L["Replay_Fork"].Value)">
                         <i class="bi bi-diagram-2"></i> @L["Replay_Fork"]
                     </button>
                 }
-                <button class="btn btn-sm btn-outline-danger d-flex align-items-center justify-content-center" @onclick="ExitReplayViewing"><i class="bi bi-x-lg"></i> @L["Replay_Exit"]</button>
+                <button class="btn btn-sm btn-outline-danger d-inline-flex align-items-center justify-content-center gap-1 text-nowrap" @onclick="ExitReplayViewing"><i class="bi bi-x-lg"></i> @L["Replay_Exit"]</button>
 
                 <span class="replay-speed-divider" aria-hidden="true"></span>
 
@@ -703,6 +703,16 @@ else
                     <div class="alert-content">
                         <h3><i class="bi bi-pause-circle-fill me-2"></i>@L["Alert_GamePaused"]</h3>
                         <small>@L["Alert_GamePausedSub"]</small>
+                        @if (game.Status == GameStatus.InProgress && !isReplayMode && CanTogglePause())
+                        {
+                            <button type="button"
+                                    class="btn btn-sm btn-dark text-warning fw-bold px-2 py-0 d-inline-flex align-items-center gap-1"
+                                    style="pointer-events: auto; height: 24px; border-radius: 5px; font-size: 0.78rem;"
+                                    @onclick="TogglePauseGame"
+                                    disabled="@isTogglingPause">
+                                <i class="bi bi-play-fill"></i> @L["TopBar_Resume"]
+                            </button>
+                        }
                     </div>
                 </div>
             </div>
@@ -1010,8 +1020,8 @@ else
 
         @if (isForkModalOpen)
         {
-            <div class="modal fade show d-block" tabindex="-1" style="background-color: rgba(0,0,0,0.65); z-index: 1060;" @onclick="CloseForkModal">
-                <div class="modal-dialog modal-lg">
+            <div class="modal fade show d-block" tabindex="-1" style="background-color: rgba(0,0,0,0.65); z-index: 3100;" @onclick="CloseForkModal">
+                <div class="modal-dialog modal-lg modal-dialog-scrollable">
                     <div class="modal-content bg-dark text-white border-secondary" @onclick:stopPropagation="true">
                         <div class="modal-header border-secondary">
                             <h5 class="modal-title"><i class="bi bi-diagram-2 text-warning me-2"></i>@L["ForkModal_Title"]</h5>
@@ -1053,8 +1063,7 @@ else
                                                 }
                                                 <span class="badge bg-warning text-dark">$@(seat.Cash)M</span>
                                             </div>
-                                            <select class="form-select form-select-sm bg-dark text-white border-secondary"
-                                                    style="width: auto; min-width: 190px;"
+                                            <select class="form-select form-select-sm bg-dark text-white border-secondary fork-seat-select"
                                                     value="@selectedValue"
                                                     disabled="@isForkingGame"
                                                     @onchange="@(e => OnForkSeatSelectionChanged(seatIdx, e.Value?.ToString()))">
@@ -1160,6 +1169,36 @@ else
         .sidebar-right {
             grid-column: 1;
             grid-row: 3;
+        }
+    }
+
+    /* Replay controls bar: wraps cleanly on narrow mobile viewports instead of clipping. */
+    .replay-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        align-items: center;
+        gap: 0.45rem;
+        margin: 0.5rem auto;
+        background-color: #2c3e50;
+        border-radius: 8px;
+        padding: 0.5rem 0.75rem;
+        width: fit-content;
+        max-width: 100%;
+    }
+
+    .fork-seat-select {
+        width: auto;
+        min-width: 190px;
+    }
+
+    @@media (max-width: 575.98px) {
+        .replay-speed-divider {
+            display: none;
+        }
+        .fork-seat-select {
+            width: 100%;
+            min-width: 0;
         }
     }
 
