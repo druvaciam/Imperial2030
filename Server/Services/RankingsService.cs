@@ -15,7 +15,8 @@ namespace Imperial2030.Server.Services;
 /// </summary>
 public class RankingsService
 {
-    private const string SummaryCacheKey = "RankingsSummary_v1";
+    private const string SummaryCacheKeyAll = "RankingsSummary_v2_all";
+    private const string SummaryCacheKeyNonForked = "RankingsSummary_v2_nonforked";
     private static readonly TimeSpan SummaryCacheTtl = TimeSpan.FromSeconds(30);
     public const int BackfillBatchSize = 200;
 
@@ -31,7 +32,8 @@ public class RankingsService
 
     public void InvalidateCache()
     {
-        _cache.Remove(SummaryCacheKey);
+        _cache.Remove(SummaryCacheKeyAll);
+        _cache.Remove(SummaryCacheKeyNonForked);
     }
 
     public async Task RecordFinishedGameAsync(
@@ -73,35 +75,45 @@ public class RankingsService
             var entries = ExtractGamePlacements(game, userNames: null);
             if (entries.Count == 0) return;
 
+            var scopes = game.IsForked ? new[] { false } : new[] { false, true };
+            var keysToLoad = entries
+                .SelectMany(e => scopes.Select(excludesForked => (e.IsBot, excludesForked, e.PlayerKey)))
+                .Distinct()
+                .ToList();
+
             var statsByKey = await LoadStatsForKeysAsync(
                 context,
-                entries.Select(e => (e.IsBot, e.PlayerKey)).Distinct().ToList(),
+                keysToLoad,
                 cancellationToken);
 
-            var affectedForRecompute = new HashSet<(bool IsBot, string PlayerKey)>();
+            var affectedForRecompute = new HashSet<(bool IsBot, bool ExcludesForked, string PlayerKey)>();
             var gameFinishedAt = game.FinishedAt ?? game.CreatedAt;
 
             foreach (var entry in entries)
             {
-                if (!statsByKey.TryGetValue((entry.IsBot, entry.PlayerKey), out var stat))
-                    continue;
-
-                stat.GamesPlayed = Math.Max(0, stat.GamesPlayed - 1);
-                if (entry.IsWin) stat.Wins = Math.Max(0, stat.Wins - 1);
-                stat.RankSum = Math.Max(0, stat.RankSum - entry.Placement);
-                stat.VpSum = Math.Max(0, stat.VpSum - entry.Score);
-
-                if (stat.GamesPlayed == 0)
+                foreach (var excludesForked in scopes)
                 {
-                    context.PlayerRankingStats.Remove(stat);
-                    statsByKey.Remove((entry.IsBot, entry.PlayerKey));
-                }
-                else
-                {
-                    stat.RecalculateDerivedMetrics();
-                    if (entry.Score >= stat.BestVp || gameFinishedAt >= stat.LastPlayedUtc)
+                    var key = (entry.IsBot, excludesForked, entry.PlayerKey);
+                    if (!statsByKey.TryGetValue(key, out var stat))
+                        continue;
+
+                    stat.GamesPlayed = Math.Max(0, stat.GamesPlayed - 1);
+                    if (entry.IsWin) stat.Wins = Math.Max(0, stat.Wins - 1);
+                    stat.RankSum = Math.Max(0, stat.RankSum - entry.Placement);
+                    stat.VpSum = Math.Max(0, stat.VpSum - entry.Score);
+
+                    if (stat.GamesPlayed == 0)
                     {
-                        affectedForRecompute.Add((entry.IsBot, entry.PlayerKey));
+                        context.PlayerRankingStats.Remove(stat);
+                        statsByKey.Remove(key);
+                    }
+                    else
+                    {
+                        stat.RecalculateDerivedMetrics();
+                        if (entry.Score >= stat.BestVp || gameFinishedAt >= stat.LastPlayedUtc)
+                        {
+                            affectedForRecompute.Add(key);
+                        }
                     }
                 }
             }
@@ -131,11 +143,16 @@ public class RankingsService
         await _writeLock.WaitAsync(cancellationToken);
         try
         {
-            var stat = await context.PlayerRankingStats
-                .FirstOrDefaultAsync(r => !r.IsBot && r.PlayerKey == userId, cancellationToken);
-            if (stat != null)
+            var stats = await context.PlayerRankingStats
+                .Where(r => !r.IsBot && r.PlayerKey == userId)
+                .ToListAsync(cancellationToken);
+            if (stats.Count > 0)
             {
-                stat.DisplayName = TruncateDisplayName(newDisplayName);
+                var truncated = TruncateDisplayName(newDisplayName);
+                foreach (var stat in stats)
+                {
+                    stat.DisplayName = truncated;
+                }
                 await context.SaveChangesAsync(cancellationToken);
             }
             InvalidateCache();
@@ -165,6 +182,91 @@ public class RankingsService
         await _writeLock.WaitAsync(cancellationToken);
         try
         {
+            // One-time idempotent upgrade path: if existing databases already have ExcludesForked=false
+            // rows from processed games but zero ExcludesForked=true rows, populate the non-forked
+            // partition so the "Exclude forked games" filter reflects historical non-forked games.
+            bool hasAllScopeRows = await context.PlayerRankingStats.AsNoTracking()
+                .AnyAsync(r => !r.ExcludesForked, cancellationToken);
+            bool hasNonForkedRows = await context.PlayerRankingStats.AsNoTracking()
+                .AnyAsync(r => r.ExcludesForked, cancellationToken);
+
+            if (hasAllScopeRows && !hasNonForkedRows)
+            {
+                bool hasProcessedNonForkedGames = await context.Games.AsNoTracking()
+                    .AnyAsync(g => g.Status == GameStatus.Finished && g.IsRankingProcessed && !g.IsForked, cancellationToken);
+                if (hasProcessedNonForkedGames)
+                {
+                    bool hasProcessedForkedGames = await context.Games.AsNoTracking()
+                        .AnyAsync(g => g.Status == GameStatus.Finished && g.IsRankingProcessed && g.IsForked, cancellationToken);
+
+                    if (!hasProcessedForkedGames)
+                    {
+                        // Fast path: no forked games were ever processed, so every existing stat row is
+                        // identical for the non-forked partition. Copy in bounded batches by Id.
+                        Guid? lastId = null;
+                        int copied = 0;
+                        while (true)
+                        {
+                            var q = context.PlayerRankingStats.AsNoTracking()
+                                .Where(r => !r.ExcludesForked);
+                            if (lastId.HasValue)
+                                q = q.Where(r => r.Id.CompareTo(lastId.Value) > 0);
+
+                            var batch = await q
+                                .OrderBy(r => r.Id)
+                                .Take(batchSize)
+                                .ToListAsync(cancellationToken);
+
+                            if (batch.Count == 0) break;
+
+                            foreach (var row in batch)
+                            {
+                                context.PlayerRankingStats.Add(new PlayerRankingStat
+                                {
+                                    Id = Guid.NewGuid(),
+                                    PlayerKey = row.PlayerKey,
+                                    IsBot = row.IsBot,
+                                    ExcludesForked = true,
+                                    DisplayName = row.DisplayName,
+                                    GamesPlayed = row.GamesPlayed,
+                                    Wins = row.Wins,
+                                    WinRate = row.WinRate,
+                                    RankSum = row.RankSum,
+                                    AverageRank = row.AverageRank,
+                                    VpSum = row.VpSum,
+                                    AverageVp = row.AverageVp,
+                                    BestVp = row.BestVp,
+                                    LastPlayedUtc = row.LastPlayedUtc
+                                });
+                            }
+
+                            await context.SaveChangesAsync(cancellationToken);
+                            context.ChangeTracker.Clear();
+                            copied += batch.Count;
+                            lastId = batch[^1].Id;
+                        }
+
+                        if (copied > 0)
+                        {
+                            logger.LogInformation("Seeded {Count} non-forked player ranking stat row(s) from existing aggregates.", copied);
+                            InvalidateCache();
+                        }
+                    }
+                    else
+                    {
+                        // Mixed historical games: rebuild both partitions cleanly from finished games.
+                        var existingStats = await context.PlayerRankingStats.ToListAsync(cancellationToken);
+                        context.PlayerRankingStats.RemoveRange(existingStats);
+                        var processedGames = await context.Games
+                            .Where(g => g.Status == GameStatus.Finished && g.IsRankingProcessed)
+                            .ToListAsync(cancellationToken);
+                        foreach (var g in processedGames) g.IsRankingProcessed = false;
+                        await context.SaveChangesAsync(cancellationToken);
+                        context.ChangeTracker.Clear();
+                    }
+                }
+            }
+
             while (true)
             {
                 var batchIds = await context.Games.AsNoTracking()
@@ -210,14 +312,15 @@ public class RankingsService
     public async Task<RankingsSummaryDto> GetSummaryAsync(
         ApplicationDbContext context,
         string? currentUserId,
+        bool excludeForked = false,
         CancellationToken cancellationToken = default)
     {
-        var globalSummary = await GetOrComputeGlobalSummaryAsync(context, cancellationToken);
+        var globalSummary = await GetOrComputeGlobalSummaryAsync(context, excludeForked, cancellationToken);
 
         PlayerRankingDto? currentUserStanding = null;
         if (!string.IsNullOrEmpty(currentUserId))
         {
-            currentUserStanding = await GetUserStandingAsync(context, currentUserId, cancellationToken);
+            currentUserStanding = await GetUserStandingAsync(context, currentUserId, excludeForked, cancellationToken);
         }
 
         return new RankingsSummaryDto
@@ -243,6 +346,7 @@ public class RankingsService
         string? sortBy = null,
         string? sortDir = null,
         string? search = null,
+        bool excludeForked = false,
         CancellationToken cancellationToken = default)
     {
         skip = Math.Max(0, skip);
@@ -255,7 +359,7 @@ public class RankingsService
         bool explicitSortDir = !string.IsNullOrWhiteSpace(sortDir);
 
         IQueryable<PlayerRankingStat> query = context.PlayerRankingStats.AsNoTracking()
-            .Where(r => r.IsBot == isBot);
+            .Where(r => r.IsBot == isBot && r.ExcludesForked == excludeForked);
 
         var trimmedSearch = search?.Trim();
         bool hasSearch = !string.IsNullOrEmpty(trimmedSearch);
@@ -272,7 +376,7 @@ public class RankingsService
         {
             // Reuse the cached 30s summary count on unfiltered virtual-scroll slices so scrolling
             // does not re-count 1,000,000 rows on every 50-row fetch.
-            var summary = await GetOrComputeGlobalSummaryAsync(context, cancellationToken);
+            var summary = await GetOrComputeGlobalSummaryAsync(context, excludeForked, cancellationToken);
             totalCount = isBot ? summary.TotalRankedBots : summary.TotalRankedPlayers;
         }
 
@@ -336,29 +440,34 @@ public class RankingsService
 
     private async Task<GlobalSummaryCache> GetOrComputeGlobalSummaryAsync(
         ApplicationDbContext context,
+        bool excludeForked,
         CancellationToken cancellationToken)
     {
-        if (_cache.TryGetValue(SummaryCacheKey, out GlobalSummaryCache? cached) && cached != null)
+        var cacheKey = excludeForked ? SummaryCacheKeyNonForked : SummaryCacheKeyAll;
+        if (_cache.TryGetValue(cacheKey, out GlobalSummaryCache? cached) && cached != null)
         {
             return cached;
         }
 
-        int totalFinishedGames = await context.Games.AsNoTracking()
-            .CountAsync(g => g.Status == GameStatus.Finished, cancellationToken);
+        int totalFinishedGames = excludeForked
+            ? await context.Games.AsNoTracking()
+                .CountAsync(g => g.Status == GameStatus.Finished && !g.IsForked, cancellationToken)
+            : await context.Games.AsNoTracking()
+                .CountAsync(g => g.Status == GameStatus.Finished, cancellationToken);
 
         int totalRankedPlayers = await context.PlayerRankingStats.AsNoTracking()
-            .CountAsync(r => !r.IsBot, cancellationToken);
+            .CountAsync(r => !r.IsBot && r.ExcludesForked == excludeForked, cancellationToken);
 
         int totalRankedBots = await context.PlayerRankingStats.AsNoTracking()
-            .CountAsync(r => r.IsBot, cancellationToken);
+            .CountAsync(r => r.IsBot && r.ExcludesForked == excludeForked, cancellationToken);
 
         var topHuman = await ApplyLeaderboardOrderAsc(
-                context.PlayerRankingStats.AsNoTracking().Where(r => !r.IsBot))
+                context.PlayerRankingStats.AsNoTracking().Where(r => !r.IsBot && r.ExcludesForked == excludeForked))
             .Select(r => new { r.DisplayName, r.Wins, r.WinRate })
             .FirstOrDefaultAsync(cancellationToken);
 
         var bestVpHolder = await context.PlayerRankingStats.AsNoTracking()
-            .Where(r => !r.IsBot)
+            .Where(r => !r.IsBot && r.ExcludesForked == excludeForked)
             .OrderByDescending(r => r.BestVp)
             .ThenBy(r => r.DisplayName)
             .Select(r => new { r.BestVp, r.DisplayName })
@@ -367,7 +476,7 @@ public class RankingsService
         if (bestVpHolder == null)
         {
             bestVpHolder = await context.PlayerRankingStats.AsNoTracking()
-                .Where(r => r.IsBot)
+                .Where(r => r.IsBot && r.ExcludesForked == excludeForked)
                 .OrderByDescending(r => r.BestVp)
                 .ThenBy(r => r.DisplayName)
                 .Select(r => new { r.BestVp, r.DisplayName })
@@ -385,7 +494,7 @@ public class RankingsService
             HighestVpHolderName: bestVpHolder?.DisplayName,
             GeneratedAtUtc: DateTime.UtcNow);
 
-        _cache.Set(SummaryCacheKey, computed, new MemoryCacheEntryOptions
+        _cache.Set(cacheKey, computed, new MemoryCacheEntryOptions
         {
             AbsoluteExpirationRelativeToNow = SummaryCacheTtl
         });
@@ -396,14 +505,15 @@ public class RankingsService
     private static async Task<PlayerRankingDto?> GetUserStandingAsync(
         ApplicationDbContext context,
         string userId,
+        bool excludeForked,
         CancellationToken cancellationToken)
     {
         var myRow = await context.PlayerRankingStats.AsNoTracking()
-            .FirstOrDefaultAsync(r => !r.IsBot && r.PlayerKey == userId, cancellationToken);
+            .FirstOrDefaultAsync(r => !r.IsBot && r.ExcludesForked == excludeForked && r.PlayerKey == userId, cancellationToken);
         if (myRow == null) return null;
 
         int aheadCount = await context.PlayerRankingStats.AsNoTracking()
-            .Where(r => !r.IsBot && (
+            .Where(r => !r.IsBot && r.ExcludesForked == excludeForked && (
                 r.Wins > myRow.Wins ||
                 (r.Wins == myRow.Wins && r.WinRate > myRow.WinRate) ||
                 (r.Wins == myRow.Wins && r.WinRate == myRow.WinRate && r.AverageRank < myRow.AverageRank) ||
@@ -489,7 +599,8 @@ public class RankingsService
         if (allEntries.Count == 0) return;
 
         var keys = allEntries
-            .Select(x => (x.Entry.IsBot, x.Entry.PlayerKey))
+            .SelectMany(x => (x.Game.IsForked ? new[] { false } : new[] { false, true })
+                .Select(excludesForked => (x.Entry.IsBot, excludesForked, x.Entry.PlayerKey)))
             .Distinct()
             .ToList();
 
@@ -498,65 +609,62 @@ public class RankingsService
         foreach (var (game, entry) in allEntries)
         {
             var finishedAt = game.FinishedAt ?? game.CreatedAt;
-            var key = (entry.IsBot, entry.PlayerKey);
-            if (!statsByKey.TryGetValue(key, out var stat))
+            var scopes = game.IsForked ? new[] { false } : new[] { false, true };
+            foreach (var excludesForked in scopes)
             {
-                stat = new PlayerRankingStat
+                var key = (entry.IsBot, excludesForked, entry.PlayerKey);
+                if (!statsByKey.TryGetValue(key, out var stat))
                 {
-                    Id = Guid.NewGuid(),
-                    PlayerKey = entry.PlayerKey,
-                    IsBot = entry.IsBot,
-                    DisplayName = TruncateDisplayName(entry.DisplayName),
-                    GamesPlayed = 0,
-                    Wins = 0,
-                    RankSum = 0,
-                    VpSum = 0,
-                    BestVp = int.MinValue,
-                    LastPlayedUtc = finishedAt
-                };
-                context.PlayerRankingStats.Add(stat);
-                statsByKey[key] = stat;
-            }
-            else if (!string.IsNullOrWhiteSpace(entry.DisplayName))
-            {
-                stat.DisplayName = TruncateDisplayName(entry.DisplayName);
-            }
+                    stat = new PlayerRankingStat
+                    {
+                        Id = Guid.NewGuid(),
+                        PlayerKey = entry.PlayerKey,
+                        IsBot = entry.IsBot,
+                        ExcludesForked = excludesForked,
+                        DisplayName = TruncateDisplayName(entry.DisplayName),
+                        GamesPlayed = 0,
+                        Wins = 0,
+                        RankSum = 0,
+                        VpSum = 0,
+                        BestVp = int.MinValue,
+                        LastPlayedUtc = finishedAt
+                    };
+                    context.PlayerRankingStats.Add(stat);
+                    statsByKey[key] = stat;
+                }
+                else if (!string.IsNullOrWhiteSpace(entry.DisplayName))
+                {
+                    stat.DisplayName = TruncateDisplayName(entry.DisplayName);
+                }
 
-            stat.GamesPlayed++;
-            if (entry.IsWin) stat.Wins++;
-            stat.RankSum += entry.Placement;
-            stat.VpSum += entry.Score;
-            if (entry.Score > stat.BestVp) stat.BestVp = entry.Score;
-            if (finishedAt > stat.LastPlayedUtc) stat.LastPlayedUtc = finishedAt;
-            stat.RecalculateDerivedMetrics();
+                stat.GamesPlayed++;
+                if (entry.IsWin) stat.Wins++;
+                stat.RankSum += entry.Placement;
+                stat.VpSum += entry.Score;
+                if (entry.Score > stat.BestVp) stat.BestVp = entry.Score;
+                if (finishedAt > stat.LastPlayedUtc) stat.LastPlayedUtc = finishedAt;
+                stat.RecalculateDerivedMetrics();
+            }
         }
     }
 
-    private static async Task<Dictionary<(bool IsBot, string PlayerKey), PlayerRankingStat>> LoadStatsForKeysAsync(
+    private static async Task<Dictionary<(bool IsBot, bool ExcludesForked, string PlayerKey), PlayerRankingStat>> LoadStatsForKeysAsync(
         ApplicationDbContext context,
-        IReadOnlyList<(bool IsBot, string PlayerKey)> keys,
+        IReadOnlyList<(bool IsBot, bool ExcludesForked, string PlayerKey)> keys,
         CancellationToken cancellationToken)
     {
-        var result = new Dictionary<(bool IsBot, string PlayerKey), PlayerRankingStat>();
+        var result = new Dictionary<(bool IsBot, bool ExcludesForked, string PlayerKey), PlayerRankingStat>();
         if (keys.Count == 0) return result;
 
-        var humanKeys = keys.Where(k => !k.IsBot).Select(k => k.PlayerKey).Distinct().ToList();
-        var botKeys = keys.Where(k => k.IsBot).Select(k => k.PlayerKey).Distinct().ToList();
-
-        if (humanKeys.Count > 0)
+        foreach (var group in keys.GroupBy(k => (k.IsBot, k.ExcludesForked)))
         {
-            var humans = await context.PlayerRankingStats
-                .Where(r => !r.IsBot && humanKeys.Contains(r.PlayerKey))
+            bool isBot = group.Key.IsBot;
+            bool excludesForked = group.Key.ExcludesForked;
+            var playerKeys = group.Select(k => k.PlayerKey).Distinct().ToList();
+            var rows = await context.PlayerRankingStats
+                .Where(r => r.IsBot == isBot && r.ExcludesForked == excludesForked && playerKeys.Contains(r.PlayerKey))
                 .ToListAsync(cancellationToken);
-            foreach (var row in humans) result[(false, row.PlayerKey)] = row;
-        }
-
-        if (botKeys.Count > 0)
-        {
-            var bots = await context.PlayerRankingStats
-                .Where(r => r.IsBot && botKeys.Contains(r.PlayerKey))
-                .ToListAsync(cancellationToken);
-            foreach (var row in bots) result[(true, row.PlayerKey)] = row;
+            foreach (var row in rows) result[(row.IsBot, row.ExcludesForked, row.PlayerKey)] = row;
         }
 
         return result;
@@ -571,6 +679,11 @@ public class RankingsService
         IQueryable<Player> playerQuery = stat.IsBot
             ? context.Players.AsNoTracking().Where(p => p.IsBot && p.BotType == stat.PlayerKey && p.GameId != excludedGameId && p.Game!.Status == GameStatus.Finished)
             : context.Players.AsNoTracking().Where(p => !p.IsBot && p.UserId == stat.PlayerKey && p.GameId != excludedGameId && p.Game!.Status == GameStatus.Finished);
+
+        if (stat.ExcludesForked)
+        {
+            playerQuery = playerQuery.Where(p => !p.Game!.IsForked);
+        }
 
         var remaining = await playerQuery
             .Select(p => new

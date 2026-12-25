@@ -20,6 +20,11 @@ public class PlayerRankingStat
 
     public bool IsBot { get; set; }
 
+    /// <summary>
+    /// False for aggregates across all finished games; true for aggregates excluding forked games.
+    /// </summary>
+    public bool ExcludesForked { get; set; }
+
     [Required]
     [MaxLength(GameConstants.MaxRankingDisplayNameLength)]
     public string DisplayName { get; set; } = string.Empty;

@@ -54,7 +54,7 @@
   <data name="Players_ControlledNations" xml:space="preserve"><value>Кантраляваныя нацыі</value></data>
   <data name="Players_Cash" xml:space="preserve"><value>Грошы</value></data>
   <data name="Players_VpTooltip" xml:space="preserve"><value>Цяперашнія пераможныя ачкі (грошы + вартасць інвестыцыяў × множнік)</value></data>
-  <data name="Players_Vp" xml:space="preserve"><value>{0} ПА</value></data>
+  <data name="Players_Vp" xml:space="preserve"><value>{0} VP</value></data>
   <data name="Players_RemoveBot" xml:space="preserve"><value>Выдаліць бота</value></data>
   <data name="Players_InvestorCard" xml:space="preserve"><value>КАРТА ІНВЕСТАРА</value></data>
   <data name="Players_Winner" xml:space="preserve"><value>ПЕРАМОЖЦА</value></data>
@@ -139,7 +139,7 @@
   <data name="GameOver_Player" xml:space="preserve"><value>Гулец</value></data>
   <data name="GameOver_Cash" xml:space="preserve"><value>Грошы</value></data>
   <data name="GameOver_BondValue" xml:space="preserve"><value>Вартасць інвестыцыяў</value></data>
-  <data name="GameOver_TotalVp" xml:space="preserve"><value>Усяго ПА</value></data>
+  <data name="GameOver_TotalVp" xml:space="preserve"><value>Усяго VP</value></data>
 
   <!-- Lobby placeholder board -->
   <data name="Placeholder_WaitingToStart" xml:space="preserve"><value>Чакаем пачатку гульні...</value></data>

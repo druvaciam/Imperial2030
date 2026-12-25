@@ -23,13 +23,15 @@ public class RankingsController : ControllerBase
 
     [HttpGet("summary")]
     [AllowAnonymous]
-    public async Task<ActionResult<RankingsSummaryDto>> GetSummary(CancellationToken cancellationToken = default)
+    public async Task<ActionResult<RankingsSummaryDto>> GetSummary(
+        [FromQuery] bool excludeForked = false,
+        CancellationToken cancellationToken = default)
     {
         var currentUserId = User.IsInRole(GameConstants.GuestRole)
             ? null
             : User.FindFirstValue(ClaimTypes.NameIdentifier);
 
-        var summary = await _rankingsService.GetSummaryAsync(_context, currentUserId, cancellationToken);
+        var summary = await _rankingsService.GetSummaryAsync(_context, currentUserId, excludeForked, cancellationToken);
         return Ok(summary);
     }
 
@@ -42,6 +44,7 @@ public class RankingsController : ControllerBase
         [FromQuery] string? sortBy = "rank",
         [FromQuery] string? sortDir = "asc",
         [FromQuery] string? search = null,
+        [FromQuery] bool excludeForked = false,
         CancellationToken cancellationToken = default)
     {
         bool isBot = string.Equals(tab, "bots", StringComparison.OrdinalIgnoreCase);
@@ -53,6 +56,7 @@ public class RankingsController : ControllerBase
             sortBy,
             sortDir,
             search,
+            excludeForked,
             cancellationToken);
         return Ok(slice);
     }

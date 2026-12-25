@@ -282,5 +282,171 @@ public class RankingsServiceTests
         var fullPlan = string.Join("\n", planLines);
         Assert.Contains("IX_PlayerRankingStats_Leaderboard", fullPlan);
         Assert.DoesNotContain("USE TEMP B-TREE FOR ORDER BY", fullPlan, StringComparison.OrdinalIgnoreCase);
+
+        // Also verify excludeForked: true hits IX_PlayerRankingStats_Leaderboard with no temp B-tree sort.
+        // Warm the non-forked summary cache first (mirroring the excludeForked: false assertion above).
+        var nonForkedSummary = await service.GetSummaryAsync(read, currentUserId: null, excludeForked: true);
+        Assert.Equal(1, nonForkedSummary.TotalRankedPlayers);
+
+        interceptor.Commands.Clear();
+        var nonForkedSlice = await service.GetSliceAsync(read, isBot: false, skip: 0, take: 25, sortBy: "rank", sortDir: "asc", excludeForked: true);
+        Assert.Equal(1, nonForkedSlice.TotalCount); // Only BackfillHero came from non-forked games (seeded stats had ExcludesForked=false)
+        var nonForkedCmd = Assert.Single(interceptor.Commands, c =>
+            c.Sql.Contains("ORDER BY", StringComparison.OrdinalIgnoreCase) &&
+            c.Sql.Contains("LIMIT", StringComparison.OrdinalIgnoreCase));
+        using var explainNonForked = conn.CreateCommand();
+        explainNonForked.CommandText = "EXPLAIN QUERY PLAN " + nonForkedCmd.Sql;
+        foreach (var (name, value) in nonForkedCmd.Parameters)
+        {
+            var p = explainNonForked.CreateParameter();
+            p.ParameterName = name;
+            p.Value = value ?? DBNull.Value;
+            explainNonForked.Parameters.Add(p);
+        }
+        var nonForkedPlanLines = new List<string>();
+        using (var reader = await explainNonForked.ExecuteReaderAsync())
+        {
+            while (await reader.ReadAsync()) nonForkedPlanLines.Add(reader.GetString(3));
+        }
+        var nonForkedPlan = string.Join("\n", nonForkedPlanLines);
+        Assert.Contains("IX_PlayerRankingStats_Leaderboard", nonForkedPlan);
+        Assert.DoesNotContain("USE TEMP B-TREE FOR ORDER BY", nonForkedPlan, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task ExcludeForkedGames_SeparatesStats_RevertsCleanly_RenamesBothPartitions_AndBackfillsLegacyDb()
+    {
+        using var conn = new SqliteConnection("Data Source=:memory:");
+        conn.Open();
+        var options = new DbContextOptionsBuilder<SqliteApplicationDbContext>()
+            .UseSqlite(conn)
+            .Options;
+
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var service = new RankingsService(cache);
+
+        var alice = new ApplicationUser { Id = "u-alice", UserName = "Alice", NormalizedUserName = "ALICE" };
+        var bob = new ApplicationUser { Id = "u-bob", UserName = "Bob", NormalizedUserName = "BOB" };
+        var forkOnlyUser = new ApplicationUser { Id = "u-forkonly", UserName = "ForkOnly", NormalizedUserName = "FORKONLY" };
+
+        Guid normalGameId = Guid.NewGuid();
+        Guid forkedGameId = Guid.NewGuid();
+
+        using (var db = new SqliteApplicationDbContext(options))
+        {
+            await db.Database.MigrateAsync();
+            db.Users.AddRange(alice, bob, forkOnlyUser);
+
+            // Normal finished game: Alice wins (50 VP), Bob 2nd (20 VP), RL-9 3rd (10 VP).
+            var normalGame = new Game
+            {
+                Id = normalGameId,
+                Name = "Normal Game",
+                Status = GameStatus.Finished,
+                IsForked = false,
+                FinishedAt = new DateTime(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc)
+            };
+            db.Games.Add(normalGame);
+            db.Players.AddRange(
+                new Player { Id = Guid.NewGuid(), GameId = normalGameId, UserId = alice.Id, IsBot = false, Cash = 50 },
+                new Player { Id = Guid.NewGuid(), GameId = normalGameId, UserId = bob.Id, IsBot = false, Cash = 20 },
+                new Player { Id = Guid.NewGuid(), GameId = normalGameId, IsBot = true, BotName = "RL-9", BotType = "RL-9", Cash = 10 }
+            );
+            db.NationStates.Add(new NationState { GameId = normalGameId, Nation = Nation.Russia, Power = 25 });
+
+            // Forked finished game: ForkOnly wins (120 VP), Bob 2nd (90 VP), Alice 3rd (15 VP), RL-9 4th (5 VP).
+            var forkedGame = new Game
+            {
+                Id = forkedGameId,
+                Name = "Forked Game",
+                Status = GameStatus.Finished,
+                IsForked = true,
+                FinishedAt = new DateTime(2026, 7, 2, 12, 0, 0, DateTimeKind.Utc)
+            };
+            db.Games.Add(forkedGame);
+            db.Players.AddRange(
+                new Player { Id = Guid.NewGuid(), GameId = forkedGameId, UserId = forkOnlyUser.Id, IsBot = false, Cash = 120 },
+                new Player { Id = Guid.NewGuid(), GameId = forkedGameId, UserId = bob.Id, IsBot = false, Cash = 90 },
+                new Player { Id = Guid.NewGuid(), GameId = forkedGameId, UserId = alice.Id, IsBot = false, Cash = 15 },
+                new Player { Id = Guid.NewGuid(), GameId = forkedGameId, IsBot = true, BotName = "RL-9", BotType = "RL-9", Cash = 5 }
+            );
+            db.NationStates.Add(new NationState { GameId = forkedGameId, Nation = Nation.China, Power = 25 });
+
+            await db.SaveChangesAsync();
+
+            await service.RecordFinishedGameAsync(db, normalGame);
+            await service.RecordFinishedGameAsync(db, forkedGame);
+
+            // 1. All games (excludeForked: false): 2 finished games, 3 players, ForkOnly #1 with 120 VP.
+            var allSummary = await service.GetSummaryAsync(db, currentUserId: forkOnlyUser.Id, excludeForked: false);
+            Assert.Equal(2, allSummary.TotalFinishedGames);
+            Assert.Equal(3, allSummary.TotalRankedPlayers);
+            Assert.Equal(1, allSummary.TotalRankedBots);
+            Assert.Equal("ForkOnly", allSummary.TopPlayerName);
+            Assert.Equal(120, allSummary.HighestSingleGameVp);
+            Assert.NotNull(allSummary.CurrentUserStanding);
+            Assert.Equal(1, allSummary.CurrentUserStanding!.Rank);
+
+            var allHumans = await service.GetSliceAsync(db, isBot: false, excludeForked: false);
+            Assert.Equal(3, allHumans.TotalCount);
+            Assert.Equal(2, allHumans.Items.Single(p => p.PlayerKey == bob.Id).GamesPlayed);
+            Assert.Equal(90, allHumans.Items.Single(p => p.PlayerKey == bob.Id).BestVp);
+
+            var allBots = await service.GetSliceAsync(db, isBot: true, excludeForked: false);
+            Assert.Equal(2, Assert.Single(allBots.Items).GamesPlayed);
+
+            // 2. Non-forked only (excludeForked: true): 1 finished game, 2 players (ForkOnly absent), Alice #1 with 50 VP.
+            var nonForkedSummary = await service.GetSummaryAsync(db, currentUserId: forkOnlyUser.Id, excludeForked: true);
+            Assert.Equal(1, nonForkedSummary.TotalFinishedGames);
+            Assert.Equal(2, nonForkedSummary.TotalRankedPlayers);
+            Assert.Equal(1, nonForkedSummary.TotalRankedBots);
+            Assert.Equal("Alice", nonForkedSummary.TopPlayerName);
+            Assert.Equal(50, nonForkedSummary.HighestSingleGameVp);
+            Assert.Null(nonForkedSummary.CurrentUserStanding);
+
+            var nonForkedHumans = await service.GetSliceAsync(db, isBot: false, excludeForked: true);
+            Assert.Equal(2, nonForkedHumans.TotalCount);
+            Assert.DoesNotContain(nonForkedHumans.Items, p => p.PlayerKey == forkOnlyUser.Id);
+            Assert.Equal(1, nonForkedHumans.Items.Single(p => p.PlayerKey == bob.Id).GamesPlayed);
+            Assert.Equal(20, nonForkedHumans.Items.Single(p => p.PlayerKey == bob.Id).BestVp);
+
+            var nonForkedBots = await service.GetSliceAsync(db, isBot: true, excludeForked: true);
+            Assert.Equal(1, Assert.Single(nonForkedBots.Items).GamesPlayed);
+
+            // 3. Rename updates both partitions.
+            await service.UpdatePlayerDisplayNameAsync(db, alice.Id, "AliceV2");
+            Assert.Equal("AliceV2", (await service.GetSliceAsync(db, isBot: false, excludeForked: false)).Items.Single(p => p.PlayerKey == alice.Id).DisplayName);
+            Assert.Equal("AliceV2", (await service.GetSliceAsync(db, isBot: false, excludeForked: true)).Items.Single(p => p.PlayerKey == alice.Id).DisplayName);
+
+            // 4. Deleting the forked game removes ForkOnly from all-games and reverts Bob's all-games BestVp back to 20, leaving non-forked untouched.
+            await service.RevertDeletedGameAsync(db, forkedGame);
+            db.Games.Remove(forkedGame);
+            await db.SaveChangesAsync();
+
+            var allAfterDelete = await service.GetSliceAsync(db, isBot: false, excludeForked: false);
+            Assert.Equal(2, allAfterDelete.TotalCount);
+            Assert.DoesNotContain(allAfterDelete.Items, p => p.PlayerKey == forkOnlyUser.Id);
+            Assert.Equal(20, allAfterDelete.Items.Single(p => p.PlayerKey == bob.Id).BestVp);
+
+            var nonForkedAfterDelete = await service.GetSliceAsync(db, isBot: false, excludeForked: true);
+            Assert.Equal(2, nonForkedAfterDelete.TotalCount);
+            Assert.Equal(1, nonForkedAfterDelete.Items.Single(p => p.PlayerKey == alice.Id).GamesPlayed);
+
+            // 5. Simulate legacy upgrade where only ExcludesForked=false rows exist from already-processed non-forked games.
+            var nonForkedRows = await db.PlayerRankingStats.Where(r => r.ExcludesForked).ToListAsync();
+            db.PlayerRankingStats.RemoveRange(nonForkedRows);
+            await db.SaveChangesAsync();
+            service.InvalidateCache();
+
+            Assert.Empty((await service.GetSliceAsync(db, isBot: false, excludeForked: true)).Items);
+
+            await service.BackfillUnprocessedGamesAsync(db, NullLogger.Instance, batchSize: 1);
+
+            var upgradedNonForked = await service.GetSliceAsync(db, isBot: false, excludeForked: true);
+            Assert.Equal(2, upgradedNonForked.TotalCount);
+            Assert.Equal("AliceV2", upgradedNonForked.Items[0].DisplayName);
+            Assert.Equal(1, upgradedNonForked.Items[0].Wins);
+            Assert.Equal(50, upgradedNonForked.Items[0].BestVp);
+        }
     }
 }

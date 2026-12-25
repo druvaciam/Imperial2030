@@ -151,6 +151,16 @@
                 </div>
 
                 <div class="d-flex align-items-center gap-3 flex-wrap">
+                    <div class="form-check form-check-inline mb-0">
+                        <input class="form-check-input"
+                               type="checkbox"
+                               id="excludeForkedGames"
+                               checked="@excludeForked"
+                               @onchange="OnExcludeForkedChangedAsync" />
+                        <label class="form-check-label text-white-50 small" for="excludeForkedGames" style="cursor: pointer;">
+                            @L["ExcludeForkedGames"]
+                        </label>
+                    </div>
                     @if (visibleTotalCount.HasValue)
                     {
                         <span class="text-white-50 small">@L["ShowingTotal", visibleTotalCount.Value.ToString("N0")]</span>
@@ -388,6 +398,7 @@
 
     private string activeTab = TabPlayers;
     private string searchText = string.Empty;
+    private bool excludeForked = false;
     private string sortColumn = "rank";
     private bool sortAscending = true;
     private int? visibleTotalCount;
@@ -414,7 +425,10 @@
         loadFailed = false;
         try
         {
-            summary = await Http.GetFromJsonAsync<RankingsSummaryDto>("api/rankings/summary");
+            var summaryUrl = excludeForked
+                ? "api/rankings/summary?excludeForked=true"
+                : "api/rankings/summary";
+            summary = await Http.GetFromJsonAsync<RankingsSummaryDto>(summaryUrl);
         }
         catch
         {
@@ -439,7 +453,7 @@
     {
         int take = Math.Clamp(request.Count, 1, GameConstants.MaxRankingsSliceSize);
         var sortDir = sortAscending ? "asc" : "desc";
-        var url = $"api/rankings/items?tab={activeTab}&skip={request.StartIndex}&take={take}&sortBy={sortColumn}&sortDir={sortDir}";
+        var url = $"api/rankings/items?tab={activeTab}&skip={request.StartIndex}&take={take}&sortBy={sortColumn}&sortDir={sortDir}&excludeForked={(excludeForked ? "true" : "false")}";
         var trimmed = searchText.Trim();
         if (!string.IsNullOrEmpty(trimmed))
         {
@@ -481,6 +495,15 @@
         {
             await virtualizeRef.RefreshDataAsync();
         }
+    }
+
+    private async Task OnExcludeForkedChangedAsync(ChangeEventArgs e)
+    {
+        bool next = e.Value is bool b && b;
+        if (excludeForked == next) return;
+        excludeForked = next;
+        visibleTotalCount = null;
+        await RefreshAllAsync();
     }
 
     private async Task SortByAsync(string col)
