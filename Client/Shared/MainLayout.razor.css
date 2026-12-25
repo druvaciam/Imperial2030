@@ -140,6 +140,11 @@ main {
     .top-row.auth > .top-bar-info:empty {
         display: none !important;
     }
+
+    article.content {
+        padding-left: 0.5rem !important;
+        padding-right: 0.5rem !important;
+    }
 }
 
 @media (min-width: 1400px) {

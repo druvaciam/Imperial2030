@@ -32,6 +32,7 @@
   <data name="Tab_Bots" xml:space="preserve"><value>Боты ({0})</value></data>
   <data name="ShowingTotal" xml:space="preserve"><value>Усяго: {0}</value></data>
   <data name="ExcludeForkedGames" xml:space="preserve"><value>Выключыць форк-гульні</value></data>
+  <data name="SortBy" xml:space="preserve"><value>Сартаванне</value></data>
   <data name="SearchPlaceholder" xml:space="preserve"><value>Фільтр па імені...</value></data>
   <data name="NoRankingsYet" xml:space="preserve"><value>У гэтай катэгорыі яшчэ няма завершаных гульняў.</value></data>
   <data name="NoSearchMatches" xml:space="preserve"><value>Няма гульцоў, якія адпавядаюць пошуку.</value></data>
