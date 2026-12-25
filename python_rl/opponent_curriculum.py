@@ -33,8 +33,8 @@ _NEWEST_RL_SEATS = (6, 4, 2)
 # fraction of episodes forces the policy to self-fund Tax/Investor when opponents don't.
 DEFAULT_HEURISTIC_TABLE_PROBABILITY = 0.20
 _HEURISTIC_TABLE_SEAT_WEIGHTS = {"Default": 2}
-# Retired generation numbers with no shipped ONNX model in Server/ (gen 1 = legacy plain "RL", gen 7).
-_RETIRED_GENERATIONS = frozenset({1, 7})
+# Retired generation numbers with no shipped ONNX model in Server/ (gen 1 = legacy plain "RL", gens 2, 3, 7).
+_RETIRED_GENERATIONS = frozenset({1, 2, 3, 7})
 
 
 def choose_episode_opponents(
