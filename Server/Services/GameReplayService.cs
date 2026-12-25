@@ -257,7 +257,7 @@ public class GameReplayService
     /// player, not yet exposed as a UI/bot decision) auto-resolve pick arbitrarily among several candidates.
     /// This only ever affects replay: live play never has this lookahead available or needed.
     /// </summary>
-    private static (Nation DefenderNation, UnitType? DefenderUnitType)? FindAutoResolvedBattleTarget(
+    private static (Nation DefenderNation, UnitType? DefenderUnitType, bool? DefenderIsHostile)? FindAutoResolvedBattleTarget(
         IReadOnlyList<GameActionDto> actions, int currentIndex, string destinationTerritoryId, Nation moverNation)
     {
         if (currentIndex + 1 >= actions.Count) return null;
@@ -265,7 +265,7 @@ public class GameReplayService
         if (next.ActionType != "Battle") return null;
         var bm = TryDeserialize<ActionMetadata>(next.Metadata);
         if (bm == null || bm.TerritoryId != destinationTerritoryId || bm.AggressorNation != moverNation || !bm.DefenderNation.HasValue) return null;
-        return (bm.DefenderNation.Value, bm.DefenderUnitType);
+        return (bm.DefenderNation.Value, bm.DefenderUnitType, bm.DefenderIsHostile);
     }
 
     public async Task<GameReplayResult> ReplayActionsAsync(
@@ -447,7 +447,7 @@ public class GameReplayService
                                 var armyMove = ManeuverEngine.MoveArmy(context, armyGame, armyUnit.Id, armyMeta.ToTerritoryId, armyMeta.IsHostileMove ?? false,
                                     // Replay the journey the army actually made, not one the engine picks now.
                                     ResolveLoggedConvoyFleets(context, replayGameId, action.Nation!.Value, armyMeta.RouteVia),
-                                    armyBattleTarget?.DefenderNation, armyBattleTarget?.DefenderUnitType);
+                                    armyBattleTarget?.DefenderNation, armyBattleTarget?.DefenderUnitType, armyBattleTarget?.DefenderIsHostile);
                                 if (armyMove.Ok && !armyMove.BattlePending && !armyMove.Stayed) ManeuverEngine.TryAutoAdvanceManeuver(context, armyGame, armyGame.CurrentTurnNation);
                                 context.SaveChanges();
                                 RecordMoveCombatDestructions(context, replayGameId, unitsBeforeArmyMove, armyMeta.ToTerritoryId, destroyedByCurrentMove);
@@ -540,7 +540,7 @@ public class GameReplayService
                                 var fleetBattleTarget = FindAutoResolvedBattleTarget(actions, i, fleetMeta.ToTerritoryId, action.Nation!.Value);
                                 var fleetGame = await LoadGame(context, replayGameId);
                                 var fleetMove = ManeuverEngine.MoveFleet(context, fleetGame, fleetUnit.Id, fleetMeta.ToTerritoryId, fleetMeta.IsHostileMove ?? false,
-                                    fleetBattleTarget?.DefenderNation, fleetBattleTarget?.DefenderUnitType);
+                                    fleetBattleTarget?.DefenderNation, fleetBattleTarget?.DefenderUnitType, fleetBattleTarget?.DefenderIsHostile);
                                 if (fleetMove.Ok && !fleetMove.BattlePending && !fleetMove.Stayed) ManeuverEngine.TryAutoAdvanceManeuver(context, fleetGame, fleetGame.CurrentTurnNation);
                                 context.SaveChanges();
                                 RecordMoveCombatDestructions(context, replayGameId, unitsBeforeFleetMove, fleetMeta.ToTerritoryId, destroyedByCurrentMove);
@@ -680,7 +680,11 @@ public class GameReplayService
                                 : context.Units.FirstOrDefault(u => u.GameId == replayGameId && u.TerritoryId == bMeta.TerritoryId && u.Nation == bMeta.AggressorNation.Value && (!bMeta.UnitType.HasValue || u.UnitType == bMeta.UnitType.Value) && u.HasMoved)
                                 ?? context.Units.FirstOrDefault(u => u.GameId == replayGameId && u.TerritoryId == bMeta.TerritoryId && u.Nation == bMeta.AggressorNation.Value && (!bMeta.UnitType.HasValue || u.UnitType == bMeta.UnitType.Value));
                             var defUnit = defenderAlreadyDestroyed ? null
-                                : context.Units.FirstOrDefault(u => u.GameId == replayGameId && u.TerritoryId == bMeta.TerritoryId && u.Nation == bMeta.DefenderNation.Value && (!bMeta.DefenderUnitType.HasValue || u.UnitType == bMeta.DefenderUnitType.Value) && !u.HasMoved)
+                                : (bMeta.DefenderIsHostile.HasValue
+                                    ? context.Units.FirstOrDefault(u => u.GameId == replayGameId && u.TerritoryId == bMeta.TerritoryId && u.Nation == bMeta.DefenderNation.Value && (!bMeta.DefenderUnitType.HasValue || u.UnitType == bMeta.DefenderUnitType.Value) && u.IsHostile == bMeta.DefenderIsHostile.Value && !u.HasMoved)
+                                      ?? context.Units.FirstOrDefault(u => u.GameId == replayGameId && u.TerritoryId == bMeta.TerritoryId && u.Nation == bMeta.DefenderNation.Value && (!bMeta.DefenderUnitType.HasValue || u.UnitType == bMeta.DefenderUnitType.Value) && u.IsHostile == bMeta.DefenderIsHostile.Value)
+                                    : null)
+                                ?? context.Units.FirstOrDefault(u => u.GameId == replayGameId && u.TerritoryId == bMeta.TerritoryId && u.Nation == bMeta.DefenderNation.Value && (!bMeta.DefenderUnitType.HasValue || u.UnitType == bMeta.DefenderUnitType.Value) && !u.HasMoved)
                                 ?? context.Units.FirstOrDefault(u => u.GameId == replayGameId && u.TerritoryId == bMeta.TerritoryId && u.Nation == bMeta.DefenderNation.Value && (!bMeta.DefenderUnitType.HasValue || u.UnitType == bMeta.DefenderUnitType.Value));
                             // Each side is removed independently: if only one side was already resolved above,
                             // its still-present counterpart must still be removed, not left stranded on the board.
@@ -698,7 +702,7 @@ public class GameReplayService
                                 // at all (a later replay of THAT game's log has to reconstruct these
                                 // destructions from somewhere). Logged before the save, as ToggleHostility is.
                                 var battleGame = context.Games.First(g => g.Id == replayGameId);
-                                GameLogger.LogBattleDestruction(context, battleGame, bMeta.UnitType ?? UnitType.Army, bMeta.DefenderNation.Value, bMeta.DefenderUnitType ?? UnitType.Army, bMeta.TerritoryId, bMeta.AggressorNation.Value, action.PlayerName);
+                                GameLogger.LogBattleDestruction(context, battleGame, bMeta.UnitType ?? UnitType.Army, bMeta.DefenderNation.Value, bMeta.DefenderUnitType ?? UnitType.Army, bMeta.TerritoryId, bMeta.AggressorNation.Value, action.PlayerName, defUnit?.IsHostile ?? bMeta.DefenderIsHostile);
                                 context.SaveChanges();
                             }
                             result = EngineResult.Success;

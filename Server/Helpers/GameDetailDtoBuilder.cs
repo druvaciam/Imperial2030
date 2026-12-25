@@ -39,6 +39,7 @@ public static class GameDetailDtoBuilder
             JoinCode = userId != null && orderedPlayers.Any(p => !p.IsBot && p.UserId == userId && p.IsHost) ? game.JoinCode : null,
             CurrentTurnNation = game.CurrentTurnNation,
             PlayerCount = orderedPlayers.Count,
+            MaxPlayers = game.MaxPlayers,
             // Seating order (Player.Id, as everywhere else). EF returns a collection in no fixed order and
             // the replay's in-memory copy changes it between polls; a roster that reshuffles under a
             // <select> leaves the browser showing one player's name for another's assets.

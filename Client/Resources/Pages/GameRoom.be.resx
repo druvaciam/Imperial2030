@@ -68,7 +68,7 @@
   <data name="Investor_AvailableBonds" xml:space="preserve"><value>Даступныя аблігацыі</value></data>
   <data name="Investor_BondInterest" xml:space="preserve"><value>{0} M адс.</value></data>
   <data name="Investor_BondCost" xml:space="preserve"><value>{0} M</value></data>
-  <data name="Investor_Upgrade" xml:space="preserve"><value>Палепшыць з {0} M (даплата {1} M)</value></data>
+  <data name="Investor_Upgrade" xml:space="preserve"><value>Абмяняць {0} M (даплата {1} M)</value></data>
   <data name="Investor_WaitingAction" xml:space="preserve"><value>Чакаем дзеяння Інвестара...</value></data>
   <data name="Investor_CurrentActor" xml:space="preserve"><value>Цяперашні гулец: {0}</value></data>
 
@@ -195,9 +195,9 @@
   <data name="Toast_InvestmentBought" xml:space="preserve"><value>{0} купіў аблігацыю {1} на {2}M</value></data>
   <data name="Toast_InvestmentBoughtTookControl" xml:space="preserve"><value>{0} купіў аблігацыю {1} на {2}M і ўзяў кантроль над {1}</value></data>
   <data name="Toast_InvestmentBoughtTookControlFrom" xml:space="preserve"><value>{0} купіў аблігацыю {1} на {2}M і адабраў кантроль над {1} у {3}</value></data>
-  <data name="Toast_InvestmentUpgraded" xml:space="preserve"><value>{0} палепшыў аблігацыю {1} з {2}M да {3}M</value></data>
-  <data name="Toast_InvestmentUpgradedTookControl" xml:space="preserve"><value>{0} палепшыў аблігацыю {1} з {2}M да {3}M і ўзяў кантроль над {1}</value></data>
-  <data name="Toast_InvestmentUpgradedTookControlFrom" xml:space="preserve"><value>{0} палепшыў аблігацыю {1} з {2}M да {3}M і адабраў кантроль над {1} у {4}</value></data>
+  <data name="Toast_InvestmentUpgraded" xml:space="preserve"><value>{0} абмяняў аблігацыю {1} {2}M на {3}M</value></data>
+  <data name="Toast_InvestmentUpgradedTookControl" xml:space="preserve"><value>{0} абмяняў аблігацыю {1} {2}M на {3}M і ўзяў кантроль над {1}</value></data>
+  <data name="Toast_InvestmentUpgradedTookControlFrom" xml:space="preserve"><value>{0} абмяняў аблігацыю {1} {2}M на {3}M і адабраў кантроль над {1} у {4}</value></data>
   <data name="Toast_SwissForcedStop" xml:space="preserve"><value>{0} прымусіў {1} спыніцца на Інвестары.</value></data>
   <data name="Toast_SwissPassed" xml:space="preserve"><value>{0} не стаў прымушаць {1} спыняцца.</value></data>
   <data name="Toast_GamePaused" xml:space="preserve"><value>Гульня прыпынена.</value></data>

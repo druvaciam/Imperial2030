@@ -51,7 +51,7 @@
   <data name="Investor_Heading" xml:space="preserve"><value>Адсоткі і пастка ў іх</value></data>
   <data name="Investor_Body" xml:space="preserve"><value>Калі нацыя спыняецца на Інвестары, яе казна выплачвае адсоткі ўсім трымальнікам аблігацыяў. Першымі адсоткі атрымліваюць іншыя гульцы. Калі казны не хапае, урад самой нацыі цалкам губляе свае адсоткі і мусіць пакрыць нястачу з уласных грошай.</value></data>
   <data name="Investor_Emphasis" xml:space="preserve"><value>Таму пустая казна нацыі дорага абыходзіцца асабіста вам, а не нацыі.</value></data>
-  <data name="Investor_Card" xml:space="preserve"><value>Трымальнік карты інвестара атрымлівае 2M з банка і можа купіць адну аблігацыю або палепшыць наяўную, даплаціўшы розніцу. Потым карта пераходзіць налева.</value></data>
+  <data name="Investor_Card" xml:space="preserve"><value>Трымальнік карты інвестара атрымлівае 2M з банка і можа купіць адну аблігацыю або абмяняць наяўную на большую, даплаціўшы розніцу. Потым карта пераходзіць налева.</value></data>
 
   <!-- Swiss Bank -->
   <data name="Swiss_Heading" xml:space="preserve"><value>Швейцарскі банк</value></data>

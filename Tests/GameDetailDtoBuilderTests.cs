@@ -29,4 +29,33 @@ public class GameDetailDtoBuilderTests
 
         Assert.Equal(ids.OrderBy(x => x), dto.Players.Select(p => p.Id));
     }
+
+    [Fact]
+    public void Build_CopiesMaxPlayersFromGame()
+    {
+        var game = new Game
+        {
+            Id = Guid.NewGuid(),
+            Name = "FivePlayerLobby",
+            Status = GameStatus.Lobby,
+            MaxPlayers = 5
+        };
+
+        for (int i = 0; i < 5; i++)
+        {
+            game.Players.Add(new Player
+            {
+                Id = Guid.NewGuid(),
+                GameId = game.Id,
+                IsBot = true,
+                BotName = $"Bot {i + 1}"
+            });
+        }
+
+        var dto = GameDetailDtoBuilder.Build(game, null, null, null);
+
+        Assert.Equal(5, dto.MaxPlayers);
+        Assert.Equal(5, dto.PlayerCount);
+        Assert.True(dto.IsFull);
+    }
 }

@@ -14,8 +14,8 @@
 
 <PageTitle>@L["Title"] - Imperial 2030</PageTitle>
 
-<div class="account-page container py-4">
-    <header class="mb-4 d-flex align-items-center justify-content-between flex-wrap gap-2">
+<div class="account-page container py-3">
+    <header class="mb-3 d-flex align-items-center justify-content-between flex-wrap gap-2">
         <div>
             <h1 class="display-6 text-white fw-bold mb-1">@L["Title"]</h1>
             <p class="text-white-50 mb-0">@L["Subtitle"]</p>
@@ -48,140 +48,146 @@
     }
     else
     {
-        <section class="account-panel mb-4">
-            <h2 class="account-heading">@L["Profile_Heading"]</h2>
+        <div class="row g-3 align-items-start">
+            <div class="col-12 col-lg-6 d-flex flex-column gap-3">
+                <section class="account-panel">
+                    <h2 class="account-heading">@L["Profile_Heading"]</h2>
 
-            @if (!string.IsNullOrEmpty(nameSuccess))
-            {
-                <div class="alert alert-success py-2" role="alert">@nameSuccess</div>
-            }
-            @if (!string.IsNullOrEmpty(nameError))
-            {
-                <div class="alert alert-danger py-2" role="alert">@nameError</div>
-            }
+                    @if (!string.IsNullOrEmpty(nameSuccess))
+                    {
+                        <div class="alert alert-success py-2" role="alert">@nameSuccess</div>
+                    }
+                    @if (!string.IsNullOrEmpty(nameError))
+                    {
+                        <div class="alert alert-danger py-2" role="alert">@nameError</div>
+                    }
 
-            <div class="mb-3">
-                <label class="form-label text-white-50 small text-uppercase">@L["Email_Label"]</label>
-                <input type="text" class="form-control bg-dark text-white-50 border-secondary" value="@accountInfo.Email" readonly />
+                    <div class="mb-3">
+                        <label class="form-label text-white-50 small text-uppercase">@L["Email_Label"]</label>
+                        <input type="text" class="form-control bg-dark text-white-50 border-secondary" value="@accountInfo.Email" readonly />
+                    </div>
+
+                    <EditForm Model="nameModel" OnValidSubmit="HandleUpdateUserName">
+                        <DataAnnotationsValidator />
+                        <ValidationSummary class="text-danger small" />
+
+                        <div class="mb-2">
+                            <label for="accountUserName" class="form-label text-white-50 small text-uppercase">@L["UserName_Label"]</label>
+                            <InputText id="accountUserName" class="form-control bg-dark text-white border-secondary" @bind-Value="nameModel.UserName" maxlength="@GameConstants.MaxUserNameLength" />
+                            <div class="form-text text-white-50">@L["UserName_Help"]</div>
+                        </div>
+
+                        <button type="submit" class="btn btn-primary mt-2" disabled="@isSavingName">
+                            @(isSavingName ? Shared["Common_Loading"] : L["SaveName_Button"])
+                        </button>
+                    </EditForm>
+                </section>
+
+                @if (accountInfo.GoogleLoginEnabled || accountInfo.HasGoogleLinked)
+                {
+                    <section class="account-panel">
+                        <h2 class="account-heading">@L["Google_Heading"]</h2>
+
+                        @if (!string.IsNullOrEmpty(googleSuccess))
+                        {
+                            <div class="alert alert-success py-2" role="alert">@googleSuccess</div>
+                        }
+                        @if (!string.IsNullOrEmpty(googleError))
+                        {
+                            <div class="alert alert-danger py-2" role="alert">@googleError</div>
+                        }
+
+                        @if (accountInfo.HasGoogleLinked)
+                        {
+                            <div class="d-flex align-items-center justify-content-between flex-wrap gap-3">
+                                <div>
+                                    <span class="badge bg-success me-2">@L["Google_LinkedBadge"]</span>
+                                    <span class="text-white-50 small">@L["Google_LinkedDescription"]</span>
+                                </div>
+                                <button type="button"
+                                        class="btn btn-outline-danger btn-sm"
+                                        disabled="@(isUpdatingGoogle || !accountInfo.HasPassword)"
+                                        title="@(!accountInfo.HasPassword ? L["Google_UnlinkNeedsPassword"] : "")"
+                                        @onclick="HandleUnlinkGoogle">
+                                    @L["Google_UnlinkButton"]
+                                </button>
+                            </div>
+                            @if (!accountInfo.HasPassword)
+                            {
+                                <div class="form-text text-warning mt-2">@L["Google_UnlinkNeedsPassword"]</div>
+                            }
+                        }
+                        else if (accountInfo.GoogleLoginEnabled)
+                        {
+                            <p class="text-white-50 small mb-3">@L["Google_NotLinkedDescription"]</p>
+                            <div id="@GoogleLinkButtonContainerId" class="google-btn-slot"></div>
+                        }
+                    </section>
+                }
             </div>
 
-            <EditForm Model="nameModel" OnValidSubmit="HandleUpdateUserName">
-                <DataAnnotationsValidator />
-                <ValidationSummary class="text-danger small" />
+            <div class="col-12 col-lg-6">
+                <section class="account-panel">
+                    <h2 class="account-heading">@(accountInfo.HasPassword ? L["Password_ChangeHeading"] : L["Password_SetHeading"])</h2>
 
-                <div class="mb-2">
-                    <label for="accountUserName" class="form-label text-white-50 small text-uppercase">@L["UserName_Label"]</label>
-                    <InputText id="accountUserName" class="form-control bg-dark text-white border-secondary" @bind-Value="nameModel.UserName" maxlength="@GameConstants.MaxUserNameLength" />
-                    <div class="form-text text-white-50">@L["UserName_Help"]</div>
-                </div>
-
-                <button type="submit" class="btn btn-primary mt-2" disabled="@isSavingName">
-                    @(isSavingName ? Shared["Common_Loading"] : L["SaveName_Button"])
-                </button>
-            </EditForm>
-        </section>
-
-        <section class="account-panel mb-4">
-            <h2 class="account-heading">@(accountInfo.HasPassword ? L["Password_ChangeHeading"] : L["Password_SetHeading"])</h2>
-
-            @if (!accountInfo.HasPassword)
-            {
-                <p class="text-white-50 small mb-3">@L["Password_SetHelp"]</p>
-            }
-
-            @if (!string.IsNullOrEmpty(passwordSuccess))
-            {
-                <div class="alert alert-success py-2" role="alert">@passwordSuccess</div>
-            }
-            @if (!string.IsNullOrEmpty(passwordError))
-            {
-                <div class="alert alert-danger py-2" role="alert">@passwordError</div>
-            }
-
-            <EditForm Model="passwordModel" OnValidSubmit="HandleChangePassword">
-                <DataAnnotationsValidator />
-                <ValidationSummary class="text-danger small" />
-
-                @if (accountInfo.HasPassword)
-                {
-                    <div class="mb-3">
-                        <label for="currentPassword" class="form-label text-white-50 small text-uppercase">@L["Password_Current"]</label>
-                        <InputText id="currentPassword" type="password" class="form-control bg-dark text-white border-secondary" @bind-Value="passwordModel.CurrentPassword" />
-                    </div>
-                }
-
-                <div class="mb-3">
-                    <label for="newPassword" class="form-label text-white-50 small text-uppercase">@L["Password_New"]</label>
-                    <InputText id="newPassword" type="password" class="form-control bg-dark text-white border-secondary" @bind-Value="passwordModel.NewPassword" />
-                </div>
-
-                <div class="mb-3">
-                    <label for="confirmNewPassword" class="form-label text-white-50 small text-uppercase">@L["Password_Confirm"]</label>
-                    <InputText id="confirmNewPassword" type="password" class="form-control bg-dark text-white border-secondary" @bind-Value="passwordModel.ConfirmNewPassword" />
-                </div>
-
-                <button type="submit" class="btn btn-warning text-dark fw-semibold" disabled="@isSavingPassword">
-                    @(isSavingPassword
-                        ? Shared["Common_Loading"]
-                        : accountInfo.HasPassword ? L["Password_ChangeButton"] : L["Password_SetButton"])
-                </button>
-            </EditForm>
-        </section>
-
-        @if (accountInfo.GoogleLoginEnabled || accountInfo.HasGoogleLinked)
-        {
-            <section class="account-panel mb-4">
-                <h2 class="account-heading">@L["Google_Heading"]</h2>
-
-                @if (!string.IsNullOrEmpty(googleSuccess))
-                {
-                    <div class="alert alert-success py-2" role="alert">@googleSuccess</div>
-                }
-                @if (!string.IsNullOrEmpty(googleError))
-                {
-                    <div class="alert alert-danger py-2" role="alert">@googleError</div>
-                }
-
-                @if (accountInfo.HasGoogleLinked)
-                {
-                    <div class="d-flex align-items-center justify-content-between flex-wrap gap-3">
-                        <div>
-                            <span class="badge bg-success me-2">@L["Google_LinkedBadge"]</span>
-                            <span class="text-white-50 small">@L["Google_LinkedDescription"]</span>
-                        </div>
-                        <button type="button"
-                                class="btn btn-outline-danger btn-sm"
-                                disabled="@(isUpdatingGoogle || !accountInfo.HasPassword)"
-                                title="@(!accountInfo.HasPassword ? L["Google_UnlinkNeedsPassword"] : "")"
-                                @onclick="HandleUnlinkGoogle">
-                            @L["Google_UnlinkButton"]
-                        </button>
-                    </div>
                     @if (!accountInfo.HasPassword)
                     {
-                        <div class="form-text text-warning mt-2">@L["Google_UnlinkNeedsPassword"]</div>
+                        <p class="text-white-50 small mb-3">@L["Password_SetHelp"]</p>
                     }
-                }
-                else if (accountInfo.GoogleLoginEnabled)
-                {
-                    <p class="text-white-50 small mb-3">@L["Google_NotLinkedDescription"]</p>
-                    <div id="@GoogleLinkButtonContainerId" class="google-btn-slot"></div>
-                }
-            </section>
-        }
+
+                    @if (!string.IsNullOrEmpty(passwordSuccess))
+                    {
+                        <div class="alert alert-success py-2" role="alert">@passwordSuccess</div>
+                    }
+                    @if (!string.IsNullOrEmpty(passwordError))
+                    {
+                        <div class="alert alert-danger py-2" role="alert">@passwordError</div>
+                    }
+
+                    <EditForm Model="passwordModel" OnValidSubmit="HandleChangePassword">
+                        <DataAnnotationsValidator />
+                        <ValidationSummary class="text-danger small" />
+
+                        @if (accountInfo.HasPassword)
+                        {
+                            <div class="mb-3">
+                                <label for="currentPassword" class="form-label text-white-50 small text-uppercase">@L["Password_Current"]</label>
+                                <InputText id="currentPassword" type="password" class="form-control bg-dark text-white border-secondary" @bind-Value="passwordModel.CurrentPassword" />
+                            </div>
+                        }
+
+                        <div class="mb-3">
+                            <label for="newPassword" class="form-label text-white-50 small text-uppercase">@L["Password_New"]</label>
+                            <InputText id="newPassword" type="password" class="form-control bg-dark text-white border-secondary" @bind-Value="passwordModel.NewPassword" />
+                        </div>
+
+                        <div class="mb-3">
+                            <label for="confirmNewPassword" class="form-label text-white-50 small text-uppercase">@L["Password_Confirm"]</label>
+                            <InputText id="confirmNewPassword" type="password" class="form-control bg-dark text-white border-secondary" @bind-Value="passwordModel.ConfirmNewPassword" />
+                        </div>
+
+                        <button type="submit" class="btn btn-warning text-dark fw-semibold" disabled="@isSavingPassword">
+                            @(isSavingPassword
+                                ? Shared["Common_Loading"]
+                                : accountInfo.HasPassword ? L["Password_ChangeButton"] : L["Password_SetButton"])
+                        </button>
+                    </EditForm>
+                </section>
+            </div>
+        </div>
     }
 </div>
 
 <style>
     .account-page {
-        max-width: 720px;
+        max-width: 1080px;
     }
 
     .account-panel {
         background-color: #2c3e50;
         border: 1px solid rgba(255, 255, 255, 0.08);
         border-radius: 10px;
-        padding: 1.5rem 1.75rem;
+        padding: 1.25rem 1.5rem;
         color: #ecf0f1;
     }
 

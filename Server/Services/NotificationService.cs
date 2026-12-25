@@ -1,4 +1,5 @@
 using System;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Threading.Tasks;
@@ -29,24 +30,103 @@ namespace Imperial2030.Server.Services
 
     public class NotificationService : INotificationService
     {
+        private const string FunctionUrlConfigKey = "AzureFunctionNotificationUrl";
+        private const string FunctionKeyConfigKey = "AzureFunctionNotificationKey";
+        private const string FunctionKeyHeader = "x-functions-key";
+        private static readonly TimeSpan[] DefaultRetryDelays =
+        {
+            TimeSpan.FromSeconds(2),
+            TimeSpan.FromSeconds(5)
+        };
+
         private readonly HttpClient _httpClient;
         private readonly IConfiguration _configuration;
         private readonly ILogger<NotificationService> _logger;
         private readonly IServiceScopeFactory _scopeFactory;
+        private readonly IReadOnlyList<TimeSpan> _retryDelays;
 
         public NotificationService(HttpClient httpClient, IConfiguration configuration, ILogger<NotificationService> logger, IServiceScopeFactory scopeFactory)
+            : this(httpClient, configuration, logger, scopeFactory, DefaultRetryDelays)
+        {
+        }
+
+        internal NotificationService(HttpClient httpClient, IConfiguration configuration, ILogger<NotificationService> logger, IServiceScopeFactory scopeFactory, IReadOnlyList<TimeSpan> retryDelays)
         {
             _httpClient = httpClient;
             _configuration = configuration;
             _logger = logger;
             _scopeFactory = scopeFactory;
+            _retryDelays = retryDelays;
+        }
+
+        private static bool IsTransientStatusCode(HttpStatusCode statusCode) =>
+            statusCode is HttpStatusCode.RequestTimeout
+                or HttpStatusCode.BadGateway
+                or HttpStatusCode.ServiceUnavailable
+                or HttpStatusCode.GatewayTimeout;
+
+        private async Task PostWithRetryAsync(string functionUrl, string routePath, string json, string failureLogContext)
+        {
+            var endpointUrl = $"{functionUrl.TrimEnd('/')}{routePath}";
+            var functionKey = _configuration[FunctionKeyConfigKey];
+            int maxAttempts = _retryDelays.Count + 1;
+
+            for (int attempt = 0; attempt < maxAttempts; attempt++)
+            {
+                try
+                {
+                    using var request = new HttpRequestMessage(HttpMethod.Post, endpointUrl);
+                    if (!string.IsNullOrEmpty(functionKey))
+                    {
+                        request.Headers.Add(FunctionKeyHeader, functionKey);
+                    }
+                    request.Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
+
+                    using var response = await _httpClient.SendAsync(request);
+                    if (response.IsSuccessStatusCode)
+                    {
+                        return;
+                    }
+
+                    var errorContent = await response.Content.ReadAsStringAsync();
+                    if (IsTransientStatusCode(response.StatusCode) && attempt < _retryDelays.Count)
+                    {
+                        var delay = _retryDelays[attempt];
+                        _logger.LogWarning(
+                            "Transient error sending {Context} (attempt {Attempt}/{MaxAttempts}, status {StatusCode}). Retrying after {DelayMs}ms.",
+                            failureLogContext, attempt + 1, maxAttempts, response.StatusCode, (int)delay.TotalMilliseconds);
+                        if (delay > TimeSpan.Zero)
+                        {
+                            await Task.Delay(delay);
+                        }
+                        continue;
+                    }
+
+                    _logger.LogError(
+                        "Failed to send {Context}. Status code: {StatusCode}. Details: {Details}",
+                        failureLogContext, response.StatusCode, errorContent);
+                    return;
+                }
+                catch (HttpRequestException ex) when (attempt < _retryDelays.Count)
+                {
+                    var delay = _retryDelays[attempt];
+                    _logger.LogWarning(
+                        ex,
+                        "Network error sending {Context} (attempt {Attempt}/{MaxAttempts}). Retrying after {DelayMs}ms.",
+                        failureLogContext, attempt + 1, maxAttempts, (int)delay.TotalMilliseconds);
+                    if (delay > TimeSpan.Zero)
+                    {
+                        await Task.Delay(delay);
+                    }
+                }
+            }
         }
 
         public async Task NotifyGameStartedAsync(Game game)
         {
             try
             {
-                var functionUrl = _configuration["AzureFunctionNotificationUrl"];
+                var functionUrl = _configuration[FunctionUrlConfigKey];
                 if (string.IsNullOrEmpty(functionUrl))
                 {
                     _logger.LogWarning("AzureFunctionNotificationUrl is not configured.");
@@ -105,19 +185,7 @@ namespace Imperial2030.Server.Services
                     try
                     {
                         var json = System.Text.Json.JsonSerializer.Serialize(payload);
-                        var request = new HttpRequestMessage(HttpMethod.Post, $"{functionUrl.TrimEnd('/')}/api/GameStarted");
-                        var functionKey = _configuration["AzureFunctionNotificationKey"];
-                        if (!string.IsNullOrEmpty(functionKey))
-                        {
-                            request.Headers.Add("x-functions-key", functionKey);
-                        }
-                        request.Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
-                        var response = await _httpClient.SendAsync(request);
-                        if (!response.IsSuccessStatusCode)
-                        {
-                            var errorContent = await response.Content.ReadAsStringAsync();
-                            _logger.LogError($"Failed to send GameStarted notification. Status code: {response.StatusCode}. Details: {errorContent}");
-                        }
+                        await PostWithRetryAsync(functionUrl, "/api/GameStarted", json, "GameStarted notification");
                     }
                     catch (Exception ex)
                     {
@@ -135,7 +203,7 @@ namespace Imperial2030.Server.Services
         {
             try
             {
-                var functionUrl = _configuration["AzureFunctionNotificationUrl"];
+                var functionUrl = _configuration[FunctionUrlConfigKey];
                 if (string.IsNullOrEmpty(functionUrl))
                 {
                     _logger.LogWarning("AzureFunctionNotificationUrl is not configured.");
@@ -214,19 +282,7 @@ namespace Imperial2030.Server.Services
                     try
                     {
                         var json = System.Text.Json.JsonSerializer.Serialize(payload);
-                        var request = new HttpRequestMessage(HttpMethod.Post, $"{functionUrl.TrimEnd('/')}/api/GameFinished");
-                        var functionKey = _configuration["AzureFunctionNotificationKey"];
-                        if (!string.IsNullOrEmpty(functionKey))
-                        {
-                            request.Headers.Add("x-functions-key", functionKey);
-                        }
-                        request.Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
-                        var response = await _httpClient.SendAsync(request);
-                        if (!response.IsSuccessStatusCode)
-                        {
-                            var errorContent = await response.Content.ReadAsStringAsync();
-                            _logger.LogError($"Failed to send GameFinished notification. Status code: {response.StatusCode}. Details: {errorContent}");
-                        }
+                        await PostWithRetryAsync(functionUrl, "/api/GameFinished", json, "GameFinished notification");
                     }
                     catch (Exception ex)
                     {
@@ -244,7 +300,7 @@ namespace Imperial2030.Server.Services
         {
             try
             {
-                var functionUrl = _configuration["AzureFunctionNotificationUrl"];
+                var functionUrl = _configuration[FunctionUrlConfigKey];
                 if (string.IsNullOrEmpty(functionUrl))
                 {
                     _logger.LogWarning("AzureFunctionNotificationUrl is not configured; cannot send password reset email.");
@@ -259,19 +315,7 @@ namespace Imperial2030.Server.Services
                 };
 
                 var json = System.Text.Json.JsonSerializer.Serialize(payload);
-                using var request = new HttpRequestMessage(HttpMethod.Post, $"{functionUrl.TrimEnd('/')}/api/PasswordReset");
-                var functionKey = _configuration["AzureFunctionNotificationKey"];
-                if (!string.IsNullOrEmpty(functionKey))
-                {
-                    request.Headers.Add("x-functions-key", functionKey);
-                }
-                request.Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
-                using var response = await _httpClient.SendAsync(request);
-                if (!response.IsSuccessStatusCode)
-                {
-                    var errorContent = await response.Content.ReadAsStringAsync();
-                    _logger.LogError("Failed to send PasswordReset email. Status code: {StatusCode}. Details: {Details}", response.StatusCode, errorContent);
-                }
+                await PostWithRetryAsync(functionUrl, "/api/PasswordReset", json, "PasswordReset email");
             }
             catch (Exception ex)
             {

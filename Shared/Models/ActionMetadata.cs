@@ -15,6 +15,12 @@ namespace Imperial2030.Shared.Models
         public Nation? DefenderNation { get; set; }
         public UnitType? UnitType { get; set; }
         public UnitType? DefenderUnitType { get; set; }
+        // The destroyed defender's IsHostile posture at the time of battle. Disambiguates between
+        // two otherwise-identical defending units (same Nation/UnitType/Territory) that differ only
+        // in hostility — killing the hostile vs. friendly one determines whether a home province
+        // stays blockaded (suspending rail/production/taxation) for the very next move in replay.
+        // Nullable and additive so older action logs continue to deserialize cleanly.
+        public bool? DefenderIsHostile { get; set; }
         public bool? IsHostileMove { get; set; }
         public string? DefendersStr { get; set; }
         public bool? IsResponse { get; set; }

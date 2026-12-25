@@ -566,15 +566,16 @@ else
                 <div class="mt-auto pt-3 d-grid gap-2">
                 @if (IsHost && game.Status == GameStatus.Lobby)
                 {
+                             var isLobbyFull = game.Players.Count >= game.MaxPlayers;
                              <div class="input-group">
-                                 <select class="form-select bg-dark text-white border-secondary" @bind="selectedBotType">
+                                 <select class="form-select bg-dark text-white border-secondary" @bind="selectedBotType" disabled="@isLobbyFull">
                                      <option value="">@L["Host_RandomBot"]</option>
                                      @foreach (var botType in availableBotTypes)
                                      {
                                          <option value="@botType">@L["Host_BotOption", Names.BotType(botType)]</option>
                                      }
                                  </select>
-                                 <button class="btn btn-outline-info" @onclick="AddBot" disabled="@(game.Players.Count >= game.MaxPlayers)">
+                                 <button class="btn btn-outline-info" @onclick="AddBot" disabled="@isLobbyFull">
                                      @L["Host_AddBot"]
                                  </button>
                              </div>
