@@ -787,19 +787,19 @@ else
                              {
                                  <div class="game-over-overlay" @onclick="() => showGameOverPopup = false">
                                     <div class="game-over-card" style="position: relative;" @onclick:stopPropagation="true">
-                                        <button type="button" class="btn-close btn-close-white" style="position: absolute; top: 1rem; right: 1rem; z-index: 100; cursor: pointer;" @onclick="() => showGameOverPopup = false" aria-label="@Shared["Common_Close"]"></button>
-                                        <h1 class="text-gradient mb-2">@L["GameOver_Title"]</h1>
-                                        <h5 class="text-white-50 mb-4">@L["GameOver_EndedBy", GetWinningNation(), GameConstants.MaxPowerPoints]</h5>
+                                        <button type="button" class="btn-close btn-close-white game-over-close" @onclick="() => showGameOverPopup = false" aria-label="@Shared["Common_Close"]"></button>
+                                        <h1 class="text-gradient game-over-title mb-1">@L["GameOver_Title"]</h1>
+                                        <h5 class="text-white-50 game-over-subtitle mb-3">@L["GameOver_EndedBy", GetWinningNation(), GameConstants.MaxPowerPoints]</h5>
 
                                     <div class="leaderboard-container">
                                         <table class="table table-dark table-borderless table-sm score-table">
                                             <thead>
                                                 <tr class="text-white-50 border-bottom border-secondary">
-                                                    <th class="text-start text-nowrap">@L["GameOver_Rank"]</th>
+                                                    <th class="text-start text-nowrap score-col-rank">@L["GameOver_Rank"]</th>
                                                     <th class="text-start">@L["GameOver_Player"]</th>
-                                                    <th class="text-end text-nowrap">@L["GameOver_Cash"]</th>
-                                                    <th class="text-end">@L["GameOver_BondValue"]</th>
-                                                    <th class="text-end text-nowrap">@L["GameOver_TotalVp"]</th>
+                                                    <th class="text-end text-nowrap d-none d-sm-table-cell">@L["GameOver_Cash"]</th>
+                                                    <th class="text-end d-none d-sm-table-cell">@L["GameOver_BondValue"]</th>
+                                                    <th class="text-end text-nowrap score-col-vp">@L["GameOver_TotalVp"]</th>
                                                 </tr>
                                             </thead>
                                             <tbody>
@@ -809,18 +809,26 @@ else
                                         }
                                         @foreach (var item in rankedPlayers)
                                         {
+                                                        var bondVp = item.Score - item.Player.Cash;
                                                         <tr class="@(rank == 1 ? "winner-row" : "")">
-                                                            <td class="text-start text-nowrap">
+                                                            <td class="text-start text-nowrap score-col-rank">
                                                     @if (rank == 1)
                                                     {
                                                         <span class="crown">👑</span>
-                                                    } 
+                                                    }
                                                                 #@rank
                                                             </td>
-                                                            <td class="text-start fw-bold">@item.Player.UserName</td>
-                                                            <td class="text-end text-success text-nowrap">@item.Player.Cash&nbsp;M</td>
-                                                            <td class="text-end text-info text-nowrap" style="cursor: help; text-decoration: underline dotted rgba(13, 202, 240, 0.55); text-underline-offset: 3px;" title="@GetBondValueBreakdownTooltip(item.Player)">@L["Players_Vp", item.Score - item.Player.Cash]</td>
-                                                            <td class="text-end fw-bolder fs-5 text-nowrap" style="cursor: help;" title="@GetTotalVpBreakdownTooltip(item.Player)">@item.Score</td>
+                                                            <td class="text-start score-col-player">
+                                                                <div class="fw-bold score-player-name">@item.Player.UserName</div>
+                                                                <div class="d-sm-none score-mobile-breakdown">
+                                                                    <span class="text-success">@item.Player.Cash&nbsp;M</span>
+                                                                    <span class="text-white-50 mx-1">+</span>
+                                                                    <span class="text-info score-bond-link" title="@GetBondValueBreakdownTooltip(item.Player)">@L["Players_Vp", bondVp]</span>
+                                                                </div>
+                                                            </td>
+                                                            <td class="text-end text-success text-nowrap d-none d-sm-table-cell">@item.Player.Cash&nbsp;M</td>
+                                                            <td class="text-end text-info text-nowrap d-none d-sm-table-cell score-bond-link" title="@GetBondValueBreakdownTooltip(item.Player)">@L["Players_Vp", bondVp]</td>
+                                                            <td class="text-end fw-bolder score-total-vp text-nowrap @(rank == 1 ? "text-warning" : "")" style="cursor: help;" title="@GetTotalVpBreakdownTooltip(item.Player)">@item.Score</td>
                                                         </tr>
                                             rank++;
                                         }
@@ -828,10 +836,10 @@ else
                                         </table>
                                     </div>
 
-                                    <div class="mt-4 d-flex flex-wrap gap-2 justify-content-center align-items-stretch">
-                                        <button class="btn btn-outline-light btn-lg px-4 shadow-lg d-flex align-items-center justify-content-center" @onclick="StartReplayViewing" disabled="@isReplayMode"><i class="bi bi-film me-2"></i>@L["Replay_Start"]</button>
-                                        <a class="btn btn-outline-light btn-lg px-4 shadow-lg d-flex align-items-center justify-content-center" href="@($"api/games/{GameId}/export")" download><i class="bi bi-download me-2"></i>@L["Replay_Export"]</a>
-                                        <button class="btn btn-secondary btn-lg px-4 shadow-lg d-flex align-items-center justify-content-center" style="text-transform: none;" @onclick="@(() => Navigation.NavigateTo("/"))">@L["ReturnToLobby"]</button>
+                                    <div class="game-over-actions mt-3">
+                                        <button class="btn btn-outline-light btn-lg px-4 shadow-lg d-flex align-items-center justify-content-center game-over-btn" @onclick="StartReplayViewing" disabled="@isReplayMode"><i class="bi bi-film me-2"></i>@L["Replay_Start"]</button>
+                                        <a class="btn btn-outline-light btn-lg px-4 shadow-lg d-flex align-items-center justify-content-center game-over-btn" href="@($"api/games/{GameId}/export")" download><i class="bi bi-download me-2"></i>@L["Replay_Export"]</a>
+                                        <button class="btn btn-secondary btn-lg px-4 shadow-lg d-flex align-items-center justify-content-center game-over-btn game-over-btn-lobby" style="text-transform: none;" @onclick="@(() => Navigation.NavigateTo("/"))">@L["ReturnToLobby"]</button>
                                     </div>
                                 </div>
                             </div>
@@ -1572,12 +1580,13 @@ else
         left: 0;
         right: 0;
         bottom: 0;
-        background: rgba(0, 0, 0, 0.4); /* Reduced opacity, no blur */
+        padding: 1rem;
+        background: rgba(0, 0, 0, 0.55);
         z-index: 2000;
         display: flex;
         justify-content: center;
         align-items: center;
-        animation: overlayFadeIn 0.5s ease-out;
+        animation: overlayFadeIn 0.35s ease-out;
     }
 
     @@keyframes overlayFadeIn {
@@ -1586,50 +1595,43 @@ else
     }
 
     .game-over-card {
-        background: rgba(30, 40, 50, 0.95);
-        border: 1px solid rgba(255, 255, 255, 0.1);
+        background: rgba(30, 40, 50, 0.96);
+        border: 1px solid rgba(255, 255, 255, 0.12);
         border-radius: 20px;
-        padding: 2.25rem;
-        box-shadow: 0 20px 50px rgba(0,0,0,0.5), 0 0 30px rgba(46, 204, 113, 0.2);
+        padding: 2rem 2.25rem;
+        box-shadow: 0 20px 50px rgba(0,0,0,0.55), 0 0 30px rgba(46, 204, 113, 0.18);
         text-align: center;
         max-width: 720px;
-        width: 92%;
-        max-height: calc(100% - 2rem);
+        width: 100%;
+        max-height: calc(100dvh - 2rem);
         display: flex;
         flex-direction: column;
-        animation: cardScaleIn 0.4s ease-out backwards;
+        animation: cardScaleIn 0.35s ease-out backwards;
     }
 
-    @@media (max-width: 767.98px) {
-        .game-over-card {
-            padding: 1.25rem;
-            width: 95%;
-        }
-        .btn-close {
-            top: 1rem;
-            right: 1rem;
-        }
+    .game-over-close {
+        position: absolute;
+        top: 1rem;
+        right: 1rem;
+        z-index: 100;
+        cursor: pointer;
     }
 
     @@keyframes cardScaleIn {
-        from { transform: scale(0.9); opacity: 0; }
+        from { transform: scale(0.94); opacity: 0; }
         to { transform: scale(1); opacity: 1; }
     }
+
     .text-gradient {
         background: linear-gradient(135deg, #2ecc71, #f1c40f);
         -webkit-background-clip: text;
         -webkit-text-fill-color: transparent;
         font-weight: 900;
-        font-size: 3rem;
+        font-size: 2.75rem;
         letter-spacing: 2px;
         text-transform: uppercase;
+        line-height: 1.15;
         filter: drop-shadow(0 2px 4px rgba(0,0,0,0.3));
-    }
-
-    @@media (max-width: 767.98px) {
-        .text-gradient {
-            font-size: 2.5rem;
-        }
     }
 
     .leaderboard-container {
@@ -1637,43 +1639,143 @@ else
         overflow-x: auto;
         flex: 1;
         min-height: 0;
-        margin-top: 1.5rem;
-        margin-bottom: 1rem;
+        margin-top: 0.75rem;
+        margin-bottom: 0.5rem;
         background: rgba(0,0,0,0.3);
-        border-radius: 10px;
-        padding: 0.85rem 1rem;
-        border: 1px solid rgba(255,255,255,0.05);
+        border-radius: 12px;
+        padding: 0.75rem 0.9rem;
+        border: 1px solid rgba(255,255,255,0.06);
     }
 
     .score-table {
         margin: 0;
         width: 100%;
+        font-variant-numeric: tabular-nums;
     }
 
     .score-table th {
         font-weight: 600;
         text-transform: uppercase;
-        font-size: 0.78rem;
+        font-size: 0.75rem;
         letter-spacing: 0.5px;
         line-height: 1.25;
         vertical-align: bottom;
-        padding: 0.5rem 0.6rem;
+        padding: 0.45rem 0.55rem;
     }
 
     .score-table td {
         vertical-align: middle;
-        padding: 0.65rem 0.6rem;
+        padding: 0.55rem 0.55rem;
+    }
+
+    .score-bond-link {
+        cursor: help;
+        text-decoration: underline dotted rgba(13, 202, 240, 0.55);
+        text-underline-offset: 3px;
+    }
+
+    .score-total-vp {
+        font-size: 1.2rem;
+    }
+
+    .score-mobile-breakdown {
+        font-size: 0.74rem;
+        line-height: 1.2;
+        margin-top: 2px;
     }
 
     .winner-row {
-        background: linear-gradient(90deg, rgba(241, 196, 15, 0.1), transparent);
+        background: linear-gradient(90deg, rgba(241, 196, 15, 0.14), transparent);
         border-left: 3px solid #f1c40f;
     }
 
     .crown {
-        font-size: 1.2rem;
-        margin-right: 5px;
+        font-size: 1.1rem;
+        margin-right: 4px;
         filter: drop-shadow(0 0 5px rgba(241, 196, 15, 0.8));
+    }
+
+    .game-over-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.6rem;
+        justify-content: center;
+        align-items: stretch;
+    }
+
+    @@media (max-width: 575.98px) {
+        .game-over-overlay {
+            padding: 0.5rem;
+        }
+        .game-over-card {
+            padding: 0.9rem 0.75rem;
+            border-radius: 14px;
+            max-height: calc(100dvh - 1rem);
+        }
+        .game-over-close {
+            top: 0.65rem;
+            right: 0.65rem;
+            font-size: 0.75rem;
+        }
+        .game-over-title.text-gradient {
+            font-size: 1.35rem;
+            letter-spacing: 0.8px;
+            padding-right: 1.5rem;
+            padding-left: 1.5rem;
+        }
+        .game-over-subtitle {
+            font-size: 0.8rem;
+            margin-bottom: 0.5rem !important;
+            line-height: 1.25;
+        }
+        .leaderboard-container {
+            margin-top: 0.25rem;
+            margin-bottom: 0.25rem;
+            padding: 0.35rem 0.45rem;
+            overflow-x: hidden;
+        }
+        .score-table th {
+            font-size: 0.66rem;
+            padding: 0.3rem 0.35rem;
+            letter-spacing: 0.3px;
+        }
+        .score-table td {
+            padding: 0.38rem 0.35rem;
+            font-size: 0.84rem;
+        }
+        .score-col-rank {
+            width: 1%;
+            font-size: 0.8rem;
+        }
+        .score-player-name {
+            font-size: 0.86rem;
+            line-height: 1.2;
+            word-break: break-word;
+        }
+        .score-total-vp {
+            font-size: 1rem;
+        }
+        .crown {
+            font-size: 0.95rem;
+            margin-right: 2px;
+        }
+        .game-over-actions {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 0.45rem;
+            margin-top: 0.65rem !important;
+        }
+        .game-over-btn {
+            font-size: 0.82rem !important;
+            padding: 0.48rem 0.6rem !important;
+            letter-spacing: 0.2px;
+        }
+        .game-over-btn i {
+            margin-right: 0.35rem !important;
+        }
+        .game-over-btn-lobby {
+            grid-column: 1 / -1;
+        }
     }
 
     .btn-lg {

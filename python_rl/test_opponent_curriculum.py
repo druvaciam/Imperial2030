@@ -13,10 +13,10 @@ class OpponentCurriculumTests(unittest.TestCase):
     def test_rl6_adds_only_earlier_rl_generations(self):
         curriculum = OpponentCurriculum("RL-6")
 
-        self.assertEqual(("RL-4", "RL-5"), previous_rl_opponents("RL-6"))
+        self.assertEqual(("RL-5",), previous_rl_opponents("RL-6"))
         self.assertNotIn("RL-6", curriculum.opponents_at(1.0))
         self.assertEqual(
-            ("Random", "Default", "Friendly", "Aggressive", "Greedy", "RL-4", "RL-5"),
+            ("Random", "Default", "Friendly", "Aggressive", "Greedy", "RL-5"),
             curriculum.opponents_at(1.0),
         )
 
@@ -35,24 +35,24 @@ class OpponentCurriculumTests(unittest.TestCase):
         )
 
     def test_previous_rl_generations_are_introduced_one_at_a_time(self):
-        curriculum = OpponentCurriculum("RL-6")
+        curriculum = OpponentCurriculum("RL-8")
 
         self.assertEqual(
             ("Random", "Default", "Friendly", "Aggressive", "Greedy"),
             curriculum.opponents_at(0.74),
         )
-        self.assertEqual("RL-4", curriculum.opponents_at(0.75)[-1])
-        self.assertEqual("RL-5", curriculum.opponents_at(0.90)[-1])
+        self.assertEqual("RL-5", curriculum.opponents_at(0.75)[-1])
+        self.assertEqual("RL-6", curriculum.opponents_at(0.90)[-1])
 
     def test_each_target_excludes_itself_and_future_generations(self):
         self.assertEqual((), previous_rl_opponents("RL"))
-        self.assertEqual((), previous_rl_opponents("RL-4"))
-        self.assertEqual(("RL-4",), previous_rl_opponents("rl-5"))
+        self.assertEqual((), previous_rl_opponents("RL-5"))
+        self.assertEqual(("RL-5",), previous_rl_opponents("rl-6"))
         self.assertEqual((), previous_rl_opponents("CustomBot"))
 
     def test_retired_generations_are_skipped_by_default_for_later_generations(self):
-        self.assertEqual(("RL-4", "RL-5", "RL-6"), previous_rl_opponents("RL-8"))
-        self.assertEqual(("RL-4", "RL-5", "RL-6", "RL-8"), previous_rl_opponents("RL-9"))
+        self.assertEqual(("RL-5", "RL-6"), previous_rl_opponents("RL-8"))
+        self.assertEqual(("RL-5", "RL-6", "RL-8"), previous_rl_opponents("RL-9"))
 
     def test_progress_is_clamped(self):
         curriculum = OpponentCurriculum("RL-2")
@@ -66,12 +66,12 @@ class SeatWeightTests(unittest.TestCase):
     """Late in training the strongest earlier generations take most opponent seats."""
 
     def test_the_newest_generations_take_most_seats_once_all_have_joined(self):
-        seats = OpponentCurriculum("RL-9").seats_at(1.0)
+        seats = OpponentCurriculum("RL-10").seats_at(1.0)
         share = {bot: seats.count(bot) / len(seats) for bot in set(seats)}
+        self.assertGreater(share["RL-9"], share["RL-8"])
         self.assertGreater(share["RL-8"], share["RL-6"])
         self.assertGreater(share["RL-6"], share["RL-5"])
-        self.assertGreater(share["RL-5"], share["RL-4"])
-        self.assertGreater(share["RL-8"] + share["RL-6"], 0.5)
+        self.assertGreater(share["RL-9"] + share["RL-8"], 0.5)
         self.assertEqual(share["Random"], share["Default"])  # heuristics keep equal seats
 
     def test_seats_cover_exactly_the_pool_at_every_stage(self):

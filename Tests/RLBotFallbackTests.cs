@@ -82,6 +82,7 @@ public class RLBotFallbackTests : IDisposable
     [InlineData("RL")]
     [InlineData("RL-2")]
     [InlineData("RL-3")]
+    [InlineData("RL-4")]
     [InlineData("RL-7")]
     [InlineData("RL-999")]
     public void MissingRlModel_FallsBackToRlBest_AndRunsInference(string missingBotType)
@@ -104,7 +105,7 @@ public class RLBotFallbackTests : IDisposable
     public void MissingRlModel_WhenBestTargetAbsent_FallsBackToHighestPresentModel()
     {
         string tempDir = CreateTempDir();
-        foreach (var model in new[] { "RL-4", "RL-6" })
+        foreach (var model in new[] { "RL-5", "RL-6" })
         {
             string srcOnnx = Path.Combine(AppContext.BaseDirectory, $"{model}.onnx");
             string srcData = Path.Combine(AppContext.BaseDirectory, $"{model}.onnx.data");
