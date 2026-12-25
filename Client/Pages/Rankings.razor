@@ -150,7 +150,7 @@
                     </button>
                 </div>
 
-                <div class="d-flex align-items-center gap-3 flex-wrap">
+                <div class="d-flex align-items-center gap-3 flex-wrap rankings-controls">
                     @if (visibleTotalCount.HasValue)
                     {
                         <span class="text-white-50 small">@L["ShowingTotal", visibleTotalCount.Value.ToString("N0")]</span>
@@ -165,7 +165,7 @@
                             @L["ExcludeForkedGames"]
                         </label>
                     </div>
-                    <div class="input-group input-group-sm" style="width: 260px;">
+                    <div class="input-group input-group-sm rankings-search">
                         <span class="input-group-text bg-dark text-white border-secondary">
                             <span class="oi oi-magnifying-glass"></span>
                         </span>
@@ -178,6 +178,30 @@
                 </div>
             </div>
 
+            <div class="d-flex d-md-none align-items-center gap-2 mb-2">
+                <span class="text-white-50 small text-nowrap">@L["SortBy"]:</span>
+                <select class="form-select form-select-sm bg-dark text-white border-secondary flex-grow-1"
+                        aria-label="@L["SortBy"]"
+                        value="@sortColumn"
+                        @onchange="OnMobileSortColumnChangedAsync">
+                    <option value="rank">@L["Col_Rank"]</option>
+                    <option value="name">@L["Col_Player"]</option>
+                    <option value="games">@L["Col_Games"]</option>
+                    <option value="wins">@L["Col_Wins"]</option>
+                    <option value="winrate">@L["Col_WinRate"]</option>
+                    <option value="avgrank">@L["Col_AvgRank"]</option>
+                    <option value="avgvp">@L["Col_AvgVp"]</option>
+                    <option value="bestvp">@L["Col_BestVp"]</option>
+                    <option value="lastplayed">@L["Col_LastPlayed"]</option>
+                </select>
+                <button type="button"
+                        class="btn btn-sm btn-outline-light px-2"
+                        @onclick="ToggleSortDirectionAsync"
+                        title="@(sortAscending ? "Ascending" : "Descending")">
+                    @(sortAscending ? "▲" : "▼")
+                </button>
+            </div>
+
             @if (visibleTotalCount == 0)
             {
                 <div class="alert alert-info text-center mb-0" role="alert">
@@ -186,32 +210,34 @@
             }
 
             <div class="rankings-scroll-container @(visibleTotalCount == 0 ? "d-none" : "")">
-                <table class="table table-dark table-hover align-middle mb-0 rankings-table">
-                    <thead>
-                        <tr>
-                            <th class="sortable-col" @onclick='() => SortByAsync("rank")'>@L["Col_Rank"] @SortIndicator("rank")</th>
-                            <th class="sortable-col" @onclick='() => SortByAsync("name")'>@L["Col_Player"] @SortIndicator("name")</th>
-                            <th class="text-end sortable-col" @onclick='() => SortByAsync("games")'>@L["Col_Games"] @SortIndicator("games")</th>
-                            <th class="text-end sortable-col" @onclick='() => SortByAsync("wins")'>@L["Col_Wins"] @SortIndicator("wins")</th>
-                            <th class="text-end sortable-col" @onclick='() => SortByAsync("winrate")'>@L["Col_WinRate"] @SortIndicator("winrate")</th>
-                            <th class="text-end sortable-col" @onclick='() => SortByAsync("avgrank")'>@L["Col_AvgRank"] @SortIndicator("avgrank")</th>
-                            <th class="text-end sortable-col" @onclick='() => SortByAsync("avgvp")'>@L["Col_AvgVp"] @SortIndicator("avgvp")</th>
-                            <th class="text-end sortable-col" @onclick='() => SortByAsync("bestvp")'>@L["Col_BestVp"] @SortIndicator("bestvp")</th>
-                            <th class="text-end sortable-col" @onclick='() => SortByAsync("lastplayed")'>@L["Col_LastPlayed"] @SortIndicator("lastplayed")</th>
-                        </tr>
-                    </thead>
-                    <tbody>
+                <div class="rankings-list" role="table">
+                    <div class="rankings-header d-none d-md-grid" role="row">
+                        <div class="sortable-col" role="columnheader" @onclick='() => SortByAsync("rank")'>@L["Col_Rank"] @SortIndicator("rank")</div>
+                        <div class="sortable-col" role="columnheader" @onclick='() => SortByAsync("name")'>@L["Col_Player"] @SortIndicator("name")</div>
+                        <div class="text-end sortable-col" role="columnheader" @onclick='() => SortByAsync("games")'>@L["Col_Games"] @SortIndicator("games")</div>
+                        <div class="text-end sortable-col" role="columnheader" @onclick='() => SortByAsync("wins")'>@L["Col_Wins"] @SortIndicator("wins")</div>
+                        <div class="text-end sortable-col" role="columnheader" @onclick='() => SortByAsync("winrate")'>@L["Col_WinRate"] @SortIndicator("winrate")</div>
+                        <div class="text-end sortable-col" role="columnheader" @onclick='() => SortByAsync("avgrank")'>@L["Col_AvgRank"] @SortIndicator("avgrank")</div>
+                        <div class="text-end sortable-col" role="columnheader" @onclick='() => SortByAsync("avgvp")'>@L["Col_AvgVp"] @SortIndicator("avgvp")</div>
+                        <div class="text-end sortable-col" role="columnheader" @onclick='() => SortByAsync("bestvp")'>@L["Col_BestVp"] @SortIndicator("bestvp")</div>
+                        <div class="text-end sortable-col" role="columnheader" @onclick='() => SortByAsync("lastplayed")'>@L["Col_LastPlayed"] @SortIndicator("lastplayed")</div>
+                    </div>
+                    <div role="rowgroup">
                         <Virtualize @ref="virtualizeRef"
                                     TItem="PlayerRankingDto"
                                     ItemsProvider="LoadRankingItemsAsync"
-                                    ItemSize="48"
+                                    ItemSize="64"
                                     OverscanCount="10">
                             <ItemContent Context="entry">
                                 @{
                                     bool isMe = !entry.IsBot && currentUserId != null && entry.PlayerKey == currentUserId;
+                                    string lastPlayedText = entry.LastPlayedUtc.HasValue
+                                        ? entry.LastPlayedUtc.Value.ToLocalTime().ToString("d")
+                                        : "—";
                                 }
-                                <tr class="ranking-data-row @(isMe ? "ranking-row-me" : "")" @key="entry.PlayerKey">
-                                    <td class="fw-bold">
+                                <div class="ranking-data-row @(isMe ? "ranking-row-me" : "")" role="row" @key="entry.PlayerKey">
+                                    @* Desktop 9-column table layout (>=768px) *@
+                                    <div class="d-none d-md-flex align-items-center fw-bold" role="cell">
                                         @if (entry.Rank == 1 && sortColumn == "rank" && sortAscending && string.IsNullOrWhiteSpace(searchText))
                                         {
                                             <span class="rank-medal" title="#1">&#x1F947;</span>
@@ -228,45 +254,105 @@
                                         {
                                             <span class="text-white-50">#@entry.Rank.ToString("N0")</span>
                                         }
-                                    </td>
-                                    <td>
+                                    </div>
+                                    <div class="d-none d-md-flex align-items-center ranking-player-cell" role="cell">
                                         <a href="@($"/?player={Uri.EscapeDataString(entry.DisplayName)}")"
-                                           class="fw-semibold text-white text-decoration-none ranking-player-link"
+                                           class="fw-semibold text-white text-decoration-none ranking-player-link text-truncate"
                                            title="@L["ViewPlayerGames", entry.DisplayName]">
                                             @entry.DisplayName
                                         </a>
                                         @if (isMe)
                                         {
-                                            <span class="badge bg-info text-dark ms-2">@L["Badge_You"]</span>
+                                            <span class="badge bg-info text-dark flex-shrink-0">@L["Badge_You"]</span>
                                         }
                                         @if (entry.IsBot)
                                         {
-                                            <span class="badge bg-secondary ms-2">@L["Badge_Bot"]</span>
+                                            <span class="badge bg-secondary flex-shrink-0">@L["Badge_Bot"]</span>
                                         }
-                                    </td>
-                                    <td class="text-end">@entry.GamesPlayed</td>
-                                    <td class="text-end fw-semibold text-warning">@entry.Wins</td>
-                                    <td class="text-end text-success">@entry.WinRate.ToString("0.0")%</td>
-                                    <td class="text-end">@entry.AverageRank.ToString("0.00")</td>
-                                    <td class="text-end text-info">@entry.AverageVp.ToString("0.0")</td>
-                                    <td class="text-end">@entry.BestVp</td>
-                                    <td class="text-end text-white-50 small">
-                                        @(entry.LastPlayedUtc.HasValue ? entry.LastPlayedUtc.Value.ToLocalTime().ToString("d") : "—")
-                                    </td>
-                                </tr>
+                                    </div>
+                                    <div class="d-none d-md-flex align-items-center justify-content-end text-nowrap" role="cell">@entry.GamesPlayed</div>
+                                    <div class="d-none d-md-flex align-items-center justify-content-end text-nowrap fw-semibold text-warning" role="cell">@entry.Wins</div>
+                                    <div class="d-none d-md-flex align-items-center justify-content-end text-nowrap text-success" role="cell">@entry.WinRate.ToString("0.0")%</div>
+                                    <div class="d-none d-md-flex align-items-center justify-content-end text-nowrap" role="cell">@entry.AverageRank.ToString("0.00")</div>
+                                    <div class="d-none d-md-flex align-items-center justify-content-end text-nowrap text-info" role="cell">@entry.AverageVp.ToString("0.0")</div>
+                                    <div class="d-none d-md-flex align-items-center justify-content-end text-nowrap" role="cell">@entry.BestVp</div>
+                                    <div class="d-none d-md-flex align-items-center justify-content-end text-nowrap text-white-50 small" role="cell">@lastPlayedText</div>
+
+                                    @* Mobile card layout (<768px): zero horizontal scroll, all stats visible cleanly *@
+                                    <div class="d-md-none ranking-mobile-card">
+                                        <div class="ranking-mobile-card-top">
+                                            <div class="d-flex align-items-center gap-2 min-w-0 flex-grow-1">
+                                                <span class="ranking-mobile-rank">
+                                                    @if (entry.Rank == 1 && sortColumn == "rank" && sortAscending && string.IsNullOrWhiteSpace(searchText))
+                                                    {
+                                                        <span>&#x1F947;</span>
+                                                    }
+                                                    else if (entry.Rank == 2 && sortColumn == "rank" && sortAscending && string.IsNullOrWhiteSpace(searchText))
+                                                    {
+                                                        <span>&#x1F948;</span>
+                                                    }
+                                                    else if (entry.Rank == 3 && sortColumn == "rank" && sortAscending && string.IsNullOrWhiteSpace(searchText))
+                                                    {
+                                                        <span>&#x1F949;</span>
+                                                    }
+                                                    else
+                                                    {
+                                                        <span>#@entry.Rank.ToString("N0")</span>
+                                                    }
+                                                </span>
+                                                <a href="@($"/?player={Uri.EscapeDataString(entry.DisplayName)}")"
+                                                   class="fw-bold text-white text-decoration-none ranking-player-link text-truncate"
+                                                   title="@L["ViewPlayerGames", entry.DisplayName]">
+                                                    @entry.DisplayName
+                                                </a>
+                                                @if (isMe)
+                                                {
+                                                    <span class="badge bg-info text-dark flex-shrink-0">@L["Badge_You"]</span>
+                                                }
+                                                @if (entry.IsBot)
+                                                {
+                                                    <span class="badge bg-secondary flex-shrink-0">@L["Badge_Bot"]</span>
+                                                }
+                                            </div>
+                                            <span class="text-white-50 flex-shrink-0" style="font-size: 0.72rem;">@lastPlayedText</span>
+                                        </div>
+                                        <div class="ranking-mobile-stats">
+                                            <div class="ranking-mobile-stat">
+                                                <span class="ranking-mobile-stat-label">@L["Col_Games"]</span>
+                                                <span class="ranking-mobile-stat-value text-white">@entry.GamesPlayed</span>
+                                            </div>
+                                            <div class="ranking-mobile-stat">
+                                                <span class="ranking-mobile-stat-label">@L["Col_Wins"]</span>
+                                                <span class="ranking-mobile-stat-value">
+                                                    <span class="text-warning">@entry.Wins</span>
+                                                    <span class="text-success small ms-1">@entry.WinRate.ToString("0.0")%</span>
+                                                </span>
+                                            </div>
+                                            <div class="ranking-mobile-stat">
+                                                <span class="ranking-mobile-stat-label">@L["Col_AvgRank"]</span>
+                                                <span class="ranking-mobile-stat-value text-white">@entry.AverageRank.ToString("0.00")</span>
+                                            </div>
+                                            <div class="ranking-mobile-stat">
+                                                <span class="ranking-mobile-stat-label">@L["Col_AvgVp"] / @L["Col_BestVp"]</span>
+                                                <span class="ranking-mobile-stat-value">
+                                                    <span class="text-info">@entry.AverageVp.ToString("0.0")</span>
+                                                    <span class="text-white-50 small">/@entry.BestVp</span>
+                                                </span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
                             </ItemContent>
                             <Placeholder>
-                                <tr class="ranking-data-row">
-                                    <td colspan="9">
-                                        <div class="placeholder-glow">
-                                            <span class="placeholder col-12 bg-secondary rounded"></span>
-                                        </div>
-                                    </td>
-                                </tr>
+                                <div class="ranking-data-row px-3 py-2">
+                                    <div class="placeholder-glow w-100">
+                                        <span class="placeholder col-12 bg-secondary rounded" style="height: 28px;"></span>
+                                    </div>
+                                </div>
                             </Placeholder>
                         </Virtualize>
-                    </tbody>
-                </table>
+                    </div>
+                </div>
             </div>
         </div>
     }
@@ -346,19 +432,46 @@
         border-radius: 6px;
     }
 
-    .rankings-table thead th {
+    .rankings-list {
+        width: 100%;
+    }
+
+    @@media (min-width: 768px) {
+        .rankings-list {
+            min-width: 820px;
+        }
+    }
+
+    .rankings-header {
         position: sticky;
         top: 0;
         z-index: 2;
+        grid-template-columns: 64px minmax(180px, 1.8fr) 78px 74px 86px 92px 86px 84px 104px;
+        gap: 0.5rem;
+        padding: 0.6rem 0.75rem;
         background-color: #1f2a35;
         border-bottom: 1px solid rgba(255, 255, 255, 0.16);
         color: #cfd8dc;
         font-size: 0.85rem;
+        font-weight: 700;
         white-space: nowrap;
     }
 
     .ranking-data-row {
+        display: grid;
+        grid-template-columns: 64px minmax(180px, 1.8fr) 78px 74px 86px 92px 86px 84px 104px;
+        gap: 0.5rem;
+        padding: 0 0.75rem;
         height: 48px;
+        background-color: #212529;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        color: #fff;
+        font-size: 0.92rem;
+        transition: background-color 0.12s ease;
+    }
+
+    .ranking-data-row:hover {
+        background-color: #2c3034;
     }
 
     .sortable-col {
@@ -371,7 +484,7 @@
     }
 
     .ranking-row-me {
-        background-color: rgba(52, 152, 219, 0.16) !important;
+        background-color: rgba(52, 152, 219, 0.18) !important;
     }
 
     .ranking-player-link:hover {
@@ -379,8 +492,139 @@
         text-decoration: underline !important;
     }
 
+    .rankings-controls {
+        max-width: 100%;
+        min-width: 0;
+    }
+
+    .rankings-search {
+        width: 260px;
+        max-width: 100%;
+    }
+
+    .ranking-player-cell {
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+        min-width: 0;
+    }
+
     .rank-medal {
         font-size: 1.15rem;
+    }
+
+    .ranking-mobile-card {
+        background-color: #1d2731;
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        border-radius: 10px;
+        padding: 0.65rem 0.75rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+    }
+
+    .ranking-row-me .ranking-mobile-card {
+        background-color: rgba(52, 152, 219, 0.16);
+        border-color: rgba(52, 152, 219, 0.55);
+    }
+
+    .ranking-mobile-card-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        padding-bottom: 0.4rem;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .ranking-mobile-rank {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 2.1rem;
+        padding: 0.12rem 0.4rem;
+        border-radius: 999px;
+        background-color: rgba(255, 255, 255, 0.08);
+        color: #f1c40f;
+        font-size: 0.8rem;
+        font-weight: 700;
+        flex-shrink: 0;
+    }
+
+    .ranking-mobile-stats {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 0.35rem;
+    }
+
+    .ranking-mobile-stat {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+    }
+
+    .ranking-mobile-stat-label {
+        font-size: 0.65rem;
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+        color: #95a5a6;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .ranking-mobile-stat-value {
+        font-size: 0.85rem;
+        font-weight: 700;
+        white-space: nowrap;
+    }
+
+    @@media (max-width: 767.98px) {
+        .rankings-page {
+            padding-inline: 0.15rem;
+            padding-top: 0.75rem !important;
+            padding-bottom: 0.75rem !important;
+        }
+
+        .kpi-card {
+            padding: 0.7rem 0.8rem;
+        }
+
+        .kpi-value {
+            font-size: 1.2rem;
+        }
+
+        .rankings-panel {
+            padding: 0.65rem;
+            border-radius: 8px;
+        }
+
+        .rankings-scroll-container {
+            max-height: 72vh;
+        }
+
+        .ranking-data-row {
+            display: block;
+            height: auto;
+            padding: 0;
+            margin-bottom: 0.5rem;
+            background: transparent !important;
+            border: none;
+        }
+
+        .ranking-data-row:hover {
+            background: transparent !important;
+        }
+
+        .rankings-controls {
+            width: 100%;
+            gap: 0.5rem !important;
+        }
+
+        .rankings-search {
+            width: 100%;
+            flex: 1 1 100%;
+        }
     }
 </style>
 
@@ -517,6 +761,27 @@
             sortAscending = col is "rank" or "name" or "avgrank";
         }
 
+        if (virtualizeRef != null)
+        {
+            await virtualizeRef.RefreshDataAsync();
+        }
+    }
+
+    private async Task OnMobileSortColumnChangedAsync(ChangeEventArgs e)
+    {
+        var col = e.Value?.ToString();
+        if (string.IsNullOrWhiteSpace(col) || sortColumn == col) return;
+        sortColumn = col;
+        sortAscending = col is "rank" or "name" or "avgrank";
+        if (virtualizeRef != null)
+        {
+            await virtualizeRef.RefreshDataAsync();
+        }
+    }
+
+    private async Task ToggleSortDirectionAsync()
+    {
+        sortAscending = !sortAscending;
         if (virtualizeRef != null)
         {
             await virtualizeRef.RefreshDataAsync();

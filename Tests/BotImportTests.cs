@@ -104,7 +104,7 @@ namespace Imperial2030.Tests
             var mumbaiOnly = TerritoryData.AllTerritories.Where(t => t.Id.Equals("Mumbai", StringComparison.OrdinalIgnoreCase)).ToList();
 
             int armyCount = 0;
-            int totalTrials = 100;
+            const int totalTrials = 500;
 
             for (int i = 0; i < totalTrials; i++)
             {
@@ -115,8 +115,8 @@ namespace Imperial2030.Tests
                 }
             }
 
-            // Expect ~80% Army probability when having fewer army factories than fleet factories
-            Assert.True(armyCount >= 65, $"Expected at least 65% armies chosen due to factory disparity, but got {armyCount}%");
+            // Analytical probability is 40/(40+10) = 80%; 500 trials keeps the 65% floor >8 sigma below mean.
+            Assert.True(armyCount >= 325, $"Expected at least 65% armies chosen due to factory disparity, but got {armyCount}/{totalTrials}.");
         }
 
         [Fact]
@@ -130,11 +130,15 @@ namespace Imperial2030.Tests
             var homes = TerritoryData.AllTerritories.Where(t => t.Nation == Nation.Europe).ToList();
             var strategy = new DefaultBotStrategy();
 
-            int correct = Enumerable.Range(0, 200)
+            // Analytical Berlin-Army probability is 540 / (540 + 40*3 + 10*2) = 540/680 = 79.41%.
+            // At 200 trials, a 75% floor sits only 1.63 sigma below the mean (~5.2% false-failure rate);
+            // 2000 trials keeps the same 75% requirement at 4.9 sigma (< 1 in 2,000,000 false failures).
+            const int trials = 2000;
+            int correct = Enumerable.Range(0, trials)
                 .Select(_ => strategy.ChooseImports(game, ns, 1, homes).Single())
                 .Count(import => import == (UnitType.Army, "Berlin"));
 
-            Assert.True(correct >= 150, $"Expected at least 75% Berlin armies under land danger, got {correct}/200.");
+            Assert.True(correct >= 1500, $"Expected at least 75% Berlin armies under land danger, got {correct}/{trials}.");
         }
 
         [Fact]
