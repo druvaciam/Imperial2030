@@ -99,6 +99,49 @@ main {
     }
 }
 
+/* Mobile phones (<768px): allow the top bar to wrap into two compact rows so the auth/nav
+   links never clip ("About" -> "Abc") and game controls (Pause/Resume, Open Seats) stay visible
+   instead of shrinking to 0px inside a single nowrap row. */
+@media (max-width: 767.98px) {
+    .top-row.auth {
+        height: auto;
+        min-height: 3.25rem;
+        flex-wrap: wrap;
+        overflow: visible;
+        padding: 0.4rem 0.75rem !important;
+        row-gap: 0.4rem;
+        column-gap: 0.65rem;
+        justify-content: flex-end;
+    }
+
+    .top-row.auth > .language-select {
+        margin-right: auto !important;
+        max-width: 7.5rem;
+    }
+
+    .top-row.auth ::deep a {
+        margin-left: 0 !important;
+        margin-right: 0 !important;
+        font-size: 0.9rem;
+    }
+
+    .top-row.auth > .top-bar-info {
+        order: 2;
+        flex: 1 0 100%;
+        max-width: 100%;
+        margin-right: 0 !important;
+        gap: 0.45rem !important;
+        flex-wrap: wrap;
+        overflow: visible;
+        padding-top: 0.25rem;
+        border-top: 1px solid rgba(255, 255, 255, 0.12);
+    }
+
+    .top-row.auth > .top-bar-info:empty {
+        display: none !important;
+    }
+}
+
 @media (min-width: 1400px) {
     .page {
         flex-direction: row;

@@ -25,4 +25,52 @@ jobs:
     - name: Build
       run: dotnet build --no-restore
     - name: Test
-      run: dotnet test --no-build --verbosity normal
+      run: >-
+        dotnet test --no-build
+        --logger "console;verbosity=normal"
+        --logger "trx;LogFileName=test-results.trx"
+        --results-directory TestResults
+    - name: Print failed test summary
+      if: failure()
+      shell: bash
+      run: |
+        python3 - <<'PY'
+        import glob, os, xml.etree.ElementTree as ET
+
+        trx_files = sorted(glob.glob("TestResults/**/*.trx", recursive=True))
+        failed = []
+        for path in trx_files:
+            root = ET.parse(path).getroot()
+            ns = {"t": root.tag.split("}")[0].strip("{")} if "}" in root.tag else {}
+            prefix = "t:" if ns else ""
+            for res in root.findall(f".//{prefix}UnitTestResult[@outcome='Failed']", ns):
+                name = res.attrib.get("testName", "<unknown>")
+                msg = (res.findtext(f".//{prefix}Message", "", ns) or "").strip()
+                stack = (res.findtext(f".//{prefix}StackTrace", "", ns) or "").strip()
+                failed.append((name, msg, stack))
+
+        if not failed:
+            print("No failed UnitTestResult entries found in TestResults/*.trx.")
+            raise SystemExit(0)
+
+        print(f"\n=== Failed Tests ({len(failed)}) ===")
+        summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+        summary_lines = [f"### Failed Tests ({len(failed)})", ""]
+        for name, msg, stack in failed:
+            one_line_msg = msg.replace("\r", " ").replace("\n", " | ")
+            print(f"::error title=Test Failed: {name}::{one_line_msg}")
+            print(f"\nFAILED: {name}")
+            if msg:
+                print(f"  Message: {msg}")
+            if stack:
+                print(f"  StackTrace:\n{stack}")
+            summary_lines.append(f"- **`{name}`**")
+            if msg:
+                summary_lines.append(f"  - Message: `{one_line_msg}`")
+            if stack:
+                summary_lines.append(f"  - Stack: `{stack.splitlines()[0]}`")
+
+        if summary_path:
+            with open(summary_path, "a", encoding="utf-8") as fh:
+                fh.write("\n".join(summary_lines) + "\n")
+        PY
