@@ -65,6 +65,33 @@ public sealed class TrainingGameExportTests
     }
 
     [Fact]
+    public async Task ImportingPrivateExport_ClearsIsPrivateSoReplayRemainsViewable()
+    {
+        var (_, export) = await PlayToTheEnd(recordGame: true, seed: 20261121);
+        Assert.False(string.IsNullOrEmpty(export));
+
+        var dto = JsonSerializer.Deserialize<GameExportDto>(export!, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        var startAction = dto.Actions.First(a => a.ActionType == "StartGame");
+        var setupMeta = JsonSerializer.Deserialize<GameSetupMetadata>(startAction.Metadata, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        setupMeta.IsPrivate = true;
+        startAction.Metadata = JsonSerializer.Serialize(setupMeta);
+
+        var importContext = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var controller = ImportController(importContext);
+        var result = await controller.ImportGame(dto);
+        if (result.Result is ObjectResult failed && failed is not OkObjectResult)
+        {
+            Assert.Fail($"ImportGame failed ({failed.StatusCode}): {failed.Value}");
+        }
+        var imported = Assert.IsType<GameDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        var importedGame = await importContext.Games.AsNoTracking().FirstAsync(g => g.Id == imported.Id);
+
+        Assert.False(imported.IsPrivate);
+        Assert.False(importedGame.IsPrivate);
+    }
+
+    [Fact]
     public async Task AnEpisodeNotAskedToRecordReturnsNoGame()
     {
         var (_, export) = await PlayToTheEnd(recordGame: false, seed: 7);

@@ -645,11 +645,13 @@ namespace Imperial2030.Tests
             Assert.Equal(1, botEchoGames!.TotalCount);
             Assert.Equal(botRl10GameId, botEchoGames.Items[0].Id);
 
-            // Imported game matches original BotName, NOT throwaway ApplicationUser.UserName.
+            // Imported game matches original BotName, NOT throwaway ApplicationUser.UserName,
+            // and exposes BotName as HostName instead of leaking the throwaway account name.
             var importedByName = (await controller.GetPagedGames(page: 1, pageSize: 24, player: "HistoricChamp")).Value;
             Assert.NotNull(importedByName);
             Assert.Equal(1, importedByName!.TotalCount);
             Assert.Equal(importedGameId, importedByName.Items[0].Id);
+            Assert.Equal("HistoricChamp", importedByName.Items[0].HostName);
 
             var importedThrowaway = (await controller.GetPagedGames(page: 1, pageSize: 24, player: "import_internal")).Value;
             Assert.NotNull(importedThrowaway);
