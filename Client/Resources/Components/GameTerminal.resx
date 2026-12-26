@@ -29,6 +29,7 @@
 
   <!-- Import / production: {1} is a comma-joined list of UnitInTerritory entries -->
   <data name="ImportedUnits" xml:space="preserve"><value>imported {0} units ({1})</value></data>
+  <data name="ImportedUnitsWithPersonal" xml:space="preserve"><value>imported {0} units ({1}; paid {2}M from personal cash)</value></data>
   <data name="ProducedUnits" xml:space="preserve"><value>produced {0} units ({1})</value></data>
   <data name="UnitInTerritory" xml:space="preserve"><value>{0} in {1}</value></data>
 
@@ -64,6 +65,7 @@
   <data name="TookControlOfTerritory" xml:space="preserve"><value>took control of {0}</value></data>
   <data name="TookControlOfTerritoryFrom" xml:space="preserve"><value>took control of {0} from {1}</value></data>
   <data name="BuiltFactory" xml:space="preserve"><value>built a factory in {0}</value></data>
+  <data name="BuiltFactoryWithPersonal" xml:space="preserve"><value>built a factory in {0} (paid {1}M from personal cash)</value></data>
   <data name="FactoryNoFunds" xml:space="preserve"><value>could not afford a factory and passed</value></data>
   <data name="FactoryAllBuilt" xml:space="preserve"><value>already had a factory in every city and passed</value></data>
   <data name="FactoryBlockaded" xml:space="preserve"><value>could not build a factory: every free city is occupied by hostile armies</value></data>

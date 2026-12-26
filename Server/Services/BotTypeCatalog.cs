@@ -118,7 +118,12 @@ public sealed class BotTypeCatalog
         return StringComparer.OrdinalIgnoreCase.Compare(a, b);
     }
 
-    private static bool TryParseGeneration(string name, out int generation)
+    internal static string ResolveEffectiveBotType(string botType)
+        => botType.Equals(BestRlBotType, StringComparison.OrdinalIgnoreCase)
+            ? BestRlModelTarget
+            : botType;
+
+    internal static bool TryParseGeneration(string name, out int generation)
     {
         generation = 0;
         return name.Length > VersionedRlPrefix.Length

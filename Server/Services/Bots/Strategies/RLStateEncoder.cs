@@ -399,11 +399,20 @@ public static class RLStateEncoder
     /// anything for this nation from the position as it stands. The state vector's per-move preview and
     /// the training reward that judges the move use this one definition.
     /// </summary>
-    public static bool IsWastedRondelSpace(Game game, NationState actingNs, int targetSlot)
+    public static bool IsWastedRondelSpace(Game game, NationState actingNs, int targetSlot, int moveCost = 0, bool allowFullShortfall = false)
     {
         if (targetSlot == RondelData.FactorySlot)
         {
-            if (actingNs.Treasury < 5) return true;
+            if (allowFullShortfall)
+            {
+                var ctrl = game.Players.FirstOrDefault(p => p.Id == actingNs.ControllerId);
+                int cashAfterMove = Math.Max(0, (ctrl?.Cash ?? 0) - moveCost);
+                if (!TreasuryFundingRules.CanAfford(actingNs.Treasury, cashAfterMove, GameConstants.FactoryCost)) return true;
+            }
+            else if (actingNs.Treasury < GameConstants.FactoryCost)
+            {
+                return true;
+            }
             var homeCities = TerritoryData.AllTerritories.Where(t => t.Nation == actingNs.Nation && t.CityType != CityType.None);
             return homeCities.All(city =>
             {
@@ -414,7 +423,13 @@ public static class RLStateEncoder
         }
         if (targetSlot == RondelData.ImportSlot)
         {
-            return actingNs.Treasury < 1;
+            if (allowFullShortfall)
+            {
+                var ctrl = game.Players.FirstOrDefault(p => p.Id == actingNs.ControllerId);
+                int cashAfterMove = Math.Max(0, (ctrl?.Cash ?? 0) - moveCost);
+                return !TreasuryFundingRules.CanAfford(actingNs.Treasury, cashAfterMove, GameConstants.ImportUnitCost);
+            }
+            return actingNs.Treasury < GameConstants.ImportUnitCost;
         }
         if (RondelData.IsManeuverSlot(targetSlot))
         {

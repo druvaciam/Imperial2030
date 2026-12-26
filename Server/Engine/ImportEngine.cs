@@ -90,24 +90,26 @@ public static class ImportEngine
 
     /// <summary>
     /// Buys and places one unit for <see cref="Game.CurrentTurnNation"/>, paying
-    /// <see cref="GameConstants.ImportUnitCost"/> from the treasury. Does NOT mark the import as done or
+    /// <see cref="GameConstants.ImportUnitCost"/> from the treasury first, or from the controller's
+    /// personal cash if treasury is empty (p.7 "Separate Funds"). Does NOT mark the import as done or
     /// log it - a step-by-step caller does that with <see cref="CompleteImport"/> once it has placed its
     /// last unit; <see cref="Import"/> does it for the batch.
     /// </summary>
     public static EngineResult PlaceOne(ApplicationDbContext? context, Game game, string territoryId, UnitType unitType)
     {
-        var refusal = TurnRefusal(game, out var nationState, out _);
+        var refusal = TurnRefusal(game, out var nationState, out var controller);
         if (refusal != null) return EngineResult.Fail(refusal);
-        if (nationState.Treasury < GameConstants.ImportUnitCost) return EngineResult.Fail($"Insufficient treasury. Cost: {GameConstants.ImportUnitCost}M");
+        if (!TreasuryFundingRules.CanAfford(nationState.Treasury, controller.Cash, GameConstants.ImportUnitCost))
+            return EngineResult.Fail($"Insufficient funds. Cost: {GameConstants.ImportUnitCost}M");
 
         refusal = PlacementRefusal(game, nationState.Nation, territoryId, unitType);
         if (refusal != null) return EngineResult.Fail(refusal);
 
-        Place(context, game, nationState, territoryId, unitType);
+        Place(context, game, nationState, controller, territoryId, unitType);
         return EngineResult.Success;
     }
 
-    private static void Place(ApplicationDbContext? context, Game game, NationState nationState, string territoryId, UnitType unitType)
+    private static int Place(ApplicationDbContext? context, Game game, NationState nationState, Player controller, string territoryId, UnitType unitType)
     {
         var newUnit = new Unit
         {
@@ -123,15 +125,23 @@ public static class ImportEngine
         game.Units.Add(newUnit);
         context?.Units.Add(newUnit);
 
-        nationState.Treasury -= GameConstants.ImportUnitCost;
+        var (fromTreasury, fromPersonal) = TreasuryFundingRules.ComputeSplit(
+            nationState.Treasury, controller.Cash, GameConstants.ImportUnitCost);
+        nationState.Treasury -= fromTreasury;
+        if (fromPersonal > 0)
+        {
+            controller.Cash -= fromPersonal;
+            if (context != null) context.Entry(controller).State = EntityState.Modified;
+        }
         if (context != null) context.Entry(nationState).State = EntityState.Modified;
+        return fromPersonal;
     }
 
     /// <summary>
     /// Closes an import for <see cref="Game.CurrentTurnNation"/>: marks it done for the turn and logs what
     /// was placed - or that nothing was.
     /// </summary>
-    public static void CompleteImport(ApplicationDbContext? context, Game game, IReadOnlyList<(UnitType UnitType, string TerritoryId)> placed)
+    public static void CompleteImport(ApplicationDbContext? context, Game game, IReadOnlyList<(UnitType UnitType, string TerritoryId)> placed, int personalContribution = 0)
     {
         var nationState = game.NationStates.First(n => n.Nation == game.CurrentTurnNation);
         var controller = game.Players.First(p => p.Id == nationState.ControllerId);
@@ -146,7 +156,7 @@ public static class ImportEngine
         }
         else
         {
-            GameLogger.LogImport(context, game, placed.Count, placed, nationState.Nation, playerName);
+            GameLogger.LogImport(context, game, placed.Count, placed, nationState.Nation, playerName, personalContribution);
         }
     }
 
@@ -157,14 +167,15 @@ public static class ImportEngine
     /// </summary>
     public static EngineResult Import(ApplicationDbContext? context, Game game, IReadOnlyList<(UnitType UnitType, string TerritoryId)> units)
     {
-        var refusal = TurnRefusal(game, out var nationState, out _);
+        var refusal = TurnRefusal(game, out var nationState, out var controller);
         if (refusal != null) return EngineResult.Fail(refusal);
 
         if (units.Count > GameConstants.MaxImportUnits) return EngineResult.Fail($"Cannot import more than {GameConstants.MaxImportUnits} units.");
         if (units.Count == 0) return EngineResult.Fail("No units specified.");
 
         int cost = units.Count * GameConstants.ImportUnitCost;
-        if (nationState.Treasury < cost) return EngineResult.Fail($"Insufficient treasury. Cost: {cost}M");
+        if (!TreasuryFundingRules.CanAfford(nationState.Treasury, controller.Cash, cost))
+            return EngineResult.Fail($"Insufficient funds. Cost: {cost}M (treasury {nationState.Treasury}M + personal cash {controller.Cash}M)");
 
         // Validate placement - all of it before any of it, counting the request's own units toward the cap.
         int plannedArmies = 0, plannedFleets = 0;
@@ -176,11 +187,12 @@ public static class ImportEngine
         }
 
         // Execute
+        int totalPersonal = 0;
         foreach (var (unitType, territoryId) in units)
         {
-            Place(context, game, nationState, territoryId, unitType);
+            totalPersonal += Place(context, game, nationState, controller, territoryId, unitType);
         }
-        CompleteImport(context, game, units);
+        CompleteImport(context, game, units, totalPersonal);
         return EngineResult.Success;
     }
 }

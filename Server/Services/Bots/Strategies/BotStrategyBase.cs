@@ -396,6 +396,66 @@ public abstract class BotStrategyBase : IBotStrategy
         return false;
     }
 
+    // Conservative personal-cash shortfall heuristics (Imperial-2030-Rules.pdf p.7 "Separate Funds")
+    // shared by built-in heuristic bots and legacy RL models (RL-5..RL-10) that were trained before
+    // personal-cash funding was enabled. Newly trained RL-11+ models learn the full trade-off directly.
+    public const int MaxHeuristicFactoryShortfall = 2;
+    public const int FactoryShortfall1MEndgamePowerCap = 20;
+    public const int FactoryShortfall2MEndgamePowerCap = 15;
+    public const int MaxHeuristicImportShortfallUnderThreat = 2;
+    public const int ImportShortfallEndgamePowerCap = 20;
+    public const int FirstLearnedPersonalShortfallGeneration = 11;
+
+    /// <summary>
+    /// Whether a heuristic bot or legacy RL model should allow funding a Factory build (including a
+    /// 1M-2M personal-cash shortfall when treasury is 3M-4M). Never authorizes 3M-5M personal cash
+    /// shortfalls or late-game personal-cash factory builds that won't pay back before game end.
+    /// </summary>
+    public static bool CanFundFactoryWithPersonalShortfall(Game game, NationState ns, Player controller, int moveCost = 0)
+    {
+        if (ns.Treasury >= GameConstants.FactoryCost) return true;
+
+        int shortfall = GameConstants.FactoryCost - ns.Treasury;
+        if (shortfall > MaxHeuristicFactoryShortfall) return false;
+        if (controller.Cash < moveCost + shortfall) return false;
+
+        int maxPower = game.NationStates.Count > 0 ? game.NationStates.Max(n => n.Power) : 0;
+        if (shortfall == 1) return maxPower < FactoryShortfall1MEndgamePowerCap;
+        return maxPower < FactoryShortfall2MEndgamePowerCap && ns.Power < FactoryShortfall2MEndgamePowerCap;
+    }
+
+    /// <summary>
+    /// Whether a heuristic bot or legacy RL model should allow funding an Import unit (including up to
+    /// 2M personal cash when treasury is empty and a home province is occupied by a hostile foreign army).
+    /// </summary>
+    public static bool CanFundNextImportWithPersonalShortfall(
+        Game game,
+        NationState ns,
+        Player controller,
+        int personalSpentSoFar,
+        int moveCost = 0)
+    {
+        if (ns.Treasury >= GameConstants.ImportUnitCost) return true;
+        if (personalSpentSoFar >= MaxHeuristicImportShortfallUnderThreat) return false;
+        if (controller.Cash < moveCost + GameConstants.ImportUnitCost) return false;
+
+        int maxPower = game.NationStates.Count > 0 ? game.NationStates.Max(n => n.Power) : 0;
+        if (maxPower >= ImportShortfallEndgamePowerCap) return false;
+
+        bool hasHostileInHome = game.Units.Any(u =>
+            u.Nation != ns.Nation
+            && u.UnitType == UnitType.Army
+            && u.IsHostile
+            && TerritoryData.AllTerritories.Any(t => t.Id == u.TerritoryId && t.Nation == ns.Nation));
+        return hasHostileInHome;
+    }
+
+    public virtual bool CanUsePersonalCashForFactory(Game game, NationState ns, Player controller)
+        => CanFundFactoryWithPersonalShortfall(game, ns, controller);
+
+    public virtual bool CanUsePersonalCashForNextImport(Game game, NationState ns, Player controller, int personalSpentSoFar)
+        => CanFundNextImportWithPersonalShortfall(game, ns, controller, personalSpentSoFar);
+
     protected bool CanBuildFactory(Game game, Nation nation)
     {
         var homeCities = TerritoryData.AllTerritories.Where(t => t.Nation == nation && t.CityType != CityType.None);

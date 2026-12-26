@@ -35,5 +35,9 @@ namespace Imperial2030.Shared.Models
         // and additive, so action logs written before this field existed still deserialize - they simply
         // carry no route, and consumers fall back to drawing the move direct.
         public List<string>? RouteVia { get; set; }
+        // Personal cash contributed by the nation's controller to cover a treasury shortfall (e.g.
+        // Factory build under Imperial-2030-Rules.pdf p.7 "Separate Funds"). Null when the treasury
+        // covered the full cost, preserving legacy log output verbatim.
+        public int? PersonalContribution { get; set; }
     }
 }

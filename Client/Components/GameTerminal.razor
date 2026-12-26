@@ -115,7 +115,14 @@
                                 // baked in English by the server when the action was logged, while the id
                                 // maps to a localized name here.
                                 var locationNames = meta.Units.Select(u => L["UnitInTerritory", Names.UnitType(u.UnitType), Names.Territory(u.TerritoryId)].Value);
-                                <span class="message">@L["ImportedUnits", meta.ImportedCount, string.Join(", ", locationNames)]</span>
+                                @if (meta.PersonalContribution is > 0)
+                                {
+                                    <span class="message">@L["ImportedUnitsWithPersonal", meta.ImportedCount, string.Join(", ", locationNames), meta.PersonalContribution.Value]</span>
+                                }
+                                else
+                                {
+                                    <span class="message">@L["ImportedUnits", meta.ImportedCount, string.Join(", ", locationNames)]</span>
+                                }
                             }
                         }
                         catch (Exception ex)
@@ -305,7 +312,14 @@
                             var meta = System.Text.Json.JsonSerializer.Deserialize<ActionMetadata>(action.Metadata, new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
                             if (meta != null && meta.TerritoryId != null)
                             {
-                                <span class="message">@L["BuiltFactory", Names.Territory(meta.TerritoryId)]</span>
+                                @if (meta.PersonalContribution is > 0)
+                                {
+                                    <span class="message">@L["BuiltFactoryWithPersonal", Names.Territory(meta.TerritoryId), meta.PersonalContribution.Value]</span>
+                                }
+                                else
+                                {
+                                    <span class="message">@L["BuiltFactory", Names.Territory(meta.TerritoryId)]</span>
+                                }
                             }
                         }
                         catch (Exception ex)

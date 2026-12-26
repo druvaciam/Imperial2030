@@ -72,9 +72,14 @@ public static class FactoryEngine
         var refusal = SiteRefusal(game, nation, territoryDef);
         if (refusal != null) return EngineResult.Fail(refusal);
 
-        // 5. Validate Cost (5M from Nation Treasury - p.7 "The nation pays 5 million into the bank")
+        // 5. Validate Cost (5M from Nation Treasury, with optional personal-cash top-up per p.7
+        // "Separate Funds": "they are allowed to give personal cash to the treasury at any time in
+        // order to support it financially.")
         const int FactoryCost = GameConstants.FactoryCost;
-        if (nationState.Treasury < FactoryCost) return EngineResult.Fail($"Nation treasury insufficient. Need {FactoryCost}M.");
+        if (!TreasuryFundingRules.CanAfford(nationState.Treasury, controller.Cash, FactoryCost))
+        {
+            return EngineResult.Fail($"Insufficient funds. Need {FactoryCost}M (treasury {nationState.Treasury}M + personal cash {controller.Cash}M).");
+        }
 
         // 6. Execute Build. Setup creates a TerritoryState for every territory; a missing one is created
         // rather than refused.
@@ -87,7 +92,12 @@ public static class FactoryEngine
             context?.TerritoryStates.Add(territoryState);
         }
 
-        nationState.Treasury -= FactoryCost;
+        var (fromTreasury, fromPersonal) = TreasuryFundingRules.ComputeSplit(nationState.Treasury, controller.Cash, FactoryCost);
+        nationState.Treasury -= fromTreasury;
+        if (fromPersonal > 0)
+        {
+            controller.Cash -= fromPersonal;
+        }
         territoryState.HasFactory = true;
 
         // Set flag. The turn does not advance here: Factory is the action of a turn whose rondel move
@@ -97,12 +107,13 @@ public static class FactoryEngine
         if (context != null)
         {
             context.Entry(nationState).State = EntityState.Modified;
+            if (fromPersonal > 0) context.Entry(controller).State = EntityState.Modified;
             // A state created just above is already tracked as Added; forcing Modified would make EF
             // issue an UPDATE for a row that does not exist yet.
             if (!createdState) context.Entry(territoryState).State = EntityState.Modified;
         }
 
-        GameLogger.LogFactoryBuild(context, game, territoryDef!.Name, nation, controller.GetPlayerName(context));
+        GameLogger.LogFactoryBuild(context, game, territoryDef!.Name, nation, controller.GetPlayerName(context), fromPersonal);
         return EngineResult.Success;
     }
 }

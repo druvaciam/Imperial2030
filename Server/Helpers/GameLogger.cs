@@ -99,10 +99,14 @@ public static class GameLogger
         LogAction(context, game, "FlagPlacement", newController, actualPlayerName, new FlagPlacementMetadata { TerritoryId = territoryId, OldController = oldController, NewController = newController });
     }
 
-    public static void LogFactoryBuild(ApplicationDbContext? context, Game game, string cityName, Nation nation, string playerName)
+    public static void LogFactoryBuild(ApplicationDbContext? context, Game game, string cityName, Nation nation, string playerName, int personalContribution = 0)
     {
         string territoryId = TerritoryData.AllTerritories.FirstOrDefault(t => t.Name == cityName)?.Id ?? cityName;
-        LogAction(context, game, "Factory", nation, playerName, new ActionMetadata { TerritoryId = territoryId });
+        LogAction(context, game, "Factory", nation, playerName, new ActionMetadata
+        {
+            TerritoryId = territoryId,
+            PersonalContribution = personalContribution > 0 ? personalContribution : null
+        });
     }
 
     /// <summary>
@@ -285,11 +289,12 @@ public static class GameLogger
         LogAction(context, game, "Taxation", nation, playerName, metadata);
     }
 
-    public static void LogImport(ApplicationDbContext? context, Game game, int importedCount, IEnumerable<(UnitType UnitType, string TerritoryId)> units, Nation nation, string playerName)
+    public static void LogImport(ApplicationDbContext? context, Game game, int importedCount, IEnumerable<(UnitType UnitType, string TerritoryId)> units, Nation nation, string playerName, int personalContribution = 0)
     {
         var metadata = new ImportMetadata
         {
             ImportedCount = importedCount,
+            PersonalContribution = personalContribution > 0 ? personalContribution : null,
             Units = units.Select(u => new ImportUnitInfo
             {
                 UnitType = u.UnitType,

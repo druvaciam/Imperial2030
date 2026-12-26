@@ -6,6 +6,9 @@ namespace Imperial2030.Shared.Models
     {
         public int ImportedCount { get; set; }
         public List<ImportUnitInfo> Units { get; set; } = new();
+        // Personal cash contributed by the controller when treasury did not cover the full import cost
+        // (Imperial-2030-Rules.pdf p.7 "Separate Funds"). Null when treasury covered all imported units.
+        public int? PersonalContribution { get; set; }
     }
 
     public class ImportUnitInfo

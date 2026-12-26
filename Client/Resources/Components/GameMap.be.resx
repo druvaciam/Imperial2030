@@ -63,6 +63,10 @@
   <data name="Factory_AlreadyExists" xml:space="preserve"><value>Фабрыка ўжо існуе</value></data>
   <data name="Factory_Need5M" xml:space="preserve"><value>Нацыі патрэбна 5M, каб пабудаваць фабрыку.</value></data>
   <data name="Factory_BuildConfirm" xml:space="preserve"><value>Пабудаваць фабрыку ў {0} за 5M?</value></data>
+  <data name="Factory_BuildConfirmWithPersonal" xml:space="preserve"><value>Пабудаваць фабрыку ў {0} за 5M ({1}M казна + {2}M асабістыя сродкі)?</value></data>
+  <data name="Factory_ConfirmTitle" xml:space="preserve"><value>Пабудаваць фабрыку</value></data>
+  <data name="Factory_Cancel" xml:space="preserve"><value>Адмена</value></data>
+  <data name="Factory_ConfirmBtn" xml:space="preserve"><value>Пабудаваць</value></data>
   <data name="Factory_BuildFailed" xml:space="preserve"><value>Памылка: {0}</value></data>
 
   <!-- Errors -->

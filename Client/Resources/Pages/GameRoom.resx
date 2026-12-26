@@ -76,10 +76,12 @@
   <data name="CurrentTurn" xml:space="preserve"><value>Current Turn</value></data>
   <data name="BuildFactory_Title" xml:space="preserve"><value>Build Factory</value></data>
   <data name="BuildFactory_Prompt" xml:space="preserve"><value>Select a home territory to build a factory (Cost: 5M).</value></data>
+  <data name="BuildFactory_PersonalSplit" xml:space="preserve"><value>Treasury: {0}M + your personal cash: {1}M</value></data>
   <data name="Import_Title" xml:space="preserve"><value>Import Units</value></data>
   <data name="Import_Prompt" xml:space="preserve"><value>Cost: 1M per unit. Max 3.</value></data>
   <data name="Import_AddUnit" xml:space="preserve"><value>+ Add Unit</value></data>
   <data name="Import_Confirm" xml:space="preserve"><value>Confirm Import ({0}M)</value></data>
+  <data name="Import_ConfirmWithPersonal" xml:space="preserve"><value>Confirm Import ({0}M: {1}M treasury + {2}M cash)</value></data>
   <data name="ExecuteProduction" xml:space="preserve"><value>Execute Production</value></data>
   <data name="ExecuteTaxation" xml:space="preserve"><value>Execute Taxation</value></data>
   <data name="EndTurn" xml:space="preserve"><value>End Turn</value></data>
@@ -164,7 +166,14 @@
   <data name="Toast_AddBotFailed" xml:space="preserve"><value>Failed to add bot: {0}</value></data>
   <data name="Toast_RemoveBotFailed" xml:space="preserve"><value>Failed to remove bot: {0}</value></data>
   <data name="Toast_RondelTooFar" xml:space="preserve"><value>You cannot move more than {0} spaces on the rondel!</value></data>
-  <data name="Confirm_MoveCost" xml:space="preserve"><value>This move will cost {0}M. Proceed?</value></data>
+  <data name="Confirm_MoveCost" xml:space="preserve"><value>This rondel move will cost {0}M from your personal cash.</value></data>
+  <data name="ConfirmModal_MoveTitle" xml:space="preserve"><value>Confirm Move</value></data>
+  <data name="ConfirmModal_Question" xml:space="preserve"><value>Do you want to proceed?</value></data>
+  <data name="ConfirmModal_Proceed" xml:space="preserve"><value>Proceed</value></data>
+  <data name="Warn_FactoryUsesPersonalCash" xml:space="preserve"><value>Treasury only has {0}M. Building a factory will also take {1}M from your personal cash.</value></data>
+  <data name="Warn_NoFundsForFactory" xml:space="preserve"><value>Not enough funds ({0}M treasury + {1}M your cash &lt; 5M). You will not be able to build a factory.</value></data>
+  <data name="Warn_ImportUsesPersonalCash" xml:space="preserve"><value>Treasury is empty (0M). Importing units will cost 1M each from your personal cash (up to {0} units).</value></data>
+  <data name="Warn_NoFundsForImport" xml:space="preserve"><value>Treasury is empty (0M) and you have no personal cash left to import any units.</value></data>
   <data name="Warn_NoTreasuryForFactory" xml:space="preserve"><value>You have less than 5M in your treasury. You will not be able to build a factory.</value></data>
   <data name="Warn_AllFactoriesBuilt" xml:space="preserve"><value>All of your home provinces already have factories built. You cannot build any more.</value></data>
   <data name="Warn_NoFactories" xml:space="preserve"><value>You do not have any factories. You will not produce any units.</value></data>

@@ -48,12 +48,14 @@
   <data name="Factory_CanBuild" xml:space="preserve"><value>Можна пабудаваць: {0}</value></data>
   <data name="Factory_No_MaxReached" xml:space="preserve"><value>Не (дасягнуты максімум фабрыкаў)</value></data>
   <data name="Factory_No_Need5M" xml:space="preserve"><value>Не (патрэбна 5M)</value></data>
+  <data name="Factory_Yes_WithPersonal" xml:space="preserve"><value>Так ({0}M казна + {1}M асабістыя)</value></data>
   <data name="Factory_No_Blocked" xml:space="preserve"><value>Не (заблакавана ворагам)</value></data>
   <data name="Answer_Yes" xml:space="preserve"><value>Так</value></data>
 
   <!-- Import preview -->
   <data name="Import_CanImport" xml:space="preserve"><value>Можна імпартаваць: {0}</value></data>
   <data name="Import_No_Need1M" xml:space="preserve"><value>Не (патрэбна 1M)</value></data>
+  <data name="Import_Yes_WithPersonal" xml:space="preserve"><value>Так (з асабістых сродкаў)</value></data>
   <data name="Import_MaxUnits" xml:space="preserve"><value>Максімум адзінак: {0}</value></data>
 
   <!-- Production preview -->

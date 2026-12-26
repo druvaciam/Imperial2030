@@ -697,7 +697,34 @@ namespace Imperial2030.Tests
                 var result = await controller.BuildFactory(gameId, "Moscow");
 
                 var badRequest = Assert.IsType<BadRequestObjectResult>(result);
-                Assert.Contains("Nation treasury insufficient", badRequest.Value.ToString());
+                Assert.Contains("Insufficient funds", badRequest.Value.ToString());
+            }
+        }
+
+        [Fact]
+        public async Task BuildFactory_ShortfallCoveredByPersonalCash_SucceedsAndDeductsBoth()
+        {
+            var dbName = Guid.NewGuid().ToString();
+            using (var context = GetDbContext(dbName))
+            {
+                var (gameId, userId, _) = await SetupGame(context, rondelPosition: 1);
+                var ns = await context.NationStates.FirstAsync(n => n.Nation == Nation.Russia);
+                var player = await context.Players.FirstAsync(p => p.GameId == gameId && p.UserId == userId);
+                ns.Treasury = 4;
+                player.Cash = 3;
+
+                var tMoscow = new TerritoryState { TerritoryId = "Moscow", GameId = gameId, HasFactory = false };
+                context.TerritoryStates.Add(tMoscow);
+                await context.SaveChangesAsync();
+
+                var controller = GetController(context, userId);
+                var result = await controller.BuildFactory(gameId, "Moscow");
+
+                Assert.IsType<OkResult>(result);
+                var updatedNs = await context.NationStates.FirstAsync(n => n.Nation == Nation.Russia);
+                var updatedPlayer = await context.Players.FirstAsync(p => p.Id == player.Id);
+                Assert.Equal(0, updatedNs.Treasury);
+                Assert.Equal(2, updatedPlayer.Cash);
             }
         }
 

@@ -854,9 +854,17 @@ public class GameReplayService
                                 factNs.RondelPosition = RondelData.FactorySlot;
                                 context.SaveChanges();
                             }
-                            if (factNs.Treasury < 5)
+                            var factController = factNs.ControllerId.HasValue
+                                ? context.Players.FirstOrDefault(p => p.Id == factNs.ControllerId.Value)
+                                : null;
+                            int factAvailable = factNs.Treasury + (factController?.Cash ?? 0);
+                            if (factAvailable < GameConstants.FactoryCost)
                             {
-                                factNs.Treasury = 5;
+                                // Only top up treasury when even combined treasury + personal cash cannot
+                                // cover the build (legacy drift recovery); when personal cash legitimately
+                                // covered a shortfall (p.7 Separate Funds), leave treasury untouched so
+                                // BuildFactory deducts the exact treasury/cash split.
+                                factNs.Treasury += GameConstants.FactoryCost - factAvailable;
                                 context.SaveChanges();
                             }
                             var hostileInFactoryTerr = context.Units
@@ -1085,7 +1093,16 @@ public class GameReplayService
                             var impMeta = JsonSerializer.Deserialize<ImportMetadata>(action.Metadata, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
                             if (impMeta?.Units != null && impMeta.Units.Any())
                             {
-                                impNs.Treasury = Math.Max(0, impNs.Treasury - impMeta.Units.Count);
+                                var impController = impNs.ControllerId.HasValue
+                                    ? context.Players.FirstOrDefault(p => p.Id == impNs.ControllerId.Value)
+                                    : null;
+                                int loggedPersonal = impMeta.PersonalContribution ?? 0;
+                                int fromTreasury = impMeta.Units.Count - loggedPersonal;
+                                impNs.Treasury = Math.Max(0, impNs.Treasury - fromTreasury);
+                                if (impController != null && loggedPersonal > 0)
+                                {
+                                    impController.Cash = Math.Max(0, impController.Cash - loggedPersonal);
+                                }
                                 foreach (var uInfo in impMeta.Units)
                                 {
                                     var newUnit = new Unit
@@ -1102,7 +1119,7 @@ public class GameReplayService
                                 // See the matching comment in the "Production" case above — without this, a
                                 // later replay of the replay target's OWN action log has no record of where
                                 // these units came from.
-                                GameLogger.LogImport(context, impGame, impMeta.Units.Count, impMeta.Units.Select(u => (u.UnitType, u.TerritoryId)), impGame.CurrentTurnNation, action.PlayerName);
+                                GameLogger.LogImport(context, impGame, impMeta.Units.Count, impMeta.Units.Select(u => (u.UnitType, u.TerritoryId)), impGame.CurrentTurnNation, action.PlayerName, loggedPersonal);
                             }
                             context.SaveChanges();
                             result = EngineResult.Success;

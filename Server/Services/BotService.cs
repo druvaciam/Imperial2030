@@ -677,7 +677,7 @@ public class BotService
             return;
         }
 
-        if (ns.Treasury < FactoryCost)
+        if (!TreasuryFundingRules.CanAfford(ns.Treasury, controller.Cash, FactoryCost))
         {
             GameLogger.LogFactoryNotAfforded(ctx, game, ns.Nation, botName);
             ns.HasBuiltThisTurn = true; // Nothing to build; nothing left to decide
@@ -687,7 +687,8 @@ public class BotService
         // Same legality the endpoint and the RL action mask use - one definition of "buildable".
         var validCities = FactoryEngine.BuildableCities(game, ns.Nation);
 
-        var chosenCityId = validCities.Any() ? strategy.ChooseCityForFactory(game, ns.Nation, validCities) : null;
+        bool willingToFund = ns.Treasury >= FactoryCost || strategy.CanUsePersonalCashForFactory(game, ns, controller);
+        var chosenCityId = (willingToFund && validCities.Any()) ? strategy.ChooseCityForFactory(game, ns.Nation, validCities) : null;
         if (chosenCityId == null)
         {
             // Same three-way split TcpTrainingServer's wasted-Factory penalty already makes (NoMoney /
@@ -973,7 +974,7 @@ public class BotService
             return;
         }
 
-        if (ns.Treasury < ImportUnitCost)
+        if (!TreasuryFundingRules.CanAfford(ns.Treasury, controller.Cash, ImportUnitCost))
         {
             GameLogger.LogImportNotAfforded(ctx, game, ns.Nation, controller.BotName ?? "Bot");
             ns.HasImportedThisTurn = true; // Nothing to import; nothing left to decide
@@ -985,22 +986,27 @@ public class BotService
         // the sequence of questions the RL policy is trained on. Placed as decided, so the next
         // question sees the unit and the money gone.
         var placed = new List<(UnitType UnitType, string TerritoryId)>();
-        while (placed.Count < GameConstants.MaxImportUnits && ns.Treasury >= ImportUnitCost)
+        int personalSpent = 0;
+        while (placed.Count < GameConstants.MaxImportUnits
+            && TreasuryFundingRules.CanAfford(ns.Treasury, controller.Cash, ImportUnitCost)
+            && (ns.Treasury >= ImportUnitCost || strategy.CanUsePersonalCashForNextImport(game, ns, controller, personalSpent)))
         {
             var next = strategy.ChooseNextImport(game, ns, GameConstants.MaxImportUnits - placed.Count, homeTerritories);
             if (next == null) break;
 
+            bool usesPersonal = ns.Treasury < ImportUnitCost;
             // The strategy filtered for legality; a refusal means its view of the board disagrees with the rule.
             var place = ImportEngine.PlaceOne(ctx, game, next.Value.TerritoryId, next.Value.Type);
             if (!place.Ok)
             {
                 throw new InvalidOperationException($"Bot {controller.BotName} chose an illegal import for {nation}: {place.Error}");
             }
+            if (usesPersonal) personalSpent += ImportUnitCost;
             placed.Add((next.Value.Type, next.Value.TerritoryId));
         }
 
         // Nothing placed is still the turn's Import action: closed and logged as such.
-        ImportEngine.CompleteImport(ctx, game, placed);
+        ImportEngine.CompleteImport(ctx, game, placed, personalSpent);
     }
 
     public async Task BotInvestorAction(ApplicationDbContext? ctx, Game game, Player actor)

@@ -70,6 +70,7 @@ public class TcpTrainingServer : BackgroundService
         /// wasted-import-with-money penalty, its contents are what ImportEngine.CompleteImport logs.
         /// </summary>
         public List<(UnitType UnitType, string TerritoryId)> ImportPlacedThisSequence { get; set; } = new();
+        public int ImportPersonalSpentThisSequence { get; set; }
 
         /// <summary>
         /// Board-position baseline for the RL-controlled nation's current Maneuver. Set on arriving on
@@ -584,7 +585,7 @@ public class TcpTrainingServer : BackgroundService
             preHostilesInHome = game.Units.Count(u => homeTerritories.Contains(u.TerritoryId) && u.Nation != preNs.Nation && u.IsHostile);
             preProductionWasted = IsWastedRondelSpace(game, preNs, RondelData.ProductionSlot1);
             preManeuverWasted = IsWastedRondelSpace(game, preNs, RondelData.ManeuverSlot1);
-            preFactoryWasted = IsWastedRondelSpace(game, preNs, RondelData.FactorySlot);
+            preFactoryWasted = IsWastedRondelSpace(game, preNs, RondelData.FactorySlot, moveCost: 0, allowFullShortfall: true);
             preAllFactoriesBuilt = TerritoryData.AllTerritories
                 .Where(t => t.Nation == preNs.Nation && t.CityType != CityType.None)
                 .All(city => game.TerritoryStates.Any(t => t.TerritoryId == city.Id && t.HasFactory));
@@ -633,6 +634,7 @@ public class TcpTrainingServer : BackgroundService
             session.PendingImportRemaining = null;
             session.ImportSequenceNation = null;
             session.ImportPlacedThisSequence = new();
+            session.ImportPersonalSpentThisSequence = 0;
         }
 
         var factoryBuildNs = game.NationStates.FirstOrDefault(n => n.Nation == game.CurrentTurnNation);
@@ -649,7 +651,7 @@ public class TcpTrainingServer : BackgroundService
             float skipPenalty = AvoidableFactorySkipPenaltyFor(game, ns);
             bool built = false;
 
-            if (req.Action >= RLBotStrategy.FactoryBuildActionBase && req.Action < RLBotStrategy.FactoryBuildActionBase + RLBotStrategy.FactoryBuildActionCount && ns.Treasury >= FactoryCost)
+            if (req.Action >= RLBotStrategy.FactoryBuildActionBase && req.Action < RLBotStrategy.FactoryBuildActionBase + RLBotStrategy.FactoryBuildActionCount && TreasuryFundingRules.CanAfford(ns.Treasury, player.Cash, FactoryCost))
             {
                 int slotIndex = req.Action - RLBotStrategy.FactoryBuildActionBase;
                 var (orderedHome, canBuild) = GetFactoryBuildOptions(game, ns);
@@ -717,21 +719,24 @@ public class TcpTrainingServer : BackgroundService
                 if (slotIndex < orderedHome.Count && ImportEngine.CanPlace(game, ns.Nation, orderedHome[slotIndex].Id, unitType))
                 {
                     var territoryId = orderedHome[slotIndex].Id;
+                    bool usesPersonal = ns.Treasury < GameConstants.ImportUnitCost;
                     var place = ImportEngine.PlaceOne(null, game, territoryId, unitType);
                     if (!place.Ok)
                     {
                         // The mask said this placement was legal; the engine disagreeing is a bug in the mask.
                         throw new InvalidOperationException($"Training step: mask allowed importing a {unitType} to {territoryId} for {ns.Nation} but the engine refused: {place.Error}");
                     }
+                    if (usesPersonal) session.ImportPersonalSpentThisSequence += GameConstants.ImportUnitCost;
                     session.PendingImportRemaining--;
                     session.ImportPlacedThisSequence.Add((unitType, territoryId));
                 }
 
                 if (session.PendingImportRemaining <= 0)
                 {
-                    ImportEngine.CompleteImport(null, game, session.ImportPlacedThisSequence);
+                    ImportEngine.CompleteImport(null, game, session.ImportPlacedThisSequence, session.ImportPersonalSpentThisSequence);
                     session.PendingImportRemaining = null;
                     session.ImportSequenceNation = null;
+                    session.ImportPersonalSpentThisSequence = 0;
                 }
             }
             else
@@ -739,16 +744,17 @@ public class TcpTrainingServer : BackgroundService
                 // Stop action, or an invalid/unrecognized action for this stage — finalize either way.
                 // This is the only path that can resolve the sequence with nothing placed (the "ran out of
                 // remaining slots" branch above can only be reached right after a successful placement), and
-                // the sequence only ever starts when treasury >= 1 (see where PendingImportRemaining is set),
+                // the sequence only ever starts when funds >= 1 (see where PendingImportRemaining is set),
                 // so reaching here with zero placed unambiguously means affordable Import got wasted entirely.
-                if (session.ImportPlacedThisSequence.Count == 0)
+                if (session.ImportPlacedThisSequence.Count == 0 && ns.Treasury >= GameConstants.ImportUnitCost)
                 {
                     _logger.LogWarning($"[RL PENALTY] Wasted Import action by {ns.Nation}. Had money but imported 0 units.");
                     shaping.Add(-7.0f);
                 }
-                ImportEngine.CompleteImport(null, game, session.ImportPlacedThisSequence);
+                ImportEngine.CompleteImport(null, game, session.ImportPlacedThisSequence, session.ImportPersonalSpentThisSequence);
                 session.PendingImportRemaining = null;
                 session.ImportSequenceNation = null;
+                session.ImportPersonalSpentThisSequence = 0;
             }
         }
         else if (session.PendingHostility is { } posture && !game.IsInvestorTurn)
@@ -932,11 +938,13 @@ public class TcpTrainingServer : BackgroundService
             if (!isInvestorTurn && postMoveNs != null && postMoveNs.ControllerId == session.RLPlayerId && LandedThisTurn(postMoveNs, RondelData.ImportSlot) && !postMoveNs.HasImportedThisTurn)
             {
                 wasImportAction = true;
-                if (postMoveNs.Treasury >= GameConstants.ImportUnitCost)
+                int totalImportFunds = postMoveNs.Treasury + player.Cash;
+                if (totalImportFunds >= GameConstants.ImportUnitCost)
                 {
-                    session.PendingImportRemaining = Math.Min(RLBotStrategy.MaxImportUnits, postMoveNs.Treasury);
+                    session.PendingImportRemaining = Math.Min(RLBotStrategy.MaxImportUnits, totalImportFunds);
                     session.ImportSequenceNation = postMoveNs.Nation;
                     session.ImportPlacedThisSequence = new();
+                    session.ImportPersonalSpentThisSequence = 0;
                 }
                 else
                 {
@@ -1189,12 +1197,13 @@ public class TcpTrainingServer : BackgroundService
                 moveCostAlreadyPenalized = true;
             }
 
-            // Factory (slot 1) wasted: not enough treasury OR no valid cities to build in
+            // Factory (slot 1) wasted: not enough combined treasury + cash after move OR no valid cities to build in
             if (targetSlot == RondelData.FactorySlot && preNs != null)
             {
                 // Judged on the board the agent moved on (snapshotted above), like Production and Maneuver.
-                bool noMoney = preTreasury.HasValue && preTreasury < 5;
-                if (preFactoryWasted)
+                // player.Cash here already reflects any rondel moveCost paid on this step.
+                bool noMoney = preTreasury.HasValue && !TreasuryFundingRules.CanAfford(preTreasury.Value, player.Cash, FactoryCost);
+                if (preFactoryWasted || noMoney)
                 {
                     bool allBuilt = preAllFactoriesBuilt;
                     bool blocked = !noMoney && !allBuilt;
@@ -1221,9 +1230,9 @@ public class TcpTrainingServer : BackgroundService
                 _logger.LogWarning($"[RL PENALTY] {preNs?.Nation} walked past a Taxation worth {preTaxPowerGain} power (+{preTaxBonus}M bonus) to reach {RondelData.GetSlotName(targetSlot)}. Penalty: -{skipPenalty}");
                 shaping.Add(-skipPenalty);
             }
-            if (targetSlot == RondelData.ImportSlot && preTreasury.HasValue && preTreasury < 1)
+            if (targetSlot == RondelData.ImportSlot && preTreasury.HasValue && !TreasuryFundingRules.CanAfford(preTreasury.Value, player.Cash, GameConstants.ImportUnitCost))
             {
-                _logger.LogWarning($"[RL PENALTY] Wasted Import action by {preNs?.Nation}. Treasury < 1, Cost: {moveCost}M");
+                _logger.LogWarning($"[RL PENALTY] Wasted Import action by {preNs?.Nation}. Treasury + cash < 1, Cost: {moveCost}M");
                 shaping.Add(-7.0f);
                 shaping.Add(-(moveCost * 10.0f));
                 moveCostAlreadyPenalized = true;
@@ -1514,8 +1523,8 @@ public class TcpTrainingServer : BackgroundService
     /// per-move preview loop, so the warning flag the policy is shown and the reward that judges the move
     /// are one definition and cannot drift apart.
     /// </summary>
-    public static bool IsWastedRondelSpace(Game game, NationState actingNs, int targetSlot)
-        => RLStateEncoder.IsWastedRondelSpace(game, actingNs, targetSlot);
+    public static bool IsWastedRondelSpace(Game game, NationState actingNs, int targetSlot, int moveCost = 0, bool allowFullShortfall = false)
+        => RLStateEncoder.IsWastedRondelSpace(game, actingNs, targetSlot, moveCost, allowFullShortfall);
 
     /// <summary>
     /// The question the agent is being asked now, and what it is about - the same context the live strategy
@@ -1652,7 +1661,7 @@ public class TcpTrainingServer : BackgroundService
 
             case RLDecision.FactoryBuild:
                 mask[RLBotStrategy.FactorySkipAction] = true;
-                if (ns!.Treasury >= 5)
+                if (TreasuryFundingRules.CanAfford(ns!.Treasury, rlPlayer.Cash, FactoryCost))
                 {
                     var (orderedHome, canBuild) = GetFactoryBuildOptions(game, ns);
                     for (int slotIdx = 0; slotIdx < orderedHome.Count && slotIdx < RLBotStrategy.FactoryBuildActionCount; slotIdx++)
