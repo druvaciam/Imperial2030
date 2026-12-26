@@ -48,12 +48,14 @@ Controller must cover deficit.</value></data>
   <data name="Factory_CanBuild" xml:space="preserve"><value>Can Build: {0}</value></data>
   <data name="Factory_No_MaxReached" xml:space="preserve"><value>No (Max Factories Reached)</value></data>
   <data name="Factory_No_Need5M" xml:space="preserve"><value>No (Need 5M)</value></data>
+  <data name="Factory_Yes_WithPersonal" xml:space="preserve"><value>Yes ({0}M treasury + {1}M cash)</value></data>
   <data name="Factory_No_Blocked" xml:space="preserve"><value>No (Blocked by Hostiles)</value></data>
   <data name="Answer_Yes" xml:space="preserve"><value>Yes</value></data>
 
   <!-- Import preview -->
   <data name="Import_CanImport" xml:space="preserve"><value>Can Import: {0}</value></data>
   <data name="Import_No_Need1M" xml:space="preserve"><value>No (Need 1M)</value></data>
+  <data name="Import_Yes_WithPersonal" xml:space="preserve"><value>Yes (from personal cash)</value></data>
   <data name="Import_MaxUnits" xml:space="preserve"><value>Max Units: {0}</value></data>
 
   <!-- Production preview -->

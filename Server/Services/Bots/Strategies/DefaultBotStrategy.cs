@@ -46,7 +46,9 @@ public class DefaultBotStrategy : BotStrategyBase
     {
         return slot switch
         {
-            1 => (ns.Treasury >= 5 && CanBuildFactory(game, ns.Nation)) ? 25 : 0,       // Factory
+            1 => (CanBuildFactory(game, ns.Nation) && CanFundFactoryWithPersonalShortfall(game, ns, controller))
+                ? (ns.Treasury >= GameConstants.FactoryCost ? 25 : 20)
+                : 0,       // Factory
             2 or 6 => units >= factories + MaximumUnitsAboveFactoryCount
                 ? 0
                 : ScoreProduction(game, ns, controller),                     // Production
@@ -132,7 +134,9 @@ public class DefaultBotStrategy : BotStrategyBase
 
     private double ScoreImport(Game game, NationState nationState, Player controller)
     {
-        if (nationState.Treasury <= 0 || !HasLegalImport(game, nationState.Nation)) return 0;
+        bool canAffordImport = nationState.Treasury > 0
+            || CanFundNextImportWithPersonalShortfall(game, nationState, controller, personalSpentSoFar: 0);
+        if (!canAffordImport || !HasLegalImport(game, nationState.Nation)) return 0;
 
         var defense = HomeDefenseHelper.Assess(game, nationState.Nation, controller.Id);
         int landDeficit = defense.Sum(province => province.LandDefenseDeficit);

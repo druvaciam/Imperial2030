@@ -65,7 +65,7 @@ public class RondelActionEngineTests
     [Fact]
     public void FactoryRefusesAForeignCityAnOccupiedCityAndAnEmptyTreasury()
     {
-        var (game, ns, _) = BuildGame(Nation.Russia, RondelData.FactorySlot, treasury: 5);
+        var (game, ns, gov) = BuildGame(Nation.Russia, RondelData.FactorySlot, treasury: 5);
 
         Assert.Equal("Can only build in Russia's home cities.",
             FactoryEngine.BuildFactory(null, game, HomeCity(Nation.China, CityType.Brown).Id).Error);
@@ -78,7 +78,8 @@ public class RondelActionEngineTests
 
         game.Units.Clear();
         ns.Treasury = GameConstants.FactoryCost - 1;
-        Assert.Equal($"Nation treasury insufficient. Need {GameConstants.FactoryCost}M.",
+        gov.Cash = 0;
+        Assert.Contains($"Need {GameConstants.FactoryCost}M",
             FactoryEngine.BuildFactory(null, game, city.Id).Error);
         Assert.False(ns.HasBuiltThisTurn);
     }
@@ -204,7 +205,7 @@ public class RondelActionEngineTests
     [Fact]
     public void ImportRejectsTheWholeRequestWhenAnyUnitIsIllegalAndPlacesNothing()
     {
-        var (game, ns, _) = BuildGame(Nation.Europe, RondelData.ImportSlot, treasury: 4);
+        var (game, ns, gov) = BuildGame(Nation.Europe, RondelData.ImportSlot, treasury: 4);
         var brown = HomeCity(Nation.Europe, CityType.Brown);
 
         // A fleet in a city with no harbor is the illegal third unit.
@@ -219,7 +220,8 @@ public class RondelActionEngineTests
         Assert.Equal($"Cannot import more than {GameConstants.MaxImportUnits} units.",
             ImportEngine.Import(null, game, Enumerable.Repeat((UnitType.Army, brown.Id), 4).ToList()).Error);
         ns.Treasury = 2;
-        Assert.Equal("Insufficient treasury. Cost: 3M",
+        gov.Cash = 0;
+        Assert.Contains("Insufficient funds. Cost: 3M",
             ImportEngine.Import(null, game, new[] { (UnitType.Army, brown.Id), (UnitType.Army, brown.Id), (UnitType.Army, brown.Id) }).Error);
         Assert.Empty(game.Units);
     }
@@ -247,7 +249,8 @@ public class RondelActionEngineTests
     public void StepwiseImportPlacesOneUnitAtATimeAndLogsOnceWhenCompleted()
     {
         // The training server's shape: PlaceOne per agent step, then CompleteImport.
-        var (game, ns, _) = BuildGame(Nation.China, RondelData.ImportSlot, treasury: 2);
+        var (game, ns, gov) = BuildGame(Nation.China, RondelData.ImportSlot, treasury: 2);
+        gov.Cash = 0;
         var brown = HomeCity(Nation.China, CityType.Brown);
 
         Assert.True(ImportEngine.PlaceOne(null, game, brown.Id, UnitType.Army).Ok);
@@ -256,7 +259,7 @@ public class RondelActionEngineTests
         Assert.Empty(game.Actions);
 
         Assert.True(ImportEngine.PlaceOne(null, game, brown.Id, UnitType.Army).Ok);
-        Assert.Equal("Insufficient treasury. Cost: 1M", ImportEngine.PlaceOne(null, game, brown.Id, UnitType.Army).Error);
+        Assert.Equal("Insufficient funds. Cost: 1M", ImportEngine.PlaceOne(null, game, brown.Id, UnitType.Army).Error);
 
         ImportEngine.CompleteImport(null, game, new[] { (UnitType.Army, brown.Id), (UnitType.Army, brown.Id) });
 

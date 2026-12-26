@@ -239,6 +239,27 @@ public class RLBotStrategy : BotStrategyBase
     /// <summary>Resolved ONNX model file path loaded by this strategy (null when no model is loaded). Exposed for tests.</summary>
     internal string? LoadedModelPath { get; private set; }
 
+    /// <summary>
+    /// True for generations trained with personal-cash shortfall enabled (RL-11+). Legacy models
+    /// (RL-5..RL-10) use <see cref="BotStrategyBase"/>'s conservative 1M-2M shortfall heuristic so
+    /// they do not burn 3M-5M of personal VP cash late-game on uncalibrated builds.
+    /// </summary>
+    public bool UsesLearnedPersonalShortfall
+    {
+        get
+        {
+            string effective = BotTypeCatalog.ResolveEffectiveBotType(Name);
+            return BotTypeCatalog.TryParseGeneration(effective, out int gen)
+                && gen >= FirstLearnedPersonalShortfallGeneration;
+        }
+    }
+
+    public override bool CanUsePersonalCashForFactory(Game game, NationState ns, Player controller)
+        => UsesLearnedPersonalShortfall || base.CanUsePersonalCashForFactory(game, ns, controller);
+
+    public override bool CanUsePersonalCashForNextImport(Game game, NationState ns, Player controller, int personalSpentSoFar)
+        => UsesLearnedPersonalShortfall || base.CanUsePersonalCashForNextImport(game, ns, controller, personalSpentSoFar);
+
     // logger and modelDirectory are optional: this strategy is constructed by bot-type name
     // (BotService.GetStrategy), not resolved from DI, so callers without them default to a no-op
     // sink and AppContext.BaseDirectory.
@@ -838,11 +859,11 @@ public class RLBotStrategy : BotStrategyBase
         var ns = game.NationStates.FirstOrDefault(n => n.Nation == game.CurrentTurnNation);
         if (ns == null || ns.ControllerId != rlPlayerId) return mask;
 
-        FillRondelMask(game, ns, rlPlayer, mask, outputs);
+        FillRondelMask(game, ns, rlPlayer, mask, outputs, UsesLearnedPersonalShortfall);
         return mask;
     }
 
-    internal static void FillRondelMask(Game game, NationState ns, Player rlPlayer, bool[] mask, int outputs)
+    internal static void FillRondelMask(Game game, NationState ns, Player rlPlayer, bool[] mask, int outputs, bool allowFullShortfall = false)
     {
         int currentPos = ns.RondelPosition ?? 0;
         bool anyUnmasked = false;
@@ -852,7 +873,7 @@ public class RLBotStrategy : BotStrategyBase
             int targetSlot = (currentPos + dist) % RondelData.SlotCount;
             int moveCost = RondelData.GetMoveCost(ns.RondelPosition, targetSlot, ns.Power);
             bool legal = IsSlotValid(ns, rlPlayer, targetSlot);
-            if (legal && !ShouldMaskRondelSlot(game, ns, targetSlot, moveCost))
+            if (legal && !ShouldMaskRondelSlot(game, ns, targetSlot, moveCost, allowFullShortfall))
             {
                 mask[dist - 1] = true;
                 anyUnmasked = true;
@@ -862,12 +883,12 @@ public class RLBotStrategy : BotStrategyBase
         // First placement may be on any space (p.6), and costs nothing.
         if (ns.RondelPosition == null && outputs >= FirstPlacementActionsEnd)
         {
-            if (!ShouldMaskRondelSlot(game, ns, RondelData.TaxationSlot, 0))
+            if (!ShouldMaskRondelSlot(game, ns, RondelData.TaxationSlot, 0, allowFullShortfall))
             {
                 mask[PlaceOnTaxationAction] = true;
                 anyUnmasked = true;
             }
-            if (!ShouldMaskRondelSlot(game, ns, RondelData.ManeuverSlot2, 0))
+            if (!ShouldMaskRondelSlot(game, ns, RondelData.ManeuverSlot2, 0, allowFullShortfall))
             {
                 mask[PlaceOnManeuver2Action] = true;
                 anyUnmasked = true;
@@ -900,7 +921,7 @@ public class RLBotStrategy : BotStrategyBase
         }
     }
 
-    internal static bool ShouldMaskRondelSlot(Game game, NationState ns, int targetSlot, int moveCost)
+    internal static bool ShouldMaskRondelSlot(Game game, NationState ns, int targetSlot, int moveCost, bool allowFullShortfall = false)
     {
         if (ns.RondelPosition is int fromSlot)
         {
@@ -910,7 +931,7 @@ public class RLBotStrategy : BotStrategyBase
                 return true;
 
             bool crossesInvestor = CrossesInvestorSlot(fromSlot, targetSlot);
-            if (!crossesInvestor && RLStateEncoder.IsWastedRondelSpace(game, ns, targetSlot))
+            if (!crossesInvestor && IsRondelSlotEffectivelyWasted(game, ns, targetSlot, moveCost, allowFullShortfall))
             {
                 // Never pay personal cash to land on a dead slot that doesn't even cross Investor,
                 // and never land on a dead Factory/Import slot without crossing Investor.
@@ -918,13 +939,40 @@ public class RLBotStrategy : BotStrategyBase
                     return true;
             }
         }
-        else if (RLStateEncoder.IsWastedRondelSpace(game, ns, targetSlot)
+        else if (IsRondelSlotEffectivelyWasted(game, ns, targetSlot, moveCost, allowFullShortfall)
             && (targetSlot == RondelData.FactorySlot || targetSlot == RondelData.ImportSlot))
         {
             return true;
         }
 
         return false;
+    }
+
+    private static bool IsRondelSlotEffectivelyWasted(Game game, NationState ns, int targetSlot, int moveCost, bool allowFullShortfall)
+    {
+        if (allowFullShortfall)
+        {
+            return RLStateEncoder.IsWastedRondelSpace(game, ns, targetSlot, moveCost, allowFullShortfall: true);
+        }
+
+        // Legacy RL-5..RL-10: allow small 1M-2M personal-cash shortfalls via BotStrategyBase's
+        // heuristic so they can take high-EV builds/urgent defense without burning 3M-5M late-game.
+        var ctrl = game.Players.FirstOrDefault(p => p.Id == ns.ControllerId);
+        if (ctrl != null && targetSlot == RondelData.FactorySlot && ns.Treasury < GameConstants.FactoryCost)
+        {
+            if (CanFundFactoryWithPersonalShortfall(game, ns, ctrl, moveCost)
+                && Engine.FactoryEngine.BuildableCities(game, ns.Nation).Any())
+            {
+                return false;
+            }
+            return true;
+        }
+        if (ctrl != null && targetSlot == RondelData.ImportSlot && ns.Treasury < GameConstants.ImportUnitCost)
+        {
+            return !CanFundNextImportWithPersonalShortfall(game, ns, ctrl, personalSpentSoFar: 0, moveCost);
+        }
+
+        return RLStateEncoder.IsWastedRondelSpace(game, ns, targetSlot);
     }
 
     private static bool CrossesInvestorSlot(int fromSlot, int targetSlot)

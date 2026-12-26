@@ -14,7 +14,9 @@ public class GreedyBotStrategy : BotStrategyBase
         bool shouldSave = ns.Treasury < 5 && units >= 2;
         return slot switch
         {
-            1 => (ns.Treasury >= 5 && CanBuildFactory(game, ns.Nation)) ? 25 : 0,       // Factory
+            1 => (CanBuildFactory(game, ns.Nation) && CanFundFactoryWithPersonalShortfall(game, ns, controller))
+                ? (ns.Treasury >= GameConstants.FactoryCost ? 25 : 20)
+                : 0,       // Factory
             2 or 6 => (units >= unitLimit || shouldSave) ? 0 : EstimateProductionYield(game, ns.Nation) * 8,
             0 => EstimateTaxRevenue(game, ns.Nation) >= 6 ? 30 : 25, // Taxation HIGH priority
             3 or 7 => HasExpandableTargets(game, ns.Nation, controller) ? 10 : 0, // Lower maneuver priority

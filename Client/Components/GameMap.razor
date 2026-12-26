@@ -155,6 +155,34 @@
             </div>
         </div>
     }
+
+    @if (ShowFactoryConfirmModal && pendingFactoryTerritoryId != null)
+    {
+        <div class="modal fade show d-block" tabindex="-1" style="background-color: rgba(0,0,0,0.65); z-index: 3000;">
+            <div class="modal-dialog modal-dialog-centered">
+                <div class="modal-content bg-dark text-white border-info shadow-lg">
+                    <div class="modal-header border-secondary">
+                        <h5 class="modal-title text-info">@L["Factory_ConfirmTitle"]</h5>
+                        <button type="button" class="btn-close btn-close-white" @onclick="CancelFactoryBuild"></button>
+                    </div>
+                    <div class="modal-body">
+                        @if (pendingFactoryFromPersonal > 0)
+                        {
+                            <p class="mb-0">@L["Factory_BuildConfirmWithPersonal", Names.Territory(pendingFactoryTerritoryId), pendingFactoryFromTreasury, pendingFactoryFromPersonal]</p>
+                        }
+                        else
+                        {
+                            <p class="mb-0">@L["Factory_BuildConfirm", Names.Territory(pendingFactoryTerritoryId)]</p>
+                        }
+                    </div>
+                    <div class="modal-footer border-secondary">
+                        <button class="btn btn-secondary" @onclick="CancelFactoryBuild">@L["Factory_Cancel"]</button>
+                        <button class="btn btn-info text-dark fw-bold" @onclick="ConfirmFactoryBuild">@L["Factory_ConfirmBtn"]</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    }
 <svg
    version="1.1"
    id="svg1"
@@ -2650,21 +2678,44 @@
              return;
         }
 
-        if (ns.Treasury < 5)
+        var ctrl = Game.Players.FirstOrDefault(p => p.Id == ns.ControllerId);
+        int ctrlCash = ctrl?.Cash ?? 0;
+        if (!TreasuryFundingRules.CanAfford(ns.Treasury, ctrlCash, GameConstants.FactoryCost))
         {
-             await JSRuntime.InvokeVoidAsync("alert", L["Factory_Need5M"].Value);
+             await ShowToast(L["Factory_Need5M"], true);
              return;
         }
 
-        bool confirmed = await JSRuntime.InvokeAsync<bool>("confirm", L["Factory_BuildConfirm", Names.Territory(territoryDef.Id)].Value);
-        if (confirmed)
+        var (fromTreasury, fromPersonal) = TreasuryFundingRules.ComputeSplit(ns.Treasury, ctrlCash, GameConstants.FactoryCost);
+        pendingFactoryTerritoryId = territoryId;
+        pendingFactoryFromTreasury = fromTreasury;
+        pendingFactoryFromPersonal = fromPersonal;
+        ShowFactoryConfirmModal = true;
+    }
+
+    private bool ShowFactoryConfirmModal = false;
+    private string? pendingFactoryTerritoryId = null;
+    private int pendingFactoryFromTreasury = 0;
+    private int pendingFactoryFromPersonal = 0;
+
+    private void CancelFactoryBuild()
+    {
+        ShowFactoryConfirmModal = false;
+        pendingFactoryTerritoryId = null;
+    }
+
+    private async Task ConfirmFactoryBuild()
+    {
+        if (Game == null || pendingFactoryTerritoryId == null) return;
+        string territoryId = pendingFactoryTerritoryId;
+        ShowFactoryConfirmModal = false;
+        pendingFactoryTerritoryId = null;
+
+        var response = await Http.PostAsync($"api/games/{Game.Id}/build-factory/{territoryId}", null);
+        if (!response.IsSuccessStatusCode)
         {
-            var response = await Http.PostAsync($"api/games/{Game.Id}/build-factory/{territoryId}", null);
-            if (!response.IsSuccessStatusCode)
-            {
-                var error = await response.Content.ReadAsStringAsync();
-                await JSRuntime.InvokeVoidAsync("alert", L["Factory_BuildFailed", error].Value);
-            }
+            var error = await response.Content.ReadAsStringAsync();
+            await ShowToast(L["Factory_BuildFailed", error], true);
         }
     }
 
@@ -2780,24 +2831,33 @@
             }
         }
 
+        var controller = Game.Players.FirstOrDefault(p => p.Id == ns.ControllerId);
+        int controllerCash = controller?.Cash ?? 0;
+
         if (ns.RondelPosition == RondelData.FactorySlot && ns.HasMovedThisTurn && !ns.HasBuiltThisTurn)
         {
             if (territoryDef.IsHomeCity(nation))
             {
                 if (tState != null && tState.HasFactory) return $"{baseMsg}\n\nFactory already built here.";
-                if (ns.Treasury < 5) return $"{baseMsg}\n\nNot enough treasury (Need 5M, have {ns.Treasury}M) to build factory.";
+                if (!TreasuryFundingRules.CanAfford(ns.Treasury, controllerCash, GameConstants.FactoryCost))
+                    return $"{baseMsg}\n\nNot enough funds (Need 5M, have {ns.Treasury}M treasury + {controllerCash}M cash) to build factory.";
+                var (fromTreasury, fromPersonal) = TreasuryFundingRules.ComputeSplit(ns.Treasury, controllerCash, GameConstants.FactoryCost);
+                if (fromPersonal > 0)
+                    return $"{baseMsg}\n\nClick to build factory for 5M ({fromTreasury}M treasury + {fromPersonal}M personal cash).";
                 return $"{baseMsg}\n\nClick to build factory for 5M.";
             }
             return $"{baseMsg}\n\nCan only build factory in Home Cities.";
         }
 
-        if (ns.RondelPosition == RondelData.ImportSlot && !ns.HasImportedThisTurn && ns.Treasury >= 1)
+        if (ns.RondelPosition == RondelData.ImportSlot && !ns.HasImportedThisTurn && TreasuryFundingRules.CanAfford(ns.Treasury, controllerCash, GameConstants.ImportUnitCost))
         {
             if (territoryDef.IsHomeCity(nation))
             {
                 bool hasHostileUnit = Game.Units.Any(u => u.TerritoryId == territoryId && u.Nation != nation && u.IsHostile);
                 if (hasHostileUnit) return $"{baseMsg}\n\nCannot import here: Hostile forces present.";
-                return $"{baseMsg}\n\nClick to Import here for 1M.";
+                return ns.Treasury >= GameConstants.ImportUnitCost
+                    ? $"{baseMsg}\n\nClick to Import here for 1M."
+                    : $"{baseMsg}\n\nClick to Import here for 1M (from personal cash).";
             }
         }
 

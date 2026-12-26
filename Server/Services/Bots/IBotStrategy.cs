@@ -82,4 +82,16 @@ public interface IBotStrategy
     /// Decides whether the bot should destroy an enemy factory when it has >= 3 armies on a foreign factory territory.
     /// </summary>
     bool ShouldDestroyFactory(Game game, Nation nation, string territoryId, Player controller);
+
+    /// <summary>
+    /// Whether the bot is willing to cover a Factory treasury shortfall from personal cash
+    /// (Imperial-2030-Rules.pdf p.7 "Separate Funds").
+    /// </summary>
+    bool CanUsePersonalCashForFactory(Game game, NationState ns, Player controller);
+
+    /// <summary>
+    /// Whether the bot is willing to cover the next Import unit's 1M cost from personal cash when
+    /// the nation's treasury is empty (Imperial-2030-Rules.pdf p.7 "Separate Funds").
+    /// </summary>
+    bool CanUsePersonalCashForNextImport(Game game, NationState ns, Player controller, int personalSpentSoFar);
 }

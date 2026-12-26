@@ -536,18 +536,35 @@
                 }
             }
             
+            var controller = Game.Players.FirstOrDefault(p => p.Id == nationState.ControllerId);
+            int moveCost = Imperial2030.Shared.Constants.RondelData.GetMoveCost(nationState.RondelPosition, index, nationState.Power);
+            int cashAfterMove = Math.Max(0, (controller?.Cash ?? 0) - moveCost);
+
             string canBuild;
             if (myFactories >= maxFactories) canBuild = L["Factory_No_MaxReached"];
-            else if (nationState.Treasury < 5) canBuild = L["Factory_No_Need5M"];
             else if (!hasValidEmptyCity) canBuild = L["Factory_No_Blocked"];
-            else canBuild = L["Answer_Yes"];
+            else if (nationState.Treasury >= Imperial2030.Shared.Constants.GameConstants.FactoryCost) canBuild = L["Answer_Yes"];
+            else if (Imperial2030.Shared.Constants.TreasuryFundingRules.CanAfford(nationState.Treasury, cashAfterMove, Imperial2030.Shared.Constants.GameConstants.FactoryCost))
+            {
+                var (fromTreasury, fromPersonal) = Imperial2030.Shared.Constants.TreasuryFundingRules.ComputeSplit(
+                    nationState.Treasury, cashAfterMove, Imperial2030.Shared.Constants.GameConstants.FactoryCost);
+                canBuild = L["Factory_Yes_WithPersonal", fromTreasury, fromPersonal];
+            }
+            else canBuild = L["Factory_No_Need5M"];
 
             return $"{baseMsg}\n\n{L["Treasury", nationState.Treasury]}\n{L["Factory_CurrentFactories", myFactories, maxFactories]}\n{L["Factory_CanBuild", canBuild]}";
         }
         else if (index == Imperial2030.Shared.Constants.RondelData.ImportSlot) // Import
         {
-            string canImport = nationState.Treasury >= 1 ? L["Answer_Yes"] : L["Import_No_Need1M"];
-            int maxUnits = Math.Min(3, nationState.Treasury);
+            var controller = Game.Players.FirstOrDefault(p => p.Id == nationState.ControllerId);
+            int moveCost = Imperial2030.Shared.Constants.RondelData.GetMoveCost(nationState.RondelPosition, index, nationState.Power);
+            int cashAfterMove = Math.Max(0, (controller?.Cash ?? 0) - moveCost);
+            int maxUnits = Math.Min(Imperial2030.Shared.Constants.GameConstants.MaxImportUnits, nationState.Treasury + cashAfterMove);
+            string canImport = nationState.Treasury >= Imperial2030.Shared.Constants.GameConstants.ImportUnitCost
+                ? L["Answer_Yes"]
+                : (cashAfterMove >= Imperial2030.Shared.Constants.GameConstants.ImportUnitCost
+                    ? L["Import_Yes_WithPersonal"]
+                    : L["Import_No_Need1M"]);
             return $"{baseMsg}\n\n{L["Treasury", nationState.Treasury]}\n{L["Import_CanImport", canImport]}\n{L["Import_MaxUnits", maxUnits]}";
         }
         else if (Imperial2030.Shared.Constants.RondelData.IsProductionSlot(index)) // Production

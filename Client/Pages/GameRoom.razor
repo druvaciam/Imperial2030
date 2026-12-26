@@ -371,10 +371,17 @@ else
                             <div class="mt-2 d-grid gap-2">
                         @if (CanBuildFactory() && !alreadyBuilt && turnMoved)
                         {
+                            var factNs = game.NationStates.FirstOrDefault(n => n.Nation == game.CurrentTurnNation);
+                            var (factFromTreasury, factFromPersonal) = TreasuryFundingRules.ComputeSplit(
+                                factNs?.Treasury ?? 0, MyPlayer?.Cash ?? 0, GameConstants.FactoryCost);
                                         <div class="card bg-dark border-secondary">
                                             <div class="card-header text-center">@L["BuildFactory_Title"]</div>
                                             <div class="card-body p-2">
                                                 <p class="small text-muted mb-2">@L["BuildFactory_Prompt"]</p>
+                                    @if (factFromPersonal > 0)
+                                    {
+                                                <p class="small text-warning mb-2">@L["BuildFactory_PersonalSplit", factFromTreasury, factFromPersonal]</p>
+                                    }
                                     @foreach (var t in GetValidFactoryTerritories())
                                     {
                                                         <button class="btn btn-sm btn-outline-info w-100 mb-1" @onclick="@(() => BuildFactory(t.Id))">
@@ -419,13 +426,26 @@ else
                                                         </div>
                                     }
 
-                                    @if (pendingImports.Count < 3)
+                                    @{
+                                        var impNs = game.NationStates.FirstOrDefault(n => n.Nation == game.CurrentTurnNation);
+                                        int maxAffordableImports = Math.Min(GameConstants.MaxImportUnits, (impNs?.Treasury ?? 0) + (MyPlayer?.Cash ?? 0));
+                                        var (impFromTreasury, impFromPersonal) = TreasuryFundingRules.ComputeSplit(
+                                            impNs?.Treasury ?? 0, MyPlayer?.Cash ?? 0, pendingImports.Count);
+                                    }
+                                    @if (pendingImports.Count < maxAffordableImports)
                                     {
                                                         <button class="btn btn-sm btn-outline-success w-100 mb-2" @onclick="AddImportUnit">@L["Import_AddUnit"]</button>
                                     }
 
                                                 <button class="btn btn-sm btn-primary w-100 fw-bold" @onclick="ExecuteImport" disabled="@(isSubmitting || pendingImports.Count == 0)">
-                                                    @L["Import_Confirm", pendingImports.Count]
+                                                    @if (impFromPersonal > 0)
+                                                    {
+                                                        @L["Import_ConfirmWithPersonal", pendingImports.Count, impFromTreasury, impFromPersonal]
+                                                    }
+                                                    else
+                                                    {
+                                                        @L["Import_Confirm", pendingImports.Count]
+                                                    }
                                                 </button>
                                             </div>
                                         </div>
@@ -1109,6 +1129,33 @@ else
                                     <span>@L["ForkModal_Confirm"]</span>
                                 }
                             </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        }
+
+        @if (showConfirmModal)
+        {
+            <div class="modal fade show d-block" tabindex="-1" style="background-color: rgba(0,0,0,0.65); z-index: 3000;">
+                <div class="modal-dialog modal-dialog-centered">
+                    <div class="modal-content bg-dark text-white border-warning shadow-lg">
+                        <div class="modal-header border-secondary">
+                            <h5 class="modal-title text-warning">
+                                <i class="bi bi-exclamation-triangle-fill me-2"></i>@confirmModalTitle
+                            </h5>
+                            <button type="button" class="btn-close btn-close-white" @onclick="() => ResolveConfirmModal(false)"></button>
+                        </div>
+                        <div class="modal-body">
+                            @foreach (var line in confirmModalLines)
+                            {
+                                <p class="mb-2">@line</p>
+                            }
+                            <p class="small text-white-50 mb-0">@L["ConfirmModal_Question"]</p>
+                        </div>
+                        <div class="modal-footer border-secondary">
+                            <button type="button" class="btn btn-secondary" @onclick="() => ResolveConfirmModal(false)">@Shared["Common_Cancel"]</button>
+                            <button type="button" class="btn btn-warning text-dark fw-bold" @onclick="() => ResolveConfirmModal(true)">@confirmModalProceedLabel</button>
                         </div>
                     </div>
                 </div>
@@ -2900,38 +2947,44 @@ else
             cost = RondelData.GetMoveCost(current, slotIndex, ns.Power);
         }
 
+        var confirmLines = new List<string>();
         if (cost > 0)
         {
-            bool confirmed = await JSRuntime.InvokeAsync<bool>("confirm", L["Confirm_MoveCost", cost].Value);
-            if (!confirmed) return;
+            confirmLines.Add(L["Confirm_MoveCost", cost].Value);
         }
 
-        // --- Useless Action Warnings ---
+        // --- Action / Funding Warnings ---
         string warningMessage = string.Empty;
+        int cashAfterMove = Math.Max(0, (MyPlayer?.Cash ?? 0) - cost);
 
         // 1. Factory (Slot 1)
         if (slotIndex == RondelData.FactorySlot)
         {
-            if (ns.Treasury < 5)
+            var homeProvinces = Imperial2030.Shared.Constants.TerritoryData.AllTerritories.Where(t => t.Nation == nation).ToList();
+            int builtFactoriesCount = game.Territories.Count(ts => homeProvinces.Any(hp => hp.Id == ts.TerritoryId) && ts.HasFactory);
+            if (builtFactoriesCount >= homeProvinces.Count)
             {
-                warningMessage = L["Warn_NoTreasuryForFactory"];
+                warningMessage = L["Warn_AllFactoriesBuilt"];
             }
-            else
+            else if (!homeProvinces.Any(hp =>
+                         !game.Territories.Any(ts => ts.TerritoryId == hp.Id && ts.HasFactory) &&
+                         !game.Units.Any(u => u.TerritoryId == hp.Id && u.Nation != nation && u.UnitType == UnitType.Army && u.IsHostile)))
             {
-                var homeProvinces = Imperial2030.Shared.Constants.TerritoryData.AllTerritories.Where(t => t.Nation == nation).ToList();
-                int builtFactoriesCount = game.Territories.Count(ts => homeProvinces.Any(hp => hp.Id == ts.TerritoryId) && ts.HasFactory);
-                if (builtFactoriesCount >= homeProvinces.Count)
+                // Empty city exists, but a hostile army stands in every empty one.
+                // Imperial-2030-Rules.pdf p.7: "A factory may be built only in one of the nation's own
+                // cities if there are no hostile armies (standing upright) in its home province."
+                warningMessage = L["Warn_FactoryCitiesBlockaded"];
+            }
+            else if (ns.Treasury < GameConstants.FactoryCost)
+            {
+                if (TreasuryFundingRules.CanAfford(ns.Treasury, cashAfterMove, GameConstants.FactoryCost))
                 {
-                    warningMessage = L["Warn_AllFactoriesBuilt"];
+                    var (fromTreasury, fromPersonal) = TreasuryFundingRules.ComputeSplit(ns.Treasury, cashAfterMove, GameConstants.FactoryCost);
+                    warningMessage = L["Warn_FactoryUsesPersonalCash", fromTreasury, fromPersonal];
                 }
-                else if (!homeProvinces.Any(hp =>
-                             !game.Territories.Any(ts => ts.TerritoryId == hp.Id && ts.HasFactory) &&
-                             !game.Units.Any(u => u.TerritoryId == hp.Id && u.Nation != nation && u.UnitType == UnitType.Army && u.IsHostile)))
+                else
                 {
-                    // Money and an empty city, but a hostile army stands in every empty one.
-                    // Imperial-2030-Rules.pdf p.7: "A factory may be built only in one of the nation's own
-                    // cities if there are no hostile armies (standing upright) in its home province."
-                    warningMessage = L["Warn_FactoryCitiesBlockaded"];
+                    warningMessage = L["Warn_NoFundsForFactory", ns.Treasury, cashAfterMove];
                 }
             }
         }
@@ -3013,18 +3066,31 @@ else
         // 5. Import
         else if (slotIndex == RondelData.ImportSlot)
         {
-            if (ns.Treasury < 1)
+            if (ns.Treasury < GameConstants.ImportUnitCost)
             {
-                warningMessage = L["Warn_NoTreasuryForImport"];
+                if (cashAfterMove >= GameConstants.ImportUnitCost)
+                {
+                    int maxPersonalUnits = Math.Min(GameConstants.MaxImportUnits, cashAfterMove);
+                    warningMessage = L["Warn_ImportUsesPersonalCash", maxPersonalUnits];
+                }
+                else
+                {
+                    warningMessage = L["Warn_NoFundsForImport"];
+                }
             }
         }
 
         if (!string.IsNullOrEmpty(warningMessage))
         {
-            bool proceed = await JSRuntime.InvokeAsync<bool>("confirm", warningMessage + " Are you sure you want to proceed?");
+            confirmLines.Add(warningMessage);
+        }
+
+        if (confirmLines.Count > 0)
+        {
+            bool proceed = await ShowConfirmModalAsync(L["ConfirmModal_MoveTitle"].Value, confirmLines);
             if (!proceed) return;
         }
-        // --- End Useless Action Warnings ---
+        // --- End Action / Funding Warnings ---
 
         isSubmitting = true;
         try
@@ -3129,11 +3195,38 @@ else
         }
     }
 
+    private bool showConfirmModal = false;
+    private string confirmModalTitle = string.Empty;
+    private List<string> confirmModalLines = new();
+    private string confirmModalProceedLabel = string.Empty;
+    private TaskCompletionSource<bool>? confirmModalTcs;
+
+    private Task<bool> ShowConfirmModalAsync(string title, List<string> lines, string? proceedLabel = null)
+    {
+        confirmModalTcs?.TrySetResult(false);
+        confirmModalTitle = title;
+        confirmModalLines = lines;
+        confirmModalProceedLabel = proceedLabel ?? L["ConfirmModal_Proceed"].Value;
+        confirmModalTcs = new TaskCompletionSource<bool>();
+        showConfirmModal = true;
+        StateHasChanged();
+        return confirmModalTcs.Task;
+    }
+
+    private void ResolveConfirmModal(bool confirmed)
+    {
+        showConfirmModal = false;
+        var tcs = confirmModalTcs;
+        confirmModalTcs = null;
+        tcs?.TrySetResult(confirmed);
+    }
+
     private bool CanBuildFactory()
     {
         if (game == null || !IsMyTurn() || game.IsInvestorTurn) return false;
         var ns = game.NationStates.FirstOrDefault(n => n.Nation == game.CurrentTurnNation);
-        return ns?.RondelPosition == RondelData.FactorySlot && ns.Treasury >= 5;
+        return ns?.RondelPosition == RondelData.FactorySlot
+            && TreasuryFundingRules.CanAfford(ns.Treasury, MyPlayer?.Cash ?? 0, GameConstants.FactoryCost);
     }
 
     private List<Imperial2030.Shared.Models.Territory> GetValidFactoryTerritories()
@@ -3279,12 +3372,16 @@ else
     {
         if (game == null || !IsMyTurn() || game.IsInvestorTurn) return false;
         var ns = game.NationStates.FirstOrDefault(n => n.Nation == game.CurrentTurnNation);
-        return ns?.RondelPosition == RondelData.ImportSlot && !ns.HasImportedThisTurn && ns?.Treasury >= 1;
+        return ns?.RondelPosition == RondelData.ImportSlot
+            && !ns.HasImportedThisTurn
+            && TreasuryFundingRules.CanAfford(ns.Treasury, MyPlayer?.Cash ?? 0, GameConstants.ImportUnitCost);
     }
 
     private void AddImportUnit()
     {
-        if (pendingImports.Count < 3)
+        var ns = game?.NationStates.FirstOrDefault(n => n.Nation == game.CurrentTurnNation);
+        int maxAffordable = Math.Min(GameConstants.MaxImportUnits, (ns?.Treasury ?? 0) + (MyPlayer?.Cash ?? 0));
+        if (pendingImports.Count < maxAffordable)
         {
             var valid = GetValidImportTerritories(UnitType.Army);
             // Default to first valid territory used
@@ -3354,7 +3451,7 @@ else
 
         if (pendingImports.Count == 0) return;
         var ns = game.NationStates.FirstOrDefault(n => n.Nation == game.CurrentTurnNation);
-        if (ns == null || ns.Treasury < pendingImports.Count)
+        if (ns == null || !TreasuryFundingRules.CanAfford(ns.Treasury, MyPlayer?.Cash ?? 0, pendingImports.Count))
         {
             await ShowToast(L["Toast_InsufficientFunds"], true);
             return;

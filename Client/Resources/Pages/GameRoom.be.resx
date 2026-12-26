@@ -76,10 +76,12 @@
   <data name="CurrentTurn" xml:space="preserve"><value>Цяперашні ход</value></data>
   <data name="BuildFactory_Title" xml:space="preserve"><value>Пабудаваць фабрыку</value></data>
   <data name="BuildFactory_Prompt" xml:space="preserve"><value>Абярыце родную тэрыторыю для пабудовы фабрыкі (кошт: 5M).</value></data>
+  <data name="BuildFactory_PersonalSplit" xml:space="preserve"><value>Казна: {0}M + вашы асабістыя сродкі: {1}M</value></data>
   <data name="Import_Title" xml:space="preserve"><value>Імпарт адзінак</value></data>
   <data name="Import_Prompt" xml:space="preserve"><value>Кошт: 1M за адзінку. Максімум 3.</value></data>
   <data name="Import_AddUnit" xml:space="preserve"><value>+ Дадаць адзінку</value></data>
   <data name="Import_Confirm" xml:space="preserve"><value>Пацвердзіць імпарт ({0}M)</value></data>
+  <data name="Import_ConfirmWithPersonal" xml:space="preserve"><value>Пацвердзіць імпарт ({0}M: {1}M казна + {2}M асабістыя)</value></data>
   <data name="ExecuteProduction" xml:space="preserve"><value>Выканаць вытворчасць</value></data>
   <data name="ExecuteTaxation" xml:space="preserve"><value>Сабраць падаткі</value></data>
   <data name="EndTurn" xml:space="preserve"><value>Завяршыць ход</value></data>
@@ -164,7 +166,14 @@
   <data name="Toast_AddBotFailed" xml:space="preserve"><value>Не ўдалося дадаць бота: {0}</value></data>
   <data name="Toast_RemoveBotFailed" xml:space="preserve"><value>Не ўдалося выдаліць бота: {0}</value></data>
   <data name="Toast_RondelTooFar" xml:space="preserve"><value>Нельга рухацца больш чым на {0} пазіцый па рандэлі!</value></data>
-  <data name="Confirm_MoveCost" xml:space="preserve"><value>Гэты рух будзе каштаваць {0}M. Працягнуць?</value></data>
+  <data name="Confirm_MoveCost" xml:space="preserve"><value>Гэты рух па рондэлі будзе каштаваць {0}M з вашых асабістых сродкаў.</value></data>
+  <data name="ConfirmModal_MoveTitle" xml:space="preserve"><value>Пацвердзіць ход</value></data>
+  <data name="ConfirmModal_Question" xml:space="preserve"><value>Вы ўпэўненыя, што хочаце працягнуць?</value></data>
+  <data name="ConfirmModal_Proceed" xml:space="preserve"><value>Працягнуць</value></data>
+  <data name="Warn_FactoryUsesPersonalCash" xml:space="preserve"><value>У казне толькі {0}M. Пабудова фабрыкі таксама возьме {1}M з вашых асабістых сродкаў.</value></data>
+  <data name="Warn_NoFundsForFactory" xml:space="preserve"><value>Не хапае сродкаў ({0}M казна + {1}M вашы сродкі &lt; 5M). Вы не зможаце пабудаваць фабрыку.</value></data>
+  <data name="Warn_ImportUsesPersonalCash" xml:space="preserve"><value>Казна пустая (0M). Імпарт адзінак будзе каштаваць па 1M з вашых асабістых сродкаў (да {0} адзінак).</value></data>
+  <data name="Warn_NoFundsForImport" xml:space="preserve"><value>Казна пустая (0M), і ў вас няма асабістых сродкаў для імпарту адзінак.</value></data>
   <data name="Warn_NoTreasuryForFactory" xml:space="preserve"><value>У вашай казне менш за 5M. Вы не зможаце пабудаваць фабрыку.</value></data>
   <data name="Warn_AllFactoriesBuilt" xml:space="preserve"><value>Ва ўсіх вашых родных правінцыях ужо пабудаваныя фабрыкі. Больш будаваць няма дзе.</value></data>
   <data name="Warn_NoFactories" xml:space="preserve"><value>У вас няма фабрыкаў. Вы не вырабіце ніводнай адзінкі.</value></data>

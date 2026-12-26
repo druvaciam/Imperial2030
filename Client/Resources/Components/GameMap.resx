@@ -63,6 +63,10 @@
   <data name="Factory_AlreadyExists" xml:space="preserve"><value>Factory already exists</value></data>
   <data name="Factory_Need5M" xml:space="preserve"><value>Nations needs 5M to build a factory.</value></data>
   <data name="Factory_BuildConfirm" xml:space="preserve"><value>Build factory in {0} for 5M?</value></data>
+  <data name="Factory_BuildConfirmWithPersonal" xml:space="preserve"><value>Build factory in {0} for 5M ({1}M treasury + {2}M personal cash)?</value></data>
+  <data name="Factory_ConfirmTitle" xml:space="preserve"><value>Build Factory</value></data>
+  <data name="Factory_Cancel" xml:space="preserve"><value>Cancel</value></data>
+  <data name="Factory_ConfirmBtn" xml:space="preserve"><value>Build Factory</value></data>
   <data name="Factory_BuildFailed" xml:space="preserve"><value>Failed: {0}</value></data>
 
   <!-- Errors -->

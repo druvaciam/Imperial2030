@@ -16,7 +16,7 @@ public class RandomBotStrategy : BotStrategyBase
         bool shouldSave = ns.Treasury < 5 && units >= 2;
         double baseScore = slot switch
         {
-            1 => (ns.Treasury >= 5 && CanBuildFactory(game, ns.Nation)) ? 1 : 0,
+            1 => (CanBuildFactory(game, ns.Nation) && CanFundFactoryWithPersonalShortfall(game, ns, controller)) ? 1 : 0,
             2 or 6 => (units >= unitLimit || shouldSave) ? 0 : 1,
             0 => EstimateTaxRevenue(game, ns.Nation) >= 6 ? 1 : (ns.Treasury < 5 ? 1 : 0),
             3 or 7 => HasExpandableTargets(game, ns.Nation, controller) ? 1 : 0,

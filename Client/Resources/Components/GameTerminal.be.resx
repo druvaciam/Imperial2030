@@ -29,6 +29,7 @@
 
   <!-- Import / production: {1} is a comma-joined list of UnitInTerritory entries -->
   <data name="ImportedUnits" xml:space="preserve"><value>імпартаваў адзінак: {0} ({1})</value></data>
+  <data name="ImportedUnitsWithPersonal" xml:space="preserve"><value>імпартаваў адзінак: {0} ({1}; аплачана {2}M з асабістых сродкаў)</value></data>
   <data name="ProducedUnits" xml:space="preserve"><value>вырабіў адзінак: {0} ({1})</value></data>
   <data name="UnitInTerritory" xml:space="preserve"><value>{0} у {1}</value></data>
 
@@ -64,6 +65,7 @@
   <data name="TookControlOfTerritory" xml:space="preserve"><value>узяў кантроль над {0}</value></data>
   <data name="TookControlOfTerritoryFrom" xml:space="preserve"><value>адабраў кантроль над {0} у {1}</value></data>
   <data name="BuiltFactory" xml:space="preserve"><value>пабудаваў фабрыку ў {0}</value></data>
+  <data name="BuiltFactoryWithPersonal" xml:space="preserve"><value>пабудаваў фабрыку ў {0} (аплачана {1}M з асабістых сродкаў)</value></data>
   <data name="FactoryNoFunds" xml:space="preserve"><value>не змог аплаціць фабрыку і прапусціў ход</value></data>
   <data name="FactoryAllBuilt" xml:space="preserve"><value>ужо меў фабрыку ў кожным горадзе і прапусціў ход</value></data>
   <data name="FactoryBlockaded" xml:space="preserve"><value>не змог пабудаваць фабрыку: усе вольныя гарады занятыя ворожымі арміямі</value></data>
