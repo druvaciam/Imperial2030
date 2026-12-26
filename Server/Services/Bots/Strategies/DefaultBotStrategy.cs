@@ -72,6 +72,9 @@ public class DefaultBotStrategy : BotStrategyBase
     private const int SwissBankLeaderForceStallPower = 16;
     private const int RivalFlagDangerWeight = 12;
     private const int OwnInvestedFlagPenalty = 35;
+    private const int PeacefulContestedNeutralPenalty = 120;
+    private const int PeacefulContestedStackPenalty = 80;
+    private const int RedundantContestedStackPenalty = 60;
     private const int OwnInvestedFactoryPenalty = 60;
     private const int EndgameFactoryBlockadeBonus = 260;
     private const int HighThreatFactoryBlockadeBonus = 180;
@@ -393,19 +396,49 @@ public class DefaultBotStrategy : BotStrategyBase
             }
         }
 
-        // 3. Leader-aware neutral flag targeting: prioritize taking flags from the strongest rival nation(s).
+        // 3. Leader-aware neutral flag targeting: prioritize taking flags from the strongest rival nation(s),
+        // and never pile armies peacefully into a contested neutral where we spare the occupying nation.
         bool isNeutral = destination != null && !destination.Nation.HasValue;
-        if (isNeutral && ts?.Controller is Nation flagOwner && !friendlyNations.Contains(flagOwner))
+        if (isNeutral)
         {
-            int myInterest = GetPlayerBondInterest(game, controller.Id, flagOwner);
-            if (myInterest >= HighOwnInterestThreshold)
+            if (ts?.Controller is Nation flagOwner && !friendlyNations.Contains(flagOwner))
             {
-                score -= OwnInvestedFlagPenalty;
+                int myInterest = GetPlayerBondInterest(game, controller.Id, flagOwner);
+                if (myInterest >= HighOwnInterestThreshold)
+                {
+                    score -= OwnInvestedFlagPenalty;
+                }
+                else
+                {
+                    double danger = ComputeNationDanger(game, flagOwner, controller.Id, playerVps, maxOpponentVp);
+                    score += danger * RivalFlagDangerWeight;
+                }
             }
-            else
+
+            var foreignUnitsHere = game.Units
+                .Where(u => u.TerritoryId == destinationId && !friendlyNations.Contains(u.Nation))
+                .ToList();
+            if (foreignUnitsHere.Count > 0)
             {
-                double danger = ComputeNationDanger(game, flagOwner, controller.Id, playerVps, maxOpponentVp);
-                score += danger * RivalFlagDangerWeight;
+                bool willFightHere = DecideHostility(game, unit, destinationId, controller, hasEnemy: true, isForeignHome: false);
+                int ownUnitsAlreadyHere = game.Units.Count(u =>
+                    u.TerritoryId == destinationId
+                    && u.Id != unit.Id
+                    && friendlyNations.Contains(u.Nation));
+                if (!willFightHere)
+                {
+                    // Per Imperial-2030-Rules.pdf p.10, entering a foreign-occupied neutral peacefully
+                    // cannot capture its flag; cancel the base contested-neutral bonus and stop stacking.
+                    score -= PeacefulContestedNeutralPenalty;
+                    if (ownUnitsAlreadyHere > 0)
+                    {
+                        score -= PeacefulContestedStackPenalty;
+                    }
+                }
+                else if (ownUnitsAlreadyHere >= foreignUnitsHere.Count + 1)
+                {
+                    score -= RedundantContestedStackPenalty;
+                }
             }
         }
 
