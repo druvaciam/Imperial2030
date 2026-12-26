@@ -1021,7 +1021,23 @@ public class GameReplayService
                             }
                             break;
                         case "SwissBankResponse":
-                            // The replayed Move bypasses the Swiss Bank question and goes straight to its logged target.
+                            // The replayed Move bypasses the Swiss Bank question and goes straight to its logged target,
+                            // so re-log the recorded decision here to preserve the imported game's action log (just as
+                            // Production and Import re-log their reconstructed entries).
+                            var sbrMeta = TryDeserialize<SwissBankResponseMetadata>(action.Metadata);
+                            if (sbrMeta != null)
+                            {
+                                var sbrGame = context.Games.First(g => g.Id == replayGameId);
+                                if (sbrMeta.IsForceStop)
+                                {
+                                    GameLogger.LogSwissBankForceStop(context, sbrGame, sbrMeta.Nation, action.PlayerName);
+                                }
+                                else
+                                {
+                                    GameLogger.LogSwissBankPass(context, sbrGame, sbrMeta.Nation, action.PlayerName);
+                                }
+                                context.SaveChanges();
+                            }
                             alreadyApplied = true;
                             result = EngineResult.Success;
                             break;

@@ -1845,6 +1845,59 @@ namespace Imperial2030.Tests
             Assert.DoesNotContain(context.Units.Where(u => u.GameId == gameId && u.UnitType == UnitType.Fleet), f => f.HasConvoyed);
         }
 
+        [Fact]
+        public async Task ReplaySwissBankResponse_PreservesActionLogEntry()
+        {
+            var dbName = Guid.NewGuid().ToString();
+            var gameId = Guid.NewGuid();
+            var context = GetDbContext(dbName);
+            context.Games.Add(new Game { Id = gameId, Name = "SwissBankReplay", Status = GameStatus.InProgress });
+            await context.SaveChangesAsync();
+
+            var actions = new List<GameActionDto>
+            {
+                new()
+                {
+                    OrderIndex = 1,
+                    ActionType = "SwissBankResponse",
+                    PlayerName = "human-1",
+                    Metadata = JsonSerializer.Serialize(new SwissBankResponseMetadata { IsForceStop = true, Nation = Nation.Brazil })
+                },
+                new()
+                {
+                    OrderIndex = 2,
+                    ActionType = "SwissBankResponse",
+                    PlayerName = "human-2",
+                    Metadata = JsonSerializer.Serialize(new SwissBankResponseMetadata { IsForceStop = false, Nation = Nation.USA })
+                }
+            };
+
+            var replayService = new GameReplayService(new XunitLogger<GameReplayService>(_output));
+            var replayResult = await replayService.ReplayActionsAsync(context, gameId, actions);
+            Assert.True(replayResult.Success, replayResult.ErrorMessage);
+
+            var logged = await context.GameActions
+                .AsNoTracking()
+                .Where(a => a.GameId == gameId && a.ActionType == "SwissBankResponse")
+                .OrderBy(a => a.OrderIndex)
+                .ToListAsync();
+
+            Assert.Equal(2, logged.Count);
+            Assert.Equal("human-1", logged[0].PlayerName);
+            Assert.Null(logged[0].Nation);
+            var meta0 = JsonSerializer.Deserialize<SwissBankResponseMetadata>(logged[0].Metadata);
+            Assert.NotNull(meta0);
+            Assert.True(meta0!.IsForceStop);
+            Assert.Equal(Nation.Brazil, meta0.Nation);
+
+            Assert.Equal("human-2", logged[1].PlayerName);
+            Assert.Null(logged[1].Nation);
+            var meta1 = JsonSerializer.Deserialize<SwissBankResponseMetadata>(logged[1].Metadata);
+            Assert.NotNull(meta1);
+            Assert.False(meta1!.IsForceStop);
+            Assert.Equal(Nation.USA, meta1.Nation);
+        }
+
         // Diagnostic-only adapter so GameReplayService's LogDebug output (including its [DIAG] traces) shows
         // up in xUnit's test output instead of going nowhere via the default NullLogger.
         private class XunitLogger<T> : ILogger<T>
