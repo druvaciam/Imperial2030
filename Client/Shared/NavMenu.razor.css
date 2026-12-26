@@ -50,13 +50,13 @@
     color: white;
 }
 
-@media (min-width: 1400px) {
+@media (min-width: 768px) {
     .navbar-toggler {
         display: none;
     }
 
     .collapse {
-        /* Never collapse the sidebar for wide screens */
+        /* Never collapse the sidebar inside the slide-in drawer on tablets and desktops */
         display: block;
     }
 }

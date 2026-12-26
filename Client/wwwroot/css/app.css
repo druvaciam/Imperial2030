@@ -28,9 +28,11 @@ body {
     min-height: 100vh;
 }
 
-/* Desktop app-shell: lock the root viewport so scrollbars appear cleanly beneath the top bar
-   rather than cutting a vertical gutter through the right edge of the header. */
-@media (min-width: 768px) {
+/* Desktop app-shell (>=1400px, where GameRoom uses its 3-column 100vh grid): lock the root viewport
+   so scrollbars appear cleanly beneath the top bar rather than cutting a vertical gutter through the
+   header. Below 1400px (tablets & phones), let the document scroll naturally so the top bar and
+   browser address bar can scroll out of view instead of pinning permanent chrome. */
+@media (min-width: 1400px) {
 
     html,
     body,
@@ -336,8 +338,7 @@ a:hover {
 
 .explosion-flash {
     animation: explosionFlash 0.3s infinite alternate !important;
-    transform-origin: center;
-    transform-box: fill-box;
+    transform-origin: 0 0;
 }
 
 @keyframes explosionFlash {

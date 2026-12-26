@@ -88,6 +88,8 @@
   <data name="Layout_AccountTooltip" xml:space="preserve"><value>Manage account</value></data>
   <data name="Layout_Rankings" xml:space="preserve"><value>Rankings</value></data>
   <data name="Layout_About" xml:space="preserve"><value>About</value></data>
+  <data name="Layout_EnterFullscreen" xml:space="preserve"><value>Enter fullscreen</value></data>
+  <data name="Layout_ExitFullscreen" xml:space="preserve"><value>Exit fullscreen</value></data>
   <data name="Logout_Message" xml:space="preserve"><value>Logging out...</value></data>
   <data name="App_NotAuthorized" xml:space="preserve"><value>You are not authorized to access this resource.</value></data>
   <data name="App_NotFoundTitle" xml:space="preserve"><value>Not found</value></data>

@@ -88,6 +88,8 @@
   <data name="Layout_AccountTooltip" xml:space="preserve"><value>Кіраваць уліковым запісам</value></data>
   <data name="Layout_Rankings" xml:space="preserve"><value>Рэйтынг</value></data>
   <data name="Layout_About" xml:space="preserve"><value>Даведка</value></data>
+  <data name="Layout_EnterFullscreen" xml:space="preserve"><value>На ўвесь экран</value></data>
+  <data name="Layout_ExitFullscreen" xml:space="preserve"><value>Выйсці з поўнаэкраннага рэжыму</value></data>
   <data name="Logout_Message" xml:space="preserve"><value>Выхад...</value></data>
   <data name="App_NotAuthorized" xml:space="preserve"><value>У вас няма доступу да гэтага рэсурсу.</value></data>
   <data name="App_NotFoundTitle" xml:space="preserve"><value>Не знойдзена</value></data>

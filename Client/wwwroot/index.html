@@ -4,8 +4,14 @@
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="theme-color" content="#2c3e50" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>Imperial2030</title>
     <base href="/" />
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="icon-192.png" />
     <link href="css/bootstrap/bootstrap.min.css" rel="stylesheet" />
     <!-- Bootstrap Icons (MIT). Vendored under wwwroot rather than pulled from a CDN, matching how
          bootstrap and open-iconic are already shipped, so the app stays self-contained offline.
@@ -121,6 +127,53 @@
                 element.scrollTop = element.scrollHeight;
             }
         };
+
+        // Fullscreen API wrapper for tablets and desktops so players can hide browser chrome with one tap.
+        window.imperialFullscreen = (() => {
+            let changeHandler = null;
+
+            function isSupported() {
+                const el = document.documentElement;
+                return Boolean(
+                    (document.fullscreenEnabled || document.webkitFullscreenEnabled) &&
+                    (el.requestFullscreen || el.webkitRequestFullscreen)
+                );
+            }
+
+            function isFullscreen() {
+                return Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+            }
+
+            async function toggle() {
+                if (isFullscreen()) {
+                    const exit = document.exitFullscreen || document.webkitExitFullscreen;
+                    if (exit) await exit.call(document);
+                } else {
+                    const el = document.documentElement;
+                    const req = el.requestFullscreen || el.webkitRequestFullscreen;
+                    if (req) await req.call(el);
+                }
+                return isFullscreen();
+            }
+
+            function subscribe(dotNetRef, methodName) {
+                unsubscribe();
+                changeHandler = () => {
+                    dotNetRef.invokeMethodAsync(methodName, isFullscreen()).catch(() => {});
+                };
+                document.addEventListener("fullscreenchange", changeHandler);
+                document.addEventListener("webkitfullscreenchange", changeHandler);
+            }
+
+            function unsubscribe() {
+                if (!changeHandler) return;
+                document.removeEventListener("fullscreenchange", changeHandler);
+                document.removeEventListener("webkitfullscreenchange", changeHandler);
+                changeHandler = null;
+            }
+
+            return { isSupported, isFullscreen, toggle, subscribe, unsubscribe };
+        })();
 
         // Google Identity Services (GIS) loader & button renderer. Loaded on demand only when the
         // server reports a configured Google ClientId so offline / unconfigured deployments never
