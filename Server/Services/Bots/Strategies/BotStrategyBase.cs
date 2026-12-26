@@ -23,6 +23,8 @@ public abstract class BotStrategyBase : IBotStrategy
     public virtual double GetRondelSelectionWeight(double candidateScore, double highestCandidateScore) =>
         candidateScore;
 
+    protected virtual bool ShouldApplyBaseEnemyFactoryBonus => true;
+
     public virtual double RondelMoveCostPenalty => DefaultBaseRondelMoveCostPenalty;
 
     public virtual Bond? ChooseBondToBuy(Game game, Player actor, List<Nation> controlledNations, List<Bond> availableBonds)
@@ -182,7 +184,7 @@ public abstract class BotStrategyBase : IBotStrategy
                 (ts.Controller.HasValue && !friendlyNations.Contains(ts.Controller.Value))
             );
 
-        if (isEnemyFactory)
+        if (isEnemyFactory && ShouldApplyBaseEnemyFactoryBonus)
         {
             var targetNation = def?.Nation ?? ts?.Controller;
             if (targetNation.HasValue)

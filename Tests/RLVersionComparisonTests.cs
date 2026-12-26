@@ -287,6 +287,109 @@ public class RLVersionComparisonTests
         Assert.All(resultsByOpponent.Values, results => Assert.Equal(ScenarioCount * 3, results.Count));
     }
 
+    [Fact]
+    public async Task BenchmarkDefaultFourVsRL9AndRL10()
+    {
+        if (!string.Equals(
+                Environment.GetEnvironmentVariable("IMPERIAL_DEFAULT_RL_BENCHMARK"),
+                "1",
+                StringComparison.Ordinal))
+        {
+            _output.WriteLine("Set IMPERIAL_DEFAULT_RL_BENCHMARK=1 to run the 36-game 4x Default vs RL-9 + RL-10 benchmark.");
+            return;
+        }
+
+        const int benchmarkStarts = 6;
+        const int seatCount = 6;
+        var stopwatch = Stopwatch.StartNew();
+        var allResults = new List<HeadToHeadResult>();
+
+        for (int scenarioNumber = 1; scenarioNumber <= benchmarkStarts; scenarioNumber++)
+        {
+            int scenarioSeed = StableBenchmarkSeed("Default4VsRL9RL10", scenarioNumber, 0);
+            var scenario = CreateSixPlayerScenario(scenarioNumber, scenarioSeed);
+
+            for (int rotation = 0; rotation < seatCount; rotation++)
+            {
+                int rl9Seat = rotation;
+                int rl10Seat = (rotation + 3) % seatCount;
+                var botByPlayer = scenario.PlayerIds
+                    .Select((playerId, seat) => (
+                        playerId,
+                        botType: seat == rl9Seat ? "RL-9" : (seat == rl10Seat ? "RL-10" : "Default")))
+                    .ToDictionary(pair => pair.playerId, pair => pair.botType);
+
+                int gameSeed = StableBenchmarkSeed("Default4VsRL9RL10", scenarioNumber, rotation + 1);
+                var gameResults = await PlayHeadToHeadScenario(
+                    scenario,
+                    rotation + 1,
+                    botByPlayer,
+                    stopwatch,
+                    DeterministicGuid(gameSeed, 1));
+
+                allResults.AddRange(gameResults);
+            }
+        }
+
+        int totalGames = benchmarkStarts * seatCount;
+        var defaultResults = allResults.Where(r => r.Model == "Default").ToList();
+        var rl9Results = allResults.Where(r => r.Model == "RL-9").ToList();
+        var rl10Results = allResults.Where(r => r.Model == "RL-10").ToList();
+
+        int defaultWins = defaultResults.Count(r => r.Won);
+        int rl9Wins = rl9Results.Count(r => r.Won);
+        int rl10Wins = rl10Results.Count(r => r.Won);
+
+        _output.WriteLine("");
+        _output.WriteLine($"=== 4x Default vs 1x RL-9 + 1x RL-10 ({totalGames} games: {benchmarkStarts} starts x {seatCount} rotations) ===");
+        _output.WriteLine($"{"bot",-10} {"team wins",10} {"per-seat",10} {"avg rank",9} {"avg score",10} {"avg margin",11} {"avg turns",10}");
+        _output.WriteLine(
+            $"{"Default",-10} {defaultWins,3}/{totalGames,-6} {100.0 * defaultWins / defaultResults.Count,8:0.0}% " +
+            $"{defaultResults.Average(r => r.Rank),9:0.00} {defaultResults.Average(r => r.Score),10:0.00} " +
+            $"{defaultResults.Average(r => r.RelativeMargin),11:+0.00;-0.00;0.00} {defaultResults.Average(r => r.Turns),10:0.0}");
+        _output.WriteLine(
+            $"{"RL-9",-10} {rl9Wins,3}/{totalGames,-6} {100.0 * rl9Wins / rl9Results.Count,8:0.0}% " +
+            $"{rl9Results.Average(r => r.Rank),9:0.00} {rl9Results.Average(r => r.Score),10:0.00} " +
+            $"{rl9Results.Average(r => r.RelativeMargin),11:+0.00;-0.00;0.00} {rl9Results.Average(r => r.Turns),10:0.0}");
+        _output.WriteLine(
+            $"{"RL-10",-10} {rl10Wins,3}/{totalGames,-6} {100.0 * rl10Wins / rl10Results.Count,8:0.0}% " +
+            $"{rl10Results.Average(r => r.Rank),9:0.00} {rl10Results.Average(r => r.Score),10:0.00} " +
+            $"{rl10Results.Average(r => r.RelativeMargin),11:+0.00;-0.00;0.00} {rl10Results.Average(r => r.Turns),10:0.0}");
+
+        _output.WriteLine("");
+        _output.WriteLine("=== Average economic/action diagnostics per player ===");
+        _output.WriteLine($"{"bot",-22} {"cash",6} {"bonds",6} {"power",6} {"flags",6} {"units",6} {"tax",5} {"prod",5} {"imp",5} {"cost",6}");
+        WriteBenchmarkDiagnostics("Default (4 seats)", defaultResults);
+        WriteBenchmarkDiagnostics("RL-9 (1 seat)", rl9Results);
+        WriteBenchmarkDiagnostics("RL-10 (1 seat)", rl10Results);
+
+        Assert.Equal(totalGames * seatCount, allResults.Count);
+        Assert.Equal(totalGames, defaultWins + rl9Wins + rl10Wins);
+    }
+
+    private static MatchedScenario CreateSixPlayerScenario(int number, int randomSeed)
+    {
+        var random = new Random(randomSeed);
+        var playerIds = Enumerable.Range(0, 6)
+            .Select(index => DeterministicGuid(randomSeed, index))
+            .OrderBy(id => id)
+            .ToList();
+        var shuffledPlayers = Shuffle(playerIds, random);
+        var cards = Shuffle(new[] { Nation.Russia, Nation.China, Nation.India, Nation.Brazil, Nation.USA, Nation.Europe }, random);
+        var distribution = new Dictionary<Nation, Guid>();
+        for (int seat = 0; seat < 6; seat++)
+        {
+            distribution[cards[seat]] = shuffledPlayers[seat];
+        }
+
+        return new MatchedScenario(
+            number,
+            Nation.Russia,
+            playerIds,
+            distribution,
+            new Dictionary<Guid, string>());
+    }
+
     private static MatchedScenario CreateRandomScenario(int number)
     {
         var playerIds = Enumerable.Range(0, 6).Select(_ => Guid.NewGuid()).OrderBy(id => id).ToList();
@@ -474,7 +577,7 @@ public class RLVersionComparisonTests
         {
             Id = gameId,
             Name = $"RL head-to-head scenario {scenario.Number}, rotation {rotation}",
-            MaxPlayers = ModelTypes.Length,
+            MaxPlayers = scenario.PlayerIds.Count,
             Status = GameStatus.Lobby,
             CurrentTurnNation = Nation.Russia
         });
