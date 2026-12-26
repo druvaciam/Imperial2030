@@ -784,7 +784,7 @@ else
         }
             @if (game.Status == GameStatus.InProgress)
             {
-                          <div style="position: relative; width: 100%; display: flex; flex-direction: column; align-items: center; flex: 1;">
+                          <div class="map-stage">
                     @if (!string.IsNullOrEmpty(toastMessage))
                     {
                         <div class="toast-notification-wrapper">
@@ -801,7 +801,7 @@ else
             }
             else if (game.Status == GameStatus.Finished)
             {
-                         <div style="position: relative; width: 100%; height: 100%;">
+                         <div class="map-stage">
                              <GameMap Game="@game" IsMyTurn="@false" IsObserver="@(MyPlayer == null)" NewUnitIds="@(_newUnitTimestamps.Keys.ToHashSet())" NewFactoryIds="@(_newFactoryTimestamps.Keys.ToHashSet())" PowerBlinkNations="@(_nationPowerChanges.Keys.ToHashSet())" TaxBlinkNations="@(_nationTaxChanges.Keys.ToHashSet())" VisualResetToken="@_mapVisualResetToken" />
                              @if (showGameOverPopup)
                              {
@@ -1430,6 +1430,7 @@ else
         display: flex;
         flex-direction: column;
         height: 100%;
+        min-height: 0;
     }
 
     .main-board {
@@ -1443,12 +1444,46 @@ else
         flex-direction: column;
         overflow: hidden;
         flex: 1;
+        min-height: 0;
         padding-top: 55px; /* Default narrow: room for the alert banner to wrap to 2 lines, without leaving a large dead gap above the map when it doesn't */
+    }
+
+    .map-stage {
+        position: relative;
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        flex: 1;
+        min-height: 0;
     }
 
     @@container mainboard (min-width: 800px) {
         .main-board {
             padding-top: 45px; /* Wide: row HUD space */
+        }
+    }
+
+    /* Placed after base rules so tablet/mobile overrides win the cascade.
+       On stacked layouts (under 1400px), flex-start + auto height prevents the map from centering upward
+       past padding-top and clipping the Power Track behind the alert banner. */
+    @@media (max-width: 1399.98px) {
+        .main-board-container {
+            height: auto;
+            min-height: 0;
+        }
+        .main-board {
+            flex: 0 0 auto;
+            justify-content: flex-start;
+        }
+        .map-stage {
+            flex: 0 0 auto;
+        }
+    }
+
+    @@media (max-width: 767.98px) {
+        .main-board {
+            padding-top: 35px; /* Smaller safe zone for mobile */
         }
     }
 

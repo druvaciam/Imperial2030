@@ -1,4 +1,5 @@
 @inherits LayoutComponentBase
+@implements IAsyncDisposable
 @inject LanguageService LanguageService
 @inject IStringLocalizer<SharedResource> Shared
 @inject HttpClient Http
@@ -6,8 +7,9 @@
 
 <div class="page">
     <div class="sidebar @(isSidebarOpen ? "sidebar-open" : "")">
-        @* On wide screens the sidebar is a slide-in drawer closed by default so the game board gets full
-           width; on narrow screens (<1400px) it stays the standard top navbar. *@
+        @* On tablets and desktops (>=768px) the sidebar is a slide-in drawer closed by default so the
+           app uses a single top bar and the game board gets full height; on phones (<768px) it stays
+           the standard collapsible top navbar. *@
         <div class="sidebar-sticky">
             <NavMenu OnClose="CloseSidebar" />
         </div>
@@ -63,6 +65,16 @@
             </AuthorizeView>
             <a href="rankings" class="ms-3">@Shared["Layout_Rankings"]</a>
             <a href="about" class="ms-3">@Shared["Layout_About"]</a>
+            @if (isFullscreenSupported)
+            {
+                <button type="button"
+                        class="btn btn-sm btn-outline-light fullscreen-toggle-btn ms-3"
+                        @onclick="ToggleFullscreenAsync"
+                        title="@(isFullscreen ? Shared["Layout_ExitFullscreen"] : Shared["Layout_EnterFullscreen"])"
+                        aria-label="@(isFullscreen ? Shared["Layout_ExitFullscreen"] : Shared["Layout_EnterFullscreen"])">
+                    <i class="bi @(isFullscreen ? "bi-fullscreen-exit" : "bi-arrows-fullscreen")" aria-hidden="true"></i>
+                </button>
+            }
         </div>
 
         <article class="content px-4">
@@ -73,10 +85,71 @@
 
 @code {
     private bool isSidebarOpen;
+    private bool isFullscreenSupported;
+    private bool isFullscreen;
+    private DotNetObjectReference<MainLayout>? fullscreenDotNetRef;
 
     private void ToggleSidebar() => isSidebarOpen = !isSidebarOpen;
 
     private void CloseSidebar() => isSidebarOpen = false;
+
+    [JSInvokable]
+    public void OnFullscreenChanged(bool active)
+    {
+        if (isFullscreen == active) return;
+        isFullscreen = active;
+        StateHasChanged();
+    }
+
+    private async Task ToggleFullscreenAsync()
+    {
+        try
+        {
+            isFullscreen = await JS.InvokeAsync<bool>("imperialFullscreen.toggle");
+        }
+        catch
+        {
+            // Browser denied or does not support fullscreen in this context.
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+
+        try
+        {
+            isFullscreenSupported = await JS.InvokeAsync<bool>("imperialFullscreen.isSupported");
+            if (isFullscreenSupported)
+            {
+                isFullscreen = await JS.InvokeAsync<bool>("imperialFullscreen.isFullscreen");
+                fullscreenDotNetRef = DotNetObjectReference.Create(this);
+                await JS.InvokeVoidAsync("imperialFullscreen.subscribe", fullscreenDotNetRef, nameof(OnFullscreenChanged));
+                StateHasChanged();
+            }
+        }
+        catch
+        {
+            isFullscreenSupported = false;
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (fullscreenDotNetRef != null)
+        {
+            try
+            {
+                await JS.InvokeVoidAsync("imperialFullscreen.unsubscribe");
+            }
+            catch
+            {
+                // Page may already be tearing down.
+            }
+            fullscreenDotNetRef.Dispose();
+            fullscreenDotNetRef = null;
+        }
+    }
 
     /// <summary>
     /// Asks the server, once per app load, whether the stored token is still accepted.

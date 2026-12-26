@@ -229,4 +229,62 @@ public class DefaultBotLeaderTargetingTests
         double winningTaxScore = strategy.ScoreRondelSlot(RondelData.TaxationSlot, game, china, defPlayer, factories: 3, units: 2);
         Assert.True(winningTaxScore >= 150, $"Expected winning game-ending tax to score >= 150, got {winningTaxScore}.");
     }
+
+    [Fact]
+    public void Maneuver_DoesNotStackArmiesPeacefullyOntoSparedInvestedNationInContestedNeutral()
+    {
+        // Reproduces the Korea pileup: Russia's Default controller holds >= 4 interest in China (Ch4 + Ch9),
+        // so DecideHostility spares China. China has 1 hostile army holding Korea's flag. Russia must NOT
+        // score Korea above staying/moving elsewhere or pile armies peacefully onto Korea (which cannot flip
+        // Korea's flag while China's army remains).
+        var russiaBot = new Player { Id = Guid.NewGuid(), Cash = 5, IsBot = true, BotType = "Default" };
+        var chinaPlayer = new Player { Id = Guid.NewGuid(), Cash = 5 };
+
+        var game = new Game
+        {
+            Status = GameStatus.InProgress,
+            Players = new List<Player> { russiaBot, chinaPlayer },
+            NationStates = new List<NationState>
+            {
+                new() { Nation = Nation.Russia, ControllerId = russiaBot.Id, Power = 8 },
+                new() { Nation = Nation.China, ControllerId = chinaPlayer.Id, Power = 16 }
+            },
+            TerritoryStates = new List<TerritoryState>
+            {
+                new() { TerritoryId = "Korea", Controller = Nation.China },
+                new() { TerritoryId = "Mongolia", Controller = Nation.Russia }
+            },
+            Units = new List<Unit>(),
+            Bonds = new List<Bond>
+            {
+                new() { Nation = Nation.China, Cost = 4, Interest = 2, HolderId = russiaBot.Id },
+                new() { Nation = Nation.China, Cost = 9, Interest = 4, HolderId = russiaBot.Id },
+                new() { Nation = Nation.China, Cost = 16, Interest = 6, HolderId = chinaPlayer.Id }
+            },
+            Actions = new List<GameAction>()
+        };
+
+        var russiaArmy = new Unit { Id = Guid.NewGuid(), Nation = Nation.Russia, UnitType = UnitType.Army, TerritoryId = "Vladivostok" };
+        var chinaArmy = new Unit { Id = Guid.NewGuid(), Nation = Nation.China, UnitType = UnitType.Army, TerritoryId = "Korea", IsHostile = true };
+        game.Units.Add(russiaArmy);
+        game.Units.Add(chinaArmy);
+
+        var strategy = new DefaultBotStrategy();
+        Assert.False(strategy.DecideHostility(game, russiaArmy, "Korea", russiaBot, hasEnemy: true, isForeignHome: false));
+
+        double koreaScore = strategy.ScoreManeuverDestination(game, russiaArmy, "Korea", russiaBot);
+        double mongoliaScore = strategy.ScoreManeuverDestination(game, russiaArmy, "Mongolia", russiaBot);
+        double stayHomeScore = strategy.ScoreManeuverDestination(game, russiaArmy, "Vladivostok", russiaBot);
+
+        Assert.True(koreaScore < mongoliaScore,
+            $"Peacefully entering Korea ({koreaScore}) cannot flip China's flag and must score below staging in Mongolia ({mongoliaScore}).");
+        Assert.True(koreaScore < stayHomeScore,
+            $"Peacefully entering Korea ({koreaScore}) must not lure armies out of home ({stayHomeScore}).");
+
+        // Even if one Russian army is already coexisting in Korea, a second army must be strongly discouraged from piling on.
+        game.Units.Add(new Unit { Id = Guid.NewGuid(), Nation = Nation.Russia, UnitType = UnitType.Army, TerritoryId = "Korea", IsHostile = false });
+        double secondArmyKoreaScore = strategy.ScoreManeuverDestination(game, russiaArmy, "Korea", russiaBot);
+        Assert.True(secondArmyKoreaScore < koreaScore,
+            $"Second army piling peacefully into Korea ({secondArmyKoreaScore}) must score even lower than first ({koreaScore}).");
+    }
 }
