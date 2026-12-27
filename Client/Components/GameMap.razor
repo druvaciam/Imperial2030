@@ -184,11 +184,19 @@
             </div>
         </div>
     }
+@{
+    double clampedZoom = Math.Clamp(ZoomLevel, 1.0, 2.5);
+    bool isZoomed = clampedZoom > 1.01;
+    string svgStyle = isZoomed
+        ? $"position: static; display: block; width: {Fmt(clampedZoom * 100.0)}%; height: {Fmt(clampedZoom * 100.0)}%;"
+        : "position: absolute; top: 0; left: 0; width: 100%; height: 100%;";
+}
+<div class="map-zoom-viewport @(isZoomed ? "is-zoomed" : "")">
 <svg
    version="1.1"
    id="svg1"
    viewBox="0 0 1200 841"
-   style="position: absolute; top: 0; left: 0; width: 100%; height: 100%;"
+   style="@svgStyle"
    preserveAspectRatio="xMidYMid meet"
    xmlns:xlink="http://www.w3.org/1999/xlink"
    xmlns="http://www.w3.org/2000/svg"
@@ -1263,7 +1271,7 @@
                     bool isDimmedBySelection = HighlightedPlayerId.HasValue && ns.ControllerId != HighlightedPlayerId.Value;
 
                     string ownerTooltipName = ns.ControllerId.HasValue && playersById.TryGetValue(ns.ControllerId.Value, out var ctrlPlayer)
-                        ? (ownerStake > 0 ? $"{ctrlPlayer.UserName} (📜 {ownerStake}M (+{ownerInterest}))" : ctrlPlayer.UserName)
+                        ? (ownerStake > 0 ? $"{ctrlPlayer.UserName} ({ownerStake}M (+{ownerInterest}))" : ctrlPlayer.UserName)
                         : L["NationCard_NoOwner"].Value;
 
                     string cardTooltip = L["NationCard_Tooltip",
@@ -1303,7 +1311,7 @@
                                 double pipX = cardX + NationCardWidth - 11.0 - mIdx * 15.0;
                                 double pipY = NationCardTopY + 15.0;
                                 <g>
-                                    <title>@($"{inv.Player.UserName}: 📜 {inv.TotalCost}M (+{inv.TotalInterest})")</title>
+                                    <title>@($"{inv.Player.UserName}: {inv.TotalCost}M (+{inv.TotalInterest})")</title>
                                     <circle cx="@Fmt(pipX)" cy="@Fmt(pipY)" r="6.4"
                                             fill="@PlayerBadgeHelper.BadgeFillColor"
                                             stroke="@invBadge.Color" stroke-width="1.7" />
@@ -1361,13 +1369,13 @@
                             </g>
 
                             string compactOwner = TruncateLabel(ctrlBadge.ShortName, 8);
-                            string bondLabel = ownerStake > 0 ? $"📜 {ownerStake}M (+{ownerInterest})" : "📜";
-                            string bondFontSize = bondLabel.Length > 10 ? "8.5" : "9.5";
+                            string bondLabel = ownerStake > 0 ? $"{ownerStake}M (+{ownerInterest})" : "—";
+                            string bondFontSize = bondLabel.Length > 9 ? "9.2" : "10.2";
                             <g style="pointer-events: none;">
-                                <text x="@Fmt(leftPlateX + 33.5)" y="@Fmt(plateY + 17.0)"
+                                <text x="@Fmt(leftPlateX + 34.0)" y="@Fmt(plateY + 17.0)"
                                       font-size="11.2" font-weight="700" fill="#f8fafc"
                                       font-family="'Segoe UI', Arial, sans-serif">@compactOwner</text>
-                                <text x="@Fmt(leftPlateX + 33.5)" y="@Fmt(plateY + 34.0)"
+                                <text x="@Fmt(leftPlateX + 34.0)" y="@Fmt(plateY + 34.0)"
                                       font-size="@bondFontSize" font-weight="800" fill="@ctrlBadge.Color"
                                       font-family="'Segoe UI', Arial, sans-serif">@bondLabel</text>
                             </g>
@@ -1549,6 +1557,7 @@
     }
   </g>
 </svg>
+</div>
 
 
     <div class="d-flex align-items-center gap-2 map-overlay-action-buttons">
@@ -1598,6 +1607,18 @@
         position: relative;
     }
 
+    .map-zoom-viewport {
+        position: absolute;
+        inset: 0;
+        overflow: hidden;
+    }
+
+    .map-zoom-viewport.is-zoomed {
+        overflow: auto;
+        -webkit-overflow-scrolling: touch;
+        touch-action: pan-x pan-y pinch-zoom;
+    }
+
     @@media (max-width: 1399.98px) {
         .map-container {
             flex: 0 0 auto !important;
@@ -1618,12 +1639,13 @@
 
     /* Landscape phones (e.g. 844x390, 915x412, 740x360): height is under 550px so the tablet rule above
        never matched, letting the map span 100% width and overflow ~200px past the bottom of the screen.
-       Fit the map cleanly inside viewport height while the Players HUD docks in the spare side rail. */
+       Fit the map cleanly inside viewport height below the compact in-flow status/replay banner while
+       the Players HUD docks in the spare side rail. */
     @@media (max-width: 1399.98px) and (orientation: landscape) and (max-height: 549.98px) {
         .map-container {
             width: auto !important;
-            height: calc(100vh - 42px) !important;
-            height: calc(100dvh - 42px) !important;
+            height: calc(100vh - 38px) !important;
+            height: calc(100dvh - 38px) !important;
             max-width: 100%;
             aspect-ratio: 1200 / 841;
         }
@@ -1842,6 +1864,9 @@
 
     [Parameter]
     public Guid? HighlightedPlayerId { get; set; }
+
+    [Parameter]
+    public double ZoomLevel { get; set; } = 1.0;
 
     // Printed bottom 6 nation card bounds in the 1200x841 StaticMapBackground viewBox.
     private const double NationCardStartX = 9.0;

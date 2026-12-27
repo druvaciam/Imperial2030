@@ -27,7 +27,7 @@
 }
 else
 {
-        <div class="game-container">
+        <div class="game-container @(game.Status == GameStatus.Lobby ? "is-lobby" : "")">
 
             <SectionContent SectionName="top-bar-info">
                 <span class="text-white-50 small"><strong>@game.Name</strong></span>
@@ -802,27 +802,31 @@ else
                             </div>
                         </div>
                     }
-                              <GameMap @ref="gameMap" Game="@game" IsMyTurn="@IsMyTurn()" IsObserver="@(MyPlayer == null)" ShowToastAction="OnShowToastAction" NewUnitIds="@(_newUnitTimestamps.Keys.ToHashSet())" NewFactoryIds="@(_newFactoryTimestamps.Keys.ToHashSet())" PowerBlinkNations="@(_nationPowerChanges.Keys.ToHashSet())" TaxBlinkNations="@(_nationTaxChanges.Keys.ToHashSet())" RondelBlinkNations="@(_nationRondelChanges.Keys.ToHashSet())" TreasuryDeltas="@GetActiveTreasuryDeltas()" HighlightedPlayerId="@_highlightedPlayerId" VisualResetToken="@_mapVisualResetToken" />
+                              <GameMap @ref="gameMap" Game="@game" IsMyTurn="@IsMyTurn()" IsObserver="@(MyPlayer == null)" ShowToastAction="OnShowToastAction" NewUnitIds="@(_newUnitTimestamps.Keys.ToHashSet())" NewFactoryIds="@(_newFactoryTimestamps.Keys.ToHashSet())" PowerBlinkNations="@(_nationPowerChanges.Keys.ToHashSet())" TaxBlinkNations="@(_nationTaxChanges.Keys.ToHashSet())" RondelBlinkNations="@(_nationRondelChanges.Keys.ToHashSet())" TreasuryDeltas="@GetActiveTreasuryDeltas()" HighlightedPlayerId="@_highlightedPlayerId" ZoomLevel="@_mapZoomLevel" VisualResetToken="@_mapVisualResetToken" />
                               <MapHudOverlay Game="@game"
                                              PlayerCashEffects="@_playerCashEffects"
                                              HighlightedPlayerId="@_highlightedPlayerId"
                                              HighlightedPlayerIdChanged="@OnHighlightedPlayerChanged"
                                              GetPlayerScore="@GetPlayerScore"
                                              IsPlayerActive="@IsPlayerActive"
-                                             WinnerPlayerId="@GetWinnerPlayerId()" />
+                                             WinnerPlayerId="@GetWinnerPlayerId()"
+                                             MapZoom="@_mapZoomLevel"
+                                             MapZoomChanged="@OnMapZoomChanged" />
                           </div>
             }
             else if (game.Status == GameStatus.Finished)
             {
                          <div class="map-stage">
-                             <GameMap Game="@game" IsMyTurn="@false" IsObserver="@(MyPlayer == null)" NewUnitIds="@(_newUnitTimestamps.Keys.ToHashSet())" NewFactoryIds="@(_newFactoryTimestamps.Keys.ToHashSet())" PowerBlinkNations="@(_nationPowerChanges.Keys.ToHashSet())" TaxBlinkNations="@(_nationTaxChanges.Keys.ToHashSet())" RondelBlinkNations="@(_nationRondelChanges.Keys.ToHashSet())" TreasuryDeltas="@GetActiveTreasuryDeltas()" HighlightedPlayerId="@_highlightedPlayerId" VisualResetToken="@_mapVisualResetToken" />
+                             <GameMap Game="@game" IsMyTurn="@false" IsObserver="@(MyPlayer == null)" NewUnitIds="@(_newUnitTimestamps.Keys.ToHashSet())" NewFactoryIds="@(_newFactoryTimestamps.Keys.ToHashSet())" PowerBlinkNations="@(_nationPowerChanges.Keys.ToHashSet())" TaxBlinkNations="@(_nationTaxChanges.Keys.ToHashSet())" RondelBlinkNations="@(_nationRondelChanges.Keys.ToHashSet())" TreasuryDeltas="@GetActiveTreasuryDeltas()" HighlightedPlayerId="@_highlightedPlayerId" ZoomLevel="@_mapZoomLevel" VisualResetToken="@_mapVisualResetToken" />
                              <MapHudOverlay Game="@game"
                                             PlayerCashEffects="@_playerCashEffects"
                                             HighlightedPlayerId="@_highlightedPlayerId"
                                             HighlightedPlayerIdChanged="@OnHighlightedPlayerChanged"
                                             GetPlayerScore="@GetPlayerScore"
                                             IsPlayerActive="@IsPlayerActive"
-                                            WinnerPlayerId="@GetWinnerPlayerId()" />
+                                            WinnerPlayerId="@GetWinnerPlayerId()"
+                                            MapZoom="@_mapZoomLevel"
+                                            MapZoomChanged="@OnMapZoomChanged" />
                              @if (showGameOverPopup)
                              {
                                  <div class="game-over-overlay" @onclick="() => showGameOverPopup = false">
@@ -1224,6 +1228,27 @@ else
             max-height: none;
             overflow: visible;
         }
+        /* In Lobby on stacked viewports (phones/tablets), put Players + Add Bot + Start Game first
+           instead of burying them below the empty "Waiting for game to start..." map placeholder. */
+        .game-container.is-lobby .sidebar-left {
+            grid-column: 1 / -1;
+            grid-row: 1;
+        }
+        .game-container.is-lobby .main-board-container {
+            grid-column: 1 / -1;
+            grid-row: 2;
+            min-height: 0;
+        }
+        .game-container.is-lobby .sidebar-right {
+            grid-column: 1 / -1;
+            grid-row: 3;
+        }
+        .game-container.is-lobby .main-board {
+            padding-top: 0.5rem;
+        }
+        .game-container.is-lobby .map-placeholder {
+            padding: 1rem;
+        }
     }
 
     @@media (max-width: 767.98px) {
@@ -1510,11 +1535,12 @@ else
         }
     }
 
-    /* Landscape phones (short viewport height under 550px): compact top alert safe zone and lay out
-       the map + compact Players HUD side-by-side so the full 1200x841 board fits within 100dvh. */
+    /* Landscape phones (short viewport height under 550px): place the alert/replay banner in normal
+       flex flow above the map so taller banners (like Replay Action [input]) can never overlap the
+       Power Track, and lay out the map + compact Players HUD side-by-side within 100dvh. */
     @@media (max-width: 1399.98px) and (orientation: landscape) and (max-height: 549.98px) {
         .main-board {
-            padding-top: 34px;
+            padding-top: 2px;
         }
         .map-stage {
             flex-direction: row;
@@ -1522,17 +1548,36 @@ else
             justify-content: center;
         }
         .turn-alert-wrapper {
-            top: 2px;
+            position: static;
+            left: auto;
+            top: auto;
+            transform: none;
+            animation: none;
+            margin: 1px auto 3px auto;
         }
         .turn-alert-overlay {
             padding: 2px 10px;
         }
+        .alert-content {
+            gap: 6px;
+        }
         .alert-content h3 {
-            font-size: 0.78rem;
+            font-size: 0.74rem;
         }
         .alert-content small {
             font-size: 0.68rem;
             padding-left: 6px;
+        }
+        .replay-jump-input {
+            width: 3rem;
+            padding: 0 0.25rem;
+            font-size: 0.72rem;
+            height: 1.25rem;
+        }
+        .replay-jump-btn {
+            width: 1.25rem;
+            height: 1.25rem;
+            font-size: 0.72rem;
         }
     }
 
@@ -2067,6 +2112,7 @@ else
     private Dictionary<Nation, DateTime> _nationTaxChanges = new();
     private Dictionary<Nation, DateTime> _nationRondelChanges = new();
     private Guid? _highlightedPlayerId;
+    private double _mapZoomLevel = 1.0;
     private Nation? _displayedTurnNation;
     private CancellationTokenSource? _nationRotationCts;
 
@@ -2702,6 +2748,12 @@ else
     private Task OnHighlightedPlayerChanged(Guid? playerId)
     {
         _highlightedPlayerId = playerId;
+        return Task.CompletedTask;
+    }
+
+    private Task OnMapZoomChanged(double zoom)
+    {
+        _mapZoomLevel = Math.Clamp(zoom, 1.0, 2.5);
         return Task.CompletedTask;
     }
 
