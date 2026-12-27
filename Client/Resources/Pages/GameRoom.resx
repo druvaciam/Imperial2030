@@ -242,4 +242,11 @@
   <data name="TopBar_SeatsOpen" xml:space="preserve"><value>Seats Open ({0})</value></data>
   <data name="TopBar_ToggleOpenSeatsTitle" xml:space="preserve"><value>Allow or disallow other signed-in players to take over bot seats</value></data>
   <data name="Toast_ToggleOpenSeatsFailed" xml:space="preserve"><value>Failed to update open seats: {0}</value></data>
+
+  <!-- Compact on-map Players HUD -->
+  <data name="MapHud_ToggleHide" xml:space="preserve"><value>Hide HUD</value></data>
+  <data name="MapHud_ToggleShow" xml:space="preserve"><value>Players HUD</value></data>
+  <data name="MapHud_BondsNone" xml:space="preserve"><value>No bonds</value></data>
+  <data name="MapHud_InvestorShort" xml:space="preserve"><value>Investor Card</value></data>
+  <data name="MapHud_TapToInspect" xml:space="preserve"><value>Tap to highlight controlled nations &amp; bonds</value></data>
 </root>

@@ -5,6 +5,19 @@
 @inject IStringLocalizer<SharedResource> Shared
 @inject DisplayNameLocalizer Names
 
+@if (CompactLatestOnly)
+{
+    var latestAction = GetLatestMeaningfulAction();
+    @if (latestAction != null)
+    {
+        <div class="compact-latest-action" title="@L["Header"]">
+            <span class="compact-latest-icon" aria-hidden="true">▸</span>
+            @RenderActionContent(latestAction)
+        </div>
+    }
+}
+else
+{
 <div class="game-terminal-container">
     <div class="terminal-header">
         <span>@L["Header"]</span>
@@ -21,21 +34,32 @@
             {
                 <div class="terminal-line">
                     <span class="timestamp">[@action.Timestamp.ToLocalTime().ToString("HH:mm:ss")]</span>
-                    @* Nation badge comes before the player name so the player (the grammatical subject)
-                       sits directly next to the verb (e.g. "[БРАЗІЛІЯ] player1 перайшоў ..."), while
-                       system entries without a player read "[БРАЗІЛІЯ] выплаціла ...". *@
-                    @if (action.Nation.HasValue)
-                    {
-                        <span class="nation-tag nation-@action.Nation.ToString()?.ToLower()">@Names.Nation(action.Nation.Value)</span>
-                    }
-                    @* GameConstants.SystemPlayerName marks an entry with no human/bot actor — a
-                       consequence computed by the game itself, such as interest paid out of a national
-                       treasury. Printing the sentinel would read as a player called "System" performing
-                       the action; the nation tag beside it already identifies who it concerns. *@
-                    @if (action.PlayerName != GameConstants.SystemPlayerName)
-                    {
-                        <span class="player">@action.PlayerName</span>
-                    }
+                    @RenderActionContent(action)
+                </div>
+            }
+        }
+    </div>
+</div>
+}
+
+@code {
+    private RenderFragment RenderActionContent(GameActionDto action) => __builder =>
+    {
+        @* Nation badge comes before the player name so the player (the grammatical subject)
+           sits directly next to the verb (e.g. "[БРАЗІЛІЯ] player1 перайшоў ..."), while
+           system entries without a player read "[БРАЗІЛІЯ] выплаціла ...". *@
+        @if (action.Nation.HasValue)
+        {
+            <span class="nation-tag nation-@action.Nation.ToString()?.ToLower()">@Names.Nation(action.Nation.Value)</span>
+        }
+        @* GameConstants.SystemPlayerName marks an entry with no human/bot actor — a
+           consequence computed by the game itself, such as interest paid out of a national
+           treasury. Printing the sentinel would read as a player called "System" performing
+           the action; the nation tag beside it already identifies who it concerns. *@
+        @if (action.PlayerName != GameConstants.SystemPlayerName)
+        {
+            <span class="player">@action.PlayerName</span>
+        }
                     @if (!string.IsNullOrEmpty(action.Message))
                     {
                         @* Legacy passthrough: GameLogger has always written Message = string.Empty, so
@@ -493,13 +517,8 @@
                             <span class="message text-warning">@DescribeUnreadableEntry(action, ex)</span>
                         }
                     }
-                </div>
-            }
-        }
-    </div>
-</div>
+    };
 
-@code {
     /// <summary>
     /// Action types for a rondel turn that produced no game effect, and the resource key explaining why.
     /// A table rather than a chain of @if blocks: they are all rendered identically, and every one of
@@ -515,8 +534,35 @@
         ["ManeuverNoUnits"] = "ManeuverNoUnits",
     };
 
+    private static readonly HashSet<string> CompactSkipActionTypes = new(StringComparer.Ordinal)
+    {
+        "EndTurn",
+        "EndPhase",
+        "AutoEndPhase",
+        "AutoSkipPhase",
+    };
+
     [Parameter]
     public List<GameActionDto> Actions { get; set; } = new();
+
+    [Parameter]
+    public bool CompactLatestOnly { get; set; }
+
+    private GameActionDto? GetLatestMeaningfulAction()
+    {
+        if (Actions == null || Actions.Count == 0) return null;
+        var desc = Actions.OrderByDescending(a => a.OrderIndex).ThenByDescending(a => a.Timestamp);
+        GameActionDto? fallback = null;
+        foreach (var act in desc)
+        {
+            fallback ??= act;
+            if (!CompactSkipActionTypes.Contains(act.ActionType))
+            {
+                return act;
+            }
+        }
+        return fallback;
+    }
 
     private static string NationVerbKey(string baseKey, Nation? nation) => nation switch
     {
@@ -575,6 +621,8 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (CompactLatestOnly) return;
+
         // Follow the newest entry, but only while the reader has not scrolled up to read back - see
         // scrollToBottomIfPinned in index.html. Unconditional scrolling made the log unreadable
         // during a replay, which pushes an update every step and pinned the view to the bottom even

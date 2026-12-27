@@ -1,0 +1,47 @@
+@using Imperial2030.Shared.Helpers
+
+@if (Badge != null)
+{
+    <svg class="player-badge-icon @CssClass"
+         width="@Size"
+         height="@Size"
+         viewBox="0 0 24 24"
+         aria-hidden="true"
+         style="flex-shrink: 0; display: inline-block; vertical-align: middle;">
+        @switch (Badge.Shape)
+        {
+            case PlayerBadgeShape.Diamond:
+                <polygon points="@PlayerBadgeHelper.DiamondPoints" fill="@PlayerBadgeHelper.BadgeFillColor" stroke="@Badge.Color" stroke-width="2.2" stroke-linejoin="round" />
+                break;
+            case PlayerBadgeShape.Circle:
+                <circle cx="12" cy="12" r="10.2" fill="@PlayerBadgeHelper.BadgeFillColor" stroke="@Badge.Color" stroke-width="2.2" />
+                break;
+            case PlayerBadgeShape.Hexagon:
+                <polygon points="@PlayerBadgeHelper.HexagonPoints" fill="@PlayerBadgeHelper.BadgeFillColor" stroke="@Badge.Color" stroke-width="2.2" stroke-linejoin="round" />
+                break;
+            case PlayerBadgeShape.Square:
+                <rect x="2.2" y="2.2" width="19.6" height="19.6" rx="3.5" fill="@PlayerBadgeHelper.BadgeFillColor" stroke="@Badge.Color" stroke-width="2.2" />
+                break;
+            case PlayerBadgeShape.Triangle:
+                <polygon points="@PlayerBadgeHelper.TrianglePoints" fill="@PlayerBadgeHelper.BadgeFillColor" stroke="@Badge.Color" stroke-width="2.2" stroke-linejoin="round" />
+                break;
+            case PlayerBadgeShape.Shield:
+                <path d="@PlayerBadgeHelper.ShieldPath" fill="@PlayerBadgeHelper.BadgeFillColor" stroke="@Badge.Color" stroke-width="2.2" stroke-linejoin="round" />
+                break;
+        }
+        <text x="12"
+              y="@(Badge.Shape == PlayerBadgeShape.Triangle ? "15.8" : "12.6")"
+              text-anchor="middle"
+              dominant-baseline="central"
+              font-size="@(Badge.Monogram.Length > 1 ? "8.8" : "10")"
+              font-weight="900"
+              fill="#ffffff"
+              font-family="'Segoe UI', Arial, sans-serif">@Badge.Monogram</text>
+    </svg>
+}
+
+@code {
+    [Parameter] public PlayerBadge? Badge { get; set; }
+    [Parameter] public int Size { get; set; } = 20;
+    [Parameter] public string? CssClass { get; set; }
+}

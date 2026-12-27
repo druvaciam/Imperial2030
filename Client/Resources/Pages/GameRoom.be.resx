@@ -242,4 +242,11 @@
   <data name="TopBar_SeatsOpen" xml:space="preserve"><value>Месцы адкрыты ({0})</value></data>
   <data name="TopBar_ToggleOpenSeatsTitle" xml:space="preserve"><value>Дазволіць ці забараніць іншым гульцам займаць месцы ботаў</value></data>
   <data name="Toast_ToggleOpenSeatsFailed" xml:space="preserve"><value>Не ўдалося абнавіць статус адкрытых месцаў: {0}</value></data>
+
+  <!-- Compact on-map Players HUD -->
+  <data name="MapHud_ToggleHide" xml:space="preserve"><value>Схаваць панэль</value></data>
+  <data name="MapHud_ToggleShow" xml:space="preserve"><value>Гульцы</value></data>
+  <data name="MapHud_BondsNone" xml:space="preserve"><value>Няма аблігацый</value></data>
+  <data name="MapHud_InvestorShort" xml:space="preserve"><value>Карта інвестара</value></data>
+  <data name="MapHud_TapToInspect" xml:space="preserve"><value>Націсніце, каб падсвяціць нацыі і аблігацыі</value></data>
 </root>

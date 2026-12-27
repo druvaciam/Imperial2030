@@ -1,0 +1,410 @@
+@using Imperial2030.Shared.Models
+@using Imperial2030.Shared.Helpers
+@inject IStringLocalizer<Imperial2030.Client.Pages.GameRoom> L
+@inject DisplayNameLocalizer Names
+
+@if (Game != null && Game.Players != null && Game.Players.Any())
+{
+    var badges = PlayerBadgeHelper.BuildMap(Game.Players);
+    var orderedPlayers = Game.Players.OrderBy(p => p.Id).ToList();
+    var highlightedPlayer = HighlightedPlayerId.HasValue
+        ? orderedPlayers.FirstOrDefault(p => p.Id == HighlightedPlayerId.Value)
+        : null;
+
+    <div class="map-hud-shell @(_isCollapsed ? "is-collapsed" : "is-expanded") @(_desktopExpanded ? "desktop-open" : "")">
+        <div class="map-hud-toggle-row">
+            <button type="button"
+                    class="map-hud-toggle-btn map-hud-toggle-compact"
+                    @onclick="ToggleCompactHud"
+                    title="@(_isCollapsed ? L["MapHud_ToggleShow"].Value : L["MapHud_ToggleHide"].Value)">
+                <i class="bi @(_isCollapsed ? "bi-people-fill" : "bi-chevron-down")"></i>
+                <span>@(_isCollapsed ? L["MapHud_ToggleShow"] : L["MapHud_ToggleHide"])</span>
+            </button>
+            <button type="button"
+                    class="map-hud-toggle-btn map-hud-toggle-desktop"
+                    @onclick="ToggleDesktopHud"
+                    title="@(_desktopExpanded ? L["MapHud_ToggleHide"].Value : L["MapHud_ToggleShow"].Value)">
+                <i class="bi @(_desktopExpanded ? "bi-chevron-down" : "bi-people-fill")"></i>
+                <span>@(_desktopExpanded ? L["MapHud_ToggleHide"] : L["MapHud_ToggleShow"])</span>
+            </button>
+        </div>
+
+        <div class="map-hud-body">
+            <div class="map-hud-players" role="group" aria-label="@L["Players_Title"]">
+                @foreach (var player in orderedPlayers)
+                {
+                    badges.TryGetValue(player.Id, out var badge);
+                    bool isActive = IsPlayerActive?.Invoke(player) ?? false;
+                    bool isWinner = WinnerPlayerId.HasValue && WinnerPlayerId.Value == player.Id;
+                    bool hasInvestor = Game.InvestorCardHolderId == player.Id;
+                    bool isSelected = HighlightedPlayerId == player.Id;
+                    int score = GetPlayerScore?.Invoke(player) ?? player.Cash;
+                    string chipBorder = isSelected && badge != null
+                        ? badge.Color
+                        : (isWinner ? "#fbbf24" : (isActive ? "#2ecc71" : (hasInvestor ? "#17a2b8" : "rgba(255,255,255,0.16)")));
+
+                    <button type="button"
+                            class="map-hud-chip @(isActive ? "is-active" : "") @(isSelected ? "is-selected" : "") @(isWinner ? "is-winner" : "")"
+                            style="border-color: @chipBorder;"
+                            title="@($"{player.UserName} — {L["MapHud_TapToInspect"].Value}")"
+                            @onclick="() => TogglePlayerHighlight(player.Id)">
+                        <PlayerBadgeIcon Badge="@badge" Size="18" />
+                        <span class="map-hud-name">@(badge?.ShortName ?? player.UserName)</span>
+                        @if (isWinner)
+                        {
+                            <span class="map-hud-icon" title="@L["Players_Winner"]">👑</span>
+                        }
+                        @if (hasInvestor)
+                        {
+                            <span class="map-hud-investor" title="@L["MapHud_InvestorShort"]">🏦</span>
+                        }
+                        <span class="map-hud-cash position-relative">
+                            $@(player.Cash)M
+                            @if (PlayerCashEffects != null
+                                && PlayerCashEffects.TryGetValue(player.Id, out var effect)
+                                && (DateTime.Now - effect.Timestamp).TotalSeconds < 5.5)
+                            {
+                                <span @key="effect.TriggerId" class="floating-cash @(effect.Delta > 0 ? "positive" : "negative")">
+                                    @(effect.Delta > 0 ? "+$" : "-$")@(Math.Abs(effect.Delta))M
+                                </span>
+                            }
+                        </span>
+                        <span class="map-hud-vp">@score<small>VP</small></span>
+                    </button>
+                }
+            </div>
+
+            @if (highlightedPlayer != null && badges.TryGetValue(highlightedPlayer.Id, out var selBadge))
+            {
+                var bondsByNation = (highlightedPlayer.Bonds ?? new List<BondDto>())
+                    .GroupBy(b => b.Nation)
+                    .Select(g => new
+                    {
+                        Nation = g.Key,
+                        Cost = g.Sum(b => b.Cost),
+                        Interest = g.Sum(b => b.Interest),
+                        Controls = Game.NationStates.Any(ns => ns.Nation == g.Key && ns.ControllerId == highlightedPlayer.Id)
+                    })
+                    .OrderByDescending(x => x.Controls)
+                    .ThenByDescending(x => x.Cost)
+                    .ToList();
+
+                <div class="map-hud-bond-detail" style="border-left-color: @selBadge.Color;">
+                    <PlayerBadgeIcon Badge="@selBadge" Size="16" />
+                    <strong class="text-white">@highlightedPlayer.UserName:</strong>
+                    @if (bondsByNation.Count == 0)
+                    {
+                        <span class="text-white-50">@L["MapHud_BondsNone"]</span>
+                    }
+                    else
+                    {
+                        @foreach (var bn in bondsByNation)
+                        {
+                            <span class="map-hud-bond-pill @(bn.Controls ? "is-controller" : "")">
+                                📜 @Names.Nation(bn.Nation) @(bn.Cost)M (+@bn.Interest)@(bn.Controls ? " ★" : "")
+                            </span>
+                        }
+                    }
+                    <button type="button"
+                            class="map-hud-clear-btn ms-auto"
+                            @onclick="() => TogglePlayerHighlight(highlightedPlayer.Id)"
+                            aria-label="Clear">✕</button>
+                </div>
+            }
+
+            @if (Game.Actions != null && Game.Actions.Count > 0)
+            {
+                <div class="map-hud-ticker">
+                    <GameTerminal Actions="@Game.Actions" CompactLatestOnly="true" />
+                </div>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public GameDetailDto? Game { get; set; }
+    [Parameter] public Dictionary<Guid, (int Delta, Guid TriggerId, DateTime Timestamp)>? PlayerCashEffects { get; set; }
+    [Parameter] public Guid? HighlightedPlayerId { get; set; }
+    [Parameter] public EventCallback<Guid?> HighlightedPlayerIdChanged { get; set; }
+    [Parameter] public Func<PlayerDto, int>? GetPlayerScore { get; set; }
+    [Parameter] public Func<PlayerDto, bool>? IsPlayerActive { get; set; }
+    [Parameter] public Guid? WinnerPlayerId { get; set; }
+
+    private bool _isCollapsed;
+    private bool _desktopExpanded;
+
+    private void ToggleCompactHud() => _isCollapsed = !_isCollapsed;
+
+    private void ToggleDesktopHud() => _desktopExpanded = !_desktopExpanded;
+
+    private async Task TogglePlayerHighlight(Guid playerId)
+    {
+        Guid? next = HighlightedPlayerId == playerId ? null : playerId;
+        await HighlightedPlayerIdChanged.InvokeAsync(next);
+    }
+}
+
+<style>
+    .map-hud-shell {
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding: 5px 8px 6px 8px;
+        background: rgba(15, 20, 30, 0.88);
+        border-top: 1px solid rgba(255, 255, 255, 0.12);
+        z-index: 200;
+        flex-shrink: 0;
+    }
+
+    .map-hud-toggle-row {
+        display: flex;
+        justify-content: flex-end;
+        align-items: center;
+    }
+
+    .map-hud-toggle-btn {
+        background: rgba(255, 255, 255, 0.08);
+        color: #cbd5e1;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        border-radius: 999px;
+        padding: 1px 9px;
+        font-size: 0.7rem;
+        font-weight: 600;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        cursor: pointer;
+        line-height: 1.4;
+    }
+
+    .map-hud-toggle-btn:hover {
+        background: rgba(255, 255, 255, 0.16);
+        color: #ffffff;
+    }
+
+    .map-hud-toggle-desktop {
+        display: none;
+    }
+
+    .map-hud-body {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+    }
+
+    .map-hud-shell.is-collapsed .map-hud-body {
+        display: none;
+    }
+
+    /* Desktop (1400px and wider): sidebar Players + Log are already beside the map, so keep this strip
+       folded to a minimal toggle pill unless the user opts to open it. */
+    @@media (min-width: 1400px) {
+        .map-hud-shell {
+            padding: 3px 8px;
+        }
+        .map-hud-toggle-compact {
+            display: none;
+        }
+        .map-hud-toggle-desktop {
+            display: inline-flex;
+        }
+        .map-hud-shell:not(.desktop-open) .map-hud-body {
+            display: none;
+        }
+        .map-hud-shell.desktop-open .map-hud-body {
+            display: flex;
+        }
+    }
+
+    .map-hud-players {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        justify-content: center;
+    }
+
+    .map-hud-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        background: rgba(30, 41, 59, 0.92);
+        color: #f8fafc;
+        border: 1.5px solid rgba(255, 255, 255, 0.16);
+        border-radius: 999px;
+        padding: 2px 7px 2px 3px;
+        font-size: 0.74rem;
+        line-height: 1.15;
+        cursor: pointer;
+        transition: background-color 0.15s ease, transform 0.12s ease, box-shadow 0.15s ease;
+        max-width: 100%;
+    }
+
+    .map-hud-chip:hover {
+        background: rgba(51, 65, 85, 0.95);
+    }
+
+    .map-hud-chip.is-active {
+        background: rgba(46, 204, 113, 0.16);
+        box-shadow: 0 0 6px rgba(46, 204, 113, 0.35);
+    }
+
+    .map-hud-chip.is-selected {
+        background: rgba(255, 255, 255, 0.14);
+        box-shadow: 0 0 8px rgba(255, 255, 255, 0.28);
+    }
+
+    .map-hud-name {
+        font-weight: 600;
+        max-width: 68px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .map-hud-cash {
+        font-weight: 800;
+        color: #ffd43b;
+        white-space: nowrap;
+    }
+
+    .map-hud-vp {
+        font-weight: 800;
+        color: #4ade80;
+        white-space: nowrap;
+    }
+
+    .map-hud-vp small {
+        font-size: 0.65em;
+        margin-left: 1px;
+        opacity: 0.85;
+    }
+
+    .map-hud-investor {
+        font-size: 0.78rem;
+        line-height: 1;
+        filter: drop-shadow(0 0 3px rgba(34, 211, 238, 0.75));
+    }
+
+    .map-hud-bond-detail {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 5px;
+        padding: 3px 7px;
+        background: rgba(15, 23, 42, 0.92);
+        border-left: 3px solid #22d3ee;
+        border-radius: 4px;
+        font-size: 0.72rem;
+    }
+
+    .map-hud-bond-pill {
+        background: rgba(255, 255, 255, 0.08);
+        color: #e2e8f0;
+        border-radius: 4px;
+        padding: 1px 5px;
+        white-space: nowrap;
+    }
+
+    .map-hud-bond-pill.is-controller {
+        background: rgba(251, 191, 36, 0.18);
+        color: #fde68a;
+        font-weight: 700;
+    }
+
+    .map-hud-clear-btn {
+        background: transparent;
+        border: none;
+        color: #94a3b8;
+        font-size: 0.75rem;
+        padding: 0 4px;
+        cursor: pointer;
+    }
+
+    .map-hud-clear-btn:hover {
+        color: #ffffff;
+    }
+
+    .map-hud-ticker {
+        background: rgba(10, 14, 22, 0.85);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 4px;
+        padding: 2px 7px;
+        font-family: 'Consolas', 'Courier New', monospace;
+        font-size: 0.71rem;
+        color: #e2e8f0;
+        overflow: hidden;
+    }
+
+    .compact-latest-action {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .compact-latest-action .message {
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .compact-latest-icon {
+        color: #38bdf8;
+        font-weight: 700;
+        flex-shrink: 0;
+    }
+
+    /* Landscape phones (e.g. 844x390, 915x412, 740x360): dock the Players HUD cleanly as a narrow
+       side rail beside the height-fitted map so it uses free horizontal space without stealing any
+       vertical pixels from the 1200x841 board. */
+    @@media (max-width: 1399.98px) and (orientation: landscape) and (max-height: 549.98px) {
+        .map-hud-shell {
+            width: 205px;
+            max-width: 34vw;
+            max-height: calc(100vh - 42px);
+            max-height: calc(100dvh - 42px);
+            overflow-y: auto;
+            border-top: none;
+            border-left: 1px solid rgba(255, 255, 255, 0.14);
+            padding: 4px 6px;
+            align-self: stretch;
+        }
+        .map-hud-shell.is-collapsed {
+            width: auto;
+            max-width: none;
+            align-self: flex-start;
+            border-left: none;
+            background: transparent;
+            padding: 4px;
+        }
+        .map-hud-players {
+            flex-direction: column;
+            flex-wrap: nowrap;
+            gap: 3px;
+        }
+        .map-hud-chip {
+            width: 100%;
+            justify-content: flex-start;
+            padding: 2px 6px 2px 3px;
+            font-size: 0.69rem;
+        }
+        .map-hud-chip .map-hud-cash {
+            margin-left: auto;
+        }
+        .map-hud-name {
+            max-width: 58px;
+        }
+        .map-hud-ticker {
+            white-space: normal;
+        }
+        .compact-latest-action {
+            white-space: normal;
+            flex-wrap: wrap;
+            font-size: 0.66rem;
+            line-height: 1.25;
+        }
+    }
+</style>
