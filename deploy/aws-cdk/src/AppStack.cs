@@ -346,6 +346,9 @@ public sealed class AppStack : Stack
         });
 
         // Higher-priority rules keep Lobby listing, bot catalog, replay, and auth on the Lobby tier.
+        // ALB allows at most 5 path patterns per rule, so the session-scoped replay endpoints
+        // (/api/games/replay/{sessionId}[/...]) live on Priority 11 alongside Priority 10's
+        // /api/games/{gameId}/replay/start — keeping every in-memory ReplaySessionManager call on lobbyTg.
         httpListener.AddTargetGroups("LobbyEndpoints", new AddApplicationTargetGroupsProps
         {
             Priority = 10,
@@ -358,6 +361,19 @@ public sealed class AppStack : Stack
                     "/api/games/*/replay/*",
                     "/api/auth/*",
                     "/health"
+                })
+            },
+            TargetGroups = new IApplicationTargetGroup[] { lobbyTg }
+        });
+
+        httpListener.AddTargetGroups("LobbyReplayEndpoints", new AddApplicationTargetGroupsProps
+        {
+            Priority = 11,
+            Conditions = new[]
+            {
+                ListenerCondition.PathPatterns(new[]
+                {
+                    "/api/games/replay/*"
                 })
             },
             TargetGroups = new IApplicationTargetGroup[] { lobbyTg }

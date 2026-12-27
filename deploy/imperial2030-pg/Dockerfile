@@ -20,14 +20,17 @@ COPY Client/ Client/
 COPY Server/ Server/
 RUN RID=$([ "$TARGETARCH" = "arm64" ] && echo "linux-arm64" || echo "linux-x64") \
  && echo "Publishing self-contained server for RID=$RID (TARGETARCH=$TARGETARCH)" \
- && dotnet publish Server/Imperial2030.Server.csproj -c Release -r "$RID" --self-contained -o /out
+ && dotnet publish Server/Imperial2030.Server.csproj -c Release -r "$RID" --self-contained -o /out \
+ && mkdir -p /stage-dirs/app/logs /stage-dirs/home-app/.aspnet/DataProtection-Keys
 
 FROM mcr.microsoft.com/dotnet/runtime-deps:10.0
 WORKDIR /app
 COPY --from=build /out ./
 
-RUN mkdir -p /app/logs /home/app/.aspnet/DataProtection-Keys \
- && chown -R app:app /app/logs /home/app/.aspnet
+# Copy pre-created writable directories owned by app:app so the final stage has zero RUN commands
+# (eliminates QEMU emulation when cross-building linux/arm64 on x64 hosts).
+COPY --from=build --chown=app:app /stage-dirs/app /app
+COPY --from=build --chown=app:app /stage-dirs/home-app /home/app
 
 USER app
 
