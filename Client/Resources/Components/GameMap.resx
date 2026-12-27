@@ -78,4 +78,9 @@
   <data name="BattleButton" xml:space="preserve"><value>Battle!</value></data>
   <data name="MakeFriendly" xml:space="preserve"><value>Make Friendly</value></data>
   <data name="MakeHostile" xml:space="preserve"><value>Make Hostile</value></data>
+
+  <!-- Bottom nation card overlay tooltips -->
+  <data name="NationCard_Tooltip" xml:space="preserve"><value>{0} — Treasury: ${1}M | Power: {2} ({3}x) | Owner: {4}</value></data>
+  <data name="NationCard_Investors" xml:space="preserve"><value> | Investors: {0}</value></data>
+  <data name="NationCard_NoOwner" xml:space="preserve"><value>None</value></data>
 </root>
