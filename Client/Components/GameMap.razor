@@ -7,7 +7,11 @@
 @inject DisplayNameLocalizer Names
 @implements IDisposable
 
-<div class="map-container position-relative" style="flex: 1; width: 100%;">
+@{
+    double clampedZoom = Math.Clamp(ZoomLevel, 1.0, 3.0);
+    bool isZoomed = clampedZoom > 1.01;
+}
+<div class="map-container position-relative @(isZoomed ? "is-zoomed" : "")" style="flex: 1; width: 100%;">
     @if (selectedUnitId.HasValue)
     {
         <div class="position-absolute top-0 start-50 translate-middle-x mt-2 p-2 bg-warning text-dark rounded shadow fw-bold" style="z-index: 1000; opacity: 0.9; cursor: pointer;" @onclick="DeselectUnit">
@@ -185,10 +189,8 @@
         </div>
     }
 @{
-    double clampedZoom = Math.Clamp(ZoomLevel, 1.0, 3.0);
-    bool isZoomed = clampedZoom > 1.01;
     string svgStyle = isZoomed
-        ? $"position: static; display: block; width: {Fmt(clampedZoom * 100.0)}%; height: {Fmt(clampedZoom * 100.0)}%;"
+        ? $"position: static; display: block; width: {Fmt(clampedZoom * 100.0)}%; height: auto; aspect-ratio: 1200 / 841;"
         : "position: absolute; top: 0; left: 0; width: 100%; height: 100%;";
 }
 <div class="map-zoom-viewport @(isZoomed ? "is-zoomed" : "")" @ref="_zoomViewportRef" data-zoom="@Fmt(clampedZoom)">
@@ -1629,27 +1631,42 @@
         }
     }
 
-    /* Landscape tablets (768px..1399px, at least 550px tall): cap map width to viewport height minus top
-       alert safe zone and the compact Players HUD strip below so the full 1200x841 board (Power Track
-       through Nation Cards) plus Players HUD fit on screen without clipping. */
+    /* Landscape tablets (768px..1399px, at least 550px tall): cap unzoomed map width to stable
+       large viewport height (lvh — fixed to the larger screen height with browser bars hidden, so
+       it never jumps when address bars hide/show) minus top alert safe zone and compact Players HUD.
+       When zoomed, expand to use all available horizontal width instead of staying inside the narrow 1x box. */
     @@media (max-width: 1399.98px) and (min-width: 768px) and (min-height: 550px) {
         .map-container {
             max-width: calc((100vh - 165px) * 1200 / 841);
-            max-width: calc((100dvh - 165px) * 1200 / 841);
+            max-width: calc((100lvh - 165px) * 1200 / 841);
+        }
+        .map-container.is-zoomed {
+            max-width: 100%;
+            width: 100%;
+            aspect-ratio: auto;
+            height: calc(100vh - 165px);
+            height: calc(100lvh - 165px);
         }
     }
 
-    /* Landscape phones (e.g. 844x390, 915x412, 740x360): height is under 550px so the tablet rule above
-       never matched, letting the map span 100% width and overflow ~200px past the bottom of the screen.
-       Fit the map cleanly inside viewport height below the compact in-flow status/replay banner while
-       the Players HUD docks in the spare side rail. */
+    /* Landscape phones (e.g. 844x390, 915x412, 740x360): fit height using stable lvh (fixed to the
+       larger screen height) so hiding/showing the browser search bar never rescales the map. When
+       zoomed, drop the 1x aspect-ratio width cap so the map expands across all available horizontal
+       space beside the HUD (or full width if HUD is collapsed). */
     @@media (max-width: 1399.98px) and (orientation: landscape) and (max-height: 549.98px) {
         .map-container {
             width: auto !important;
             height: calc(100vh - 38px) !important;
-            height: calc(100dvh - 38px) !important;
+            height: calc(100lvh - 38px) !important;
             max-width: 100%;
             aspect-ratio: 1200 / 841;
+        }
+        .map-container.is-zoomed {
+            flex: 1 1 0 !important;
+            width: 100% !important;
+            min-width: 0;
+            max-width: 100%;
+            aspect-ratio: auto;
         }
     }
     /* Default narrow container: stacked HUD */

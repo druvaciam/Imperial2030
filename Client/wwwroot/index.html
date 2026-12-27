@@ -135,34 +135,47 @@
             const instances = new WeakMap();
 
             function applyZoom(viewport, svg, state, zoom, anchorClientX, anchorClientY) {
-                const prevZoom = state.zoom;
+                const container = viewport.closest(".map-container");
                 const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
-                const rect = viewport.getBoundingClientRect();
-                const midX = (anchorClientX != null ? anchorClientX - rect.left : rect.width / 2);
-                const midY = (anchorClientY != null ? anchorClientY - rect.top : rect.height / 2);
 
-                const contentX = (viewport.scrollLeft + midX) / prevZoom;
-                const contentY = (viewport.scrollTop + midY) / prevZoom;
+                const prevRect = viewport.getBoundingClientRect();
+                const prevSvgW = Math.max(1, svg.getBoundingClientRect().width);
+                const prevSvgH = Math.max(1, svg.getBoundingClientRect().height);
+                const prevMidX = (anchorClientX != null ? anchorClientX - prevRect.left : prevRect.width / 2);
+                const prevMidY = (anchorClientY != null ? anchorClientY - prevRect.top : prevRect.height / 2);
+
+                const fracX = Math.min(1, Math.max(0, (viewport.scrollLeft + prevMidX) / prevSvgW));
+                const fracY = Math.min(1, Math.max(0, (viewport.scrollTop + prevMidY) / prevSvgH));
 
                 state.zoom = nextZoom;
                 if (nextZoom > 1.01) {
                     viewport.classList.add("is-zoomed");
+                    if (container) container.classList.add("is-zoomed");
                     svg.style.position = "static";
                     svg.style.display = "block";
                     svg.style.top = "";
                     svg.style.left = "";
                     svg.style.width = (nextZoom * 100) + "%";
-                    svg.style.height = (nextZoom * 100) + "%";
-                    viewport.scrollLeft = Math.max(0, contentX * nextZoom - midX);
-                    viewport.scrollTop = Math.max(0, contentY * nextZoom - midY);
+                    svg.style.height = "auto";
+                    svg.style.aspectRatio = "1200 / 841";
+
+                    const nextRect = viewport.getBoundingClientRect();
+                    const nextSvgW = svg.getBoundingClientRect().width;
+                    const nextSvgH = svg.getBoundingClientRect().height;
+                    const nextMidX = (anchorClientX != null ? anchorClientX - nextRect.left : nextRect.width / 2);
+                    const nextMidY = (anchorClientY != null ? anchorClientY - nextRect.top : nextRect.height / 2);
+                    viewport.scrollLeft = Math.max(0, fracX * nextSvgW - nextMidX);
+                    viewport.scrollTop = Math.max(0, fracY * nextSvgH - nextMidY);
                 } else {
                     viewport.classList.remove("is-zoomed");
+                    if (container) container.classList.remove("is-zoomed");
                     svg.style.position = "absolute";
                     svg.style.display = "";
                     svg.style.top = "0";
                     svg.style.left = "0";
                     svg.style.width = "100%";
                     svg.style.height = "100%";
+                    svg.style.aspectRatio = "";
                     viewport.scrollLeft = 0;
                     viewport.scrollTop = 0;
                 }
