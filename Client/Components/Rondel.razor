@@ -87,16 +87,15 @@
         @foreach (var group in NationStates.Where(n => n.RondelPosition.HasValue).GroupBy(n => n.RondelPosition!.Value))
         {
             var pos = group.Key;
-            var angle = (double)((pos * 45) - 90);
+            var slotAngle = (double)((pos * 45) - 90);
+            var orderedNations = group.OrderBy(n => n.Nation).ToList();
+            int countInSlot = orderedNations.Count;
 
-            // Most recent arrival innermost, so the marker that just moved reads first and an older
-            // one is never hidden behind it.
-            int indexInSlot = 0;
-            foreach (var nation in group.OrderByDescending(n => ArrivalOrder(n.Nation)))
+            for (int indexInSlot = 0; indexInSlot < countInSlot; indexInSlot++)
             {
-                 // Stack radially outward: 45, 65, 85, etc.
-                 var r = 45 + (indexInSlot * 18);
-                 indexInSlot++;
+                 var nation = orderedNations[indexInSlot];
+                 var (r, angleOffset) = GetSlotMarkerPlacement(indexInSlot, countInSlot);
+                 var angle = slotAngle + angleOffset;
 
                  // The marker rides a rotation about the rondel's centre, so a move can sweep it over
                  // the spaces it counts; startAngle is where that sweep begins.
@@ -109,7 +108,7 @@
                             moving a piece does - and holds where it landed. *@
                          <animateTransform attributeName="transform" type="rotate" begin="indefinite"
                                            data-sweep="@LastMove!.Key"
-                                           values="@StepValues(LastMove!, false)" keyTimes="@StepKeyTimes(LastMove!)"
+                                           values="@StepValues(LastMove!, angleOffset, false)" keyTimes="@StepKeyTimes(LastMove!)"
                                            dur="@StepDuration(LastMove!)" fill="freeze" calcMode="linear" />
                      }
                      <g transform="translate(@Deg(r), 0)">
@@ -119,7 +118,7 @@
                                  @* Counter-rotation: the marker rides the arc, its label stays upright. *@
                                  <animateTransform attributeName="transform" type="rotate" begin="indefinite"
                                                    data-sweep="@LastMove!.Key"
-                                                   values="@StepValues(LastMove!, true)" keyTimes="@StepKeyTimes(LastMove!)"
+                                                   values="@StepValues(LastMove!, angleOffset, true)" keyTimes="@StepKeyTimes(LastMove!)"
                                                    dur="@StepDuration(LastMove!)" fill="freeze" calcMode="linear" />
                              }
                              @if (nation.Nation == CurrentTurnNation)
@@ -180,11 +179,6 @@
     private int _moveKey;
     private readonly Dictionary<Nation, int> _shownPositions = new();
 
-    /// <summary>When each marker last arrived where it stands, newest highest. Decides the stacking order.</summary>
-    private readonly Dictionary<Nation, int> _arrivalOrder = new();
-
-    private int ArrivalOrder(Nation nation) => _arrivalOrder.TryGetValue(nation, out int order) ? order : 0;
-
     private Guid _shownGameId;
 
     protected override void OnParametersSet()
@@ -214,13 +208,11 @@
             {
                 // First sight of this marker (a fresh page, or its first placement, which is not a move).
                 _shownPositions[ns.Nation] = to;
-                _arrivalOrder[ns.Nation] = ++_moveKey;
                 continue;
             }
             if (from == to) continue;
 
             _shownPositions[ns.Nation] = to;
-            _arrivalOrder[ns.Nation] = _moveKey + 1;
             var move = new RondelMove(ns.Nation, from, to, ++_moveKey);
             // Several markers can change between two polls (bots move on while the page waits). The
             // one worth showing is the nation whose turn it is; otherwise the last one seen.
@@ -324,17 +316,44 @@
     }
 
     /// <summary>
+    /// Places markers in a compact tangential arc fan (matching the main-map rondel) so 4-6 nations
+    /// on the same slot stay neatly inside the wedge instead of overflowing past the rim.
+    /// </summary>
+    private static (double Radius, double AngleOffsetDeg) GetSlotMarkerPlacement(int indexInSlot, int countInSlot)
+    {
+        if (countInSlot <= 1) return (64.0, 0.0);
+        if (countInSlot == 2) return (74.0, indexInSlot == 0 ? -9.0 : 9.0);
+        if (countInSlot == 3) return (81.0, (indexInSlot - 1) * 13.5);
+        if (countInSlot == 4)
+        {
+            return indexInSlot < 3
+                ? (84.0, (indexInSlot - 1) * 14.0)
+                : (60.0, 0.0);
+        }
+        if (countInSlot == 5)
+        {
+            return indexInSlot < 3
+                ? (84.0, (indexInSlot - 1) * 14.0)
+                : (62.0, indexInSlot == 3 ? -10.5 : 10.5);
+        }
+        // 6 nations: 3 outer, 2 middle, 1 inner — zero overlap and cleanly inside [46..96] radius.
+        if (indexInSlot < 3) return (85.0, (indexInSlot - 1) * 14.0);
+        if (indexInSlot < 5) return (65.0, indexInSlot == 3 ? -10.5 : 10.5);
+        return (46.0, 0.0);
+    }
+
+    /// <summary>
     /// The marker's angle at each keyframe: it hops to the next space, rests on it, hops again - so a
     /// three-space move is seen as three spaces counted, not one slide. Negated for the label's
     /// counter-rotation, which has to undo exactly the same angles.
     /// </summary>
-    private static string StepValues(RondelMove move, bool negate)
+    private static string StepValues(RondelMove move, double angleOffsetDeg, bool negate)
     {
         double sign = negate ? -1 : 1;
-        var values = new List<string> { Deg(sign * AngleOf(move.From)) };
+        var values = new List<string> { Deg(sign * (AngleOf(move.From) + angleOffsetDeg)) };
         for (int step = 1; step <= move.Distance; step++)
         {
-            string angle = Deg(sign * (AngleOf(move.From) + step * 45));
+            string angle = Deg(sign * (AngleOf(move.From) + step * 45 + angleOffsetDeg));
             values.Add(angle); // arrived
             values.Add(angle); // resting on it
         }
