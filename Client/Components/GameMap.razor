@@ -1126,6 +1126,96 @@
             }
         }
 
+        <!-- Main-Map Rondel Markers & Moving Arrow (mirrors sidebar Rondel move path + Power/Tax circles) -->
+        <g id="map-rondel-markers">
+            @if (_lastRondelMove is { } rm)
+            {
+                string moveColor = GetNationColor(rm.Nation);
+                <path d="@MapRondelWedgePath(rm.To)"
+                      class="map-rondel-path-target"
+                      fill="@moveColor"
+                      stroke="@moveColor" />
+                @for (int step = 1; step <= rm.Distance; step++)
+                {
+                    <path class="map-rondel-path-arc"
+                          d="@MapRondelStepArc(rm, step)"
+                          stroke="@moveColor" />
+                }
+                <path class="map-rondel-path-arrow"
+                      d="@MapRondelPathArrow(rm)"
+                      fill="@moveColor" />
+            }
+
+            @foreach (var group in (localGame.NationStates ?? Enumerable.Empty<Imperial2030.Shared.Models.NationStateDto>())
+                .GroupBy(ns => ns.RondelPosition is int pos && pos >= 0 && pos < RondelData.SlotCount ? (int?)pos : null))
+            {
+                var nations = group.OrderBy(ns => ns.Nation).ToList();
+                int count = nations.Count;
+                for (int i = 0; i < count; i++)
+                {
+                    var ns = nations[i];
+                    string slotLabel = group.Key.HasValue ? Names.RondelSlot(group.Key.Value) : Shared["Common_None"].Value;
+                    bool isCurrentTurn = localGame.Status == GameStatus.InProgress && ns.Nation == localGame.CurrentTurnNation;
+
+                    if (!group.Key.HasValue)
+                    {
+                        var (mx, my) = GetMapRondelHubPosition(i, count);
+                        <g>
+                            @if (isCurrentTurn)
+                            {
+                                <circle cx="@Fmt(mx)" cy="@Fmt(my)" r="7.2" fill="none" stroke="white" stroke-width="1.5" opacity="0.85" style="pointer-events: none;">
+                                    <animate attributeName="opacity" values="0.85;0.25;0.85" dur="1.5s" repeatCount="indefinite" />
+                                </circle>
+                            }
+                            <circle class="@(RondelBlinkNations.Contains(ns.Nation) ? "new-unit-blink" : "")"
+                                    cx="@Fmt(mx)" cy="@Fmt(my)" r="@Fmt(MapRondelMarkerRadius)"
+                                    fill="@GetNationColor(ns.Nation)"
+                                    stroke="white" stroke-width="1.5" style="opacity:0.9;">
+                                <title>@Names.Nation(ns.Nation): @slotLabel</title>
+                            </circle>
+                        </g>
+                    }
+                    else
+                    {
+                        var (radius, angleOffset) = GetMapRondelSlotPlacement(i, count);
+                        double targetAngle = MapRondelAngleOf(group.Key.Value) + angleOffset;
+                        double startAngle = IsMapRondelAnimating(ns.Nation)
+                            ? targetAngle - _lastRondelMove!.SweepDegrees
+                            : targetAngle;
+
+                        <g @key="@($"map-rondel-{ns.Nation}-{MapRondelMoveAnimationKey(ns.Nation)}")"
+                           transform="translate(@Fmt(MapRondelCenterX), @Fmt(MapRondelCenterY))">
+                            <g transform="rotate(@Fmt(startAngle))">
+                                @if (IsMapRondelAnimating(ns.Nation))
+                                {
+                                    <animateTransform attributeName="transform" type="rotate" begin="indefinite"
+                                                      data-sweep="@($"map-{_lastRondelMove!.Key}")"
+                                                      values="@MapRondelStepValues(_lastRondelMove!, angleOffset)"
+                                                      keyTimes="@MapRondelStepKeyTimes(_lastRondelMove!)"
+                                                      dur="@MapRondelStepDuration(_lastRondelMove!)"
+                                                      fill="freeze" calcMode="linear" />
+                                }
+                                <g transform="translate(@Fmt(radius), 0)">
+                                    @if (isCurrentTurn)
+                                    {
+                                        <circle cx="0" cy="0" r="7.2" fill="none" stroke="white" stroke-width="1.5" opacity="0.85" style="pointer-events: none;">
+                                            <animate attributeName="opacity" values="0.85;0.25;0.85" dur="1.5s" repeatCount="indefinite" />
+                                        </circle>
+                                    }
+                                    <circle class="@(RondelBlinkNations.Contains(ns.Nation) ? "new-unit-blink" : "")"
+                                            cx="0" cy="0" r="@Fmt(MapRondelMarkerRadius)"
+                                            fill="@GetNationColor(ns.Nation)"
+                                            stroke="white" stroke-width="1.5" style="opacity:0.9;">
+                                        <title>@Names.Nation(ns.Nation): @slotLabel</title>
+                                    </circle>
+                                </g>
+                            </g>
+                        </g>
+                    }
+                }
+            }
+        </g>
+
         @* No decoration is drawn for the sphere-wrap sea connections: the map artwork already prints
            them at both edges (the "SJ", "NP", "CS", "SP", "TS" arrow pairs). An actual crossing move
            is drawn by BuildMovePolylines, which splits it at the border into two segments. *@
@@ -1391,6 +1481,27 @@
         animation: trackFlowAnts 1.2s linear infinite;
     }
 
+    .map-rondel-path-arc {
+        fill: none;
+        stroke-width: 2.6;
+        stroke-linecap: round;
+        stroke-dasharray: 1 4.2;
+        stroke-opacity: 0.95;
+        pointer-events: none;
+    }
+
+    .map-rondel-path-arrow {
+        fill-opacity: 0.95;
+        pointer-events: none;
+    }
+
+    .map-rondel-path-target {
+        fill-opacity: 0.16;
+        stroke-width: 2.4;
+        stroke-opacity: 0.9;
+        pointer-events: none;
+    }
+
     @@keyframes trackFlowAnts {
         to { stroke-dashoffset: -20; }
     }
@@ -1448,6 +1559,208 @@
 
     [Parameter]
     public HashSet<Nation> TaxBlinkNations { get; set; } = new();
+
+    [Parameter]
+    public HashSet<Nation> RondelBlinkNations { get; set; } = new();
+
+    // Printed bottom-left rondel geometry in the 1200x841 StaticMapBackground viewBox.
+    // Slot 0 (Taxation) spans -90..-45 deg (bisector -67.5 deg), progressing clockwise in 45 deg wedges.
+    private const double MapRondelCenterX = 138.0;
+    private const double MapRondelCenterY = 547.0;
+    private const double MapRondelAngleOffsetDeg = -67.5;
+    private const double MapRondelSlotStepDeg = 45.0;
+    private const double MapRondelHubOuterRadius = 21.0;
+    private const double MapRondelWedgeOuterRadius = 77.0;
+    private const double MapRondelPathRadius = 31.0;
+    private const double MapRondelPathGapDeg = 6.0;
+    private const double MapRondelMarkerRadius = 5.0;
+    private const double MapRondelHubSpacing = 10.0;
+    private const int MapRondelMaxPerRow = 3;
+    private const double MapRondelStepTravelSeconds = 0.26;
+    private const double MapRondelStepRestSeconds = 0.12;
+
+    private sealed record MapRondelMove(Nation Nation, int From, int To, int Key)
+    {
+        public int Distance => (To - From + RondelData.SlotCount) % RondelData.SlotCount;
+        public double SweepDegrees => Distance * MapRondelSlotStepDeg;
+        public bool Animate { get; set; } = true;
+    }
+
+    private MapRondelMove? _lastRondelMove;
+    private int _rondelMoveKey;
+    private int _rondelSweepStarted;
+    private Guid _shownRondelGameId;
+    private readonly Dictionary<Nation, int> _shownRondelPositions = new();
+
+    private static double MapRondelAngleOf(int slot) => slot * MapRondelSlotStepDeg + MapRondelAngleOffsetDeg;
+
+    private static (double X, double Y) MapRondelPoint(double angleDegrees, double radius)
+    {
+        double rad = angleDegrees * Math.PI / 180.0;
+        return (MapRondelCenterX + radius * Math.Cos(rad), MapRondelCenterY + radius * Math.Sin(rad));
+    }
+
+    private static (double X, double Y) GetMapRondelHubPosition(int indexInSlot, int countInSlot)
+    {
+        int totalRows = (countInSlot + MapRondelMaxPerRow - 1) / MapRondelMaxPerRow;
+        int row = indexInSlot / MapRondelMaxPerRow;
+        int col = indexInSlot % MapRondelMaxPerRow;
+        int itemsInRow = Math.Min(MapRondelMaxPerRow, countInSlot - row * MapRondelMaxPerRow);
+        double offsetX = (col - (itemsInRow - 1) / 2.0) * MapRondelHubSpacing;
+        double offsetY = (row - (totalRows - 1) / 2.0) * MapRondelHubSpacing;
+        return (MapRondelCenterX + offsetX, MapRondelCenterY + offsetY);
+    }
+
+    private static (double Radius, double AngleOffsetDeg) GetMapRondelSlotPlacement(int indexInSlot, int countInSlot)
+    {
+        if (countInSlot <= 1) return (55.0, 0.0);
+        if (countInSlot == 2) return (60.0, indexInSlot == 0 ? -6.5 : 6.5);
+        if (countInSlot == 3) return (60.0, (indexInSlot - 1) * 11.5);
+        int row = indexInSlot / MapRondelMaxPerRow;
+        int col = indexInSlot % MapRondelMaxPerRow;
+        int itemsInRow = Math.Min(MapRondelMaxPerRow, countInSlot - row * MapRondelMaxPerRow);
+        double radius = row == 0 ? 63.0 : 48.0;
+        double angularStep = row == 0 ? 11.0 : 14.5;
+        return (radius, (col - (itemsInRow - 1) / 2.0) * angularStep);
+    }
+
+    private static string MapRondelWedgePath(int slot)
+    {
+        double a0 = MapRondelAngleOf(slot) - MapRondelSlotStepDeg / 2.0;
+        double a1 = MapRondelAngleOf(slot) + MapRondelSlotStepDeg / 2.0;
+        var (ix0, iy0) = MapRondelPoint(a0, MapRondelHubOuterRadius);
+        var (ox0, oy0) = MapRondelPoint(a0, MapRondelWedgeOuterRadius);
+        var (ox1, oy1) = MapRondelPoint(a1, MapRondelWedgeOuterRadius);
+        var (ix1, iy1) = MapRondelPoint(a1, MapRondelHubOuterRadius);
+        return $"M{FmtStatic(ix0)},{FmtStatic(iy0)} L{FmtStatic(ox0)},{FmtStatic(oy0)} A{FmtStatic(MapRondelWedgeOuterRadius)},{FmtStatic(MapRondelWedgeOuterRadius)} 0 0,1 {FmtStatic(ox1)},{FmtStatic(oy1)} L{FmtStatic(ix1)},{FmtStatic(iy1)} A{FmtStatic(MapRondelHubOuterRadius)},{FmtStatic(MapRondelHubOuterRadius)} 0 0,0 {FmtStatic(ix0)},{FmtStatic(iy0)} Z";
+    }
+
+    private static string MapRondelStepArc(MapRondelMove move, int step)
+    {
+        var (x0, y0) = MapRondelPoint(MapRondelAngleOf(move.From) + (step - 1) * MapRondelSlotStepDeg + MapRondelPathGapDeg, MapRondelPathRadius);
+        var (x1, y1) = MapRondelPoint(MapRondelAngleOf(move.From) + step * MapRondelSlotStepDeg - MapRondelPathGapDeg, MapRondelPathRadius);
+        return $"M{FmtStatic(x0)},{FmtStatic(y0)} A{FmtStatic(MapRondelPathRadius)},{FmtStatic(MapRondelPathRadius)} 0 0,1 {FmtStatic(x1)},{FmtStatic(y1)}";
+    }
+
+    private static string MapRondelPathArrow(MapRondelMove move)
+    {
+        double tipAngle = MapRondelAngleOf(move.To);
+        var (tx, ty) = MapRondelPoint(tipAngle, MapRondelPathRadius);
+        var (bx, by) = MapRondelPoint(tipAngle - 10.5, MapRondelPathRadius + 4.0);
+        var (cx, cy) = MapRondelPoint(tipAngle - 10.5, MapRondelPathRadius - 4.0);
+        return $"M{FmtStatic(tx)},{FmtStatic(ty)} L{FmtStatic(bx)},{FmtStatic(by)} L{FmtStatic(cx)},{FmtStatic(cy)} Z";
+    }
+
+    private static string MapRondelStepValues(MapRondelMove move, double angleOffsetDeg)
+    {
+        var values = new List<string> { FmtStatic(MapRondelAngleOf(move.From) + angleOffsetDeg) };
+        for (int step = 1; step <= move.Distance; step++)
+        {
+            string angle = FmtStatic(MapRondelAngleOf(move.From) + step * MapRondelSlotStepDeg + angleOffsetDeg);
+            values.Add(angle);
+            values.Add(angle);
+        }
+        return string.Join(";", values);
+    }
+
+    private static string MapRondelStepKeyTimes(MapRondelMove move)
+    {
+        double total = move.Distance * (MapRondelStepTravelSeconds + MapRondelStepRestSeconds);
+        var times = new List<string> { "0" };
+        double at = 0;
+        for (int step = 1; step <= move.Distance; step++)
+        {
+            at += MapRondelStepTravelSeconds;
+            times.Add(FmtStatic(Math.Round(at / total, 4)));
+            at += MapRondelStepRestSeconds;
+            times.Add(step == move.Distance ? "1" : FmtStatic(Math.Round(at / total, 4)));
+        }
+        return string.Join(";", times);
+    }
+
+    private static string MapRondelStepDuration(MapRondelMove move)
+        => FmtStatic(move.Distance * (MapRondelStepTravelSeconds + MapRondelStepRestSeconds)) + "s";
+
+    private static string FmtStatic(double val) => val.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    private bool IsMapRondelAnimating(Nation nation)
+        => _lastRondelMove is { Animate: true } move && move.Nation == nation;
+
+    private int MapRondelMoveAnimationKey(Nation nation)
+        => _lastRondelMove?.Nation == nation ? _lastRondelMove.Key : 0;
+
+    private async Task HoldMapRondelSweepAsync(MapRondelMove move)
+    {
+        await Task.Delay(TimeSpan.FromSeconds(move.Distance * (MapRondelStepTravelSeconds + MapRondelStepRestSeconds)));
+        if (!ReferenceEquals(_lastRondelMove, move)) return;
+
+        move.Animate = false;
+        try
+        {
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (ObjectDisposedException)
+        {
+            // Component already disposed mid-sweep.
+        }
+    }
+
+    private void UpdateMapRondelMoveTracking()
+    {
+        if (Game == null || Game.NationStates == null) return;
+
+        if (Game.Id != _shownRondelGameId)
+        {
+            _shownRondelGameId = Game.Id;
+            _shownRondelPositions.Clear();
+            _lastRondelMove = null;
+        }
+
+        foreach (var ns in Game.NationStates)
+        {
+            if (ns.RondelPosition is not int to || to < 0 || to >= RondelData.SlotCount)
+            {
+                _shownRondelPositions.Remove(ns.Nation);
+                if (_lastRondelMove?.Nation == ns.Nation) _lastRondelMove = null;
+                continue;
+            }
+
+            if (!_shownRondelPositions.TryGetValue(ns.Nation, out int from))
+            {
+                _shownRondelPositions[ns.Nation] = to;
+                continue;
+            }
+            if (from == to) continue;
+
+            _shownRondelPositions[ns.Nation] = to;
+            var move = new MapRondelMove(ns.Nation, from, to, ++_rondelMoveKey);
+            if (_lastRondelMove is not { } shown || shown.Nation != Game.CurrentTurnNation || ns.Nation == Game.CurrentTurnNation)
+            {
+                _lastRondelMove = move;
+                _ = HoldMapRondelSweepAsync(move);
+            }
+        }
+
+        if (_lastRondelMove is { Animate: false } finished && finished.Nation != Game.CurrentTurnNation)
+        {
+            _lastRondelMove = null;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_lastRondelMove is not { Animate: true } move || move.Key == _rondelSweepStarted) return;
+
+        _rondelSweepStarted = move.Key;
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("rondelBeginSweep", $"map-{move.Key}");
+        }
+        catch (JSDisconnectedException)
+        {
+            // Page navigated away.
+        }
+    }
 
     /// <summary>
     /// East/west seam pairs: the map is a sphere, so these regions are adjacent across the border
@@ -1788,9 +2101,12 @@
             recentBattles.Clear();
             recentFactoryDestructions.Clear();
             previousUnits.Clear();
+            _shownRondelPositions.Clear();
+            _lastRondelMove = null;
             selectedUnitId = null;
             validDestinations.Clear();
         }
+        UpdateMapRondelMoveTracking();
         if (Game != null && Game.Units != null)
         {
             if (previousUnits.Count > 0)

@@ -796,13 +796,13 @@ else
                             </div>
                         </div>
                     }
-                              <GameMap @ref="gameMap" Game="@game" IsMyTurn="@IsMyTurn()" IsObserver="@(MyPlayer == null)" ShowToastAction="OnShowToastAction" NewUnitIds="@(_newUnitTimestamps.Keys.ToHashSet())" NewFactoryIds="@(_newFactoryTimestamps.Keys.ToHashSet())" PowerBlinkNations="@(_nationPowerChanges.Keys.ToHashSet())" TaxBlinkNations="@(_nationTaxChanges.Keys.ToHashSet())" VisualResetToken="@_mapVisualResetToken" />
+                              <GameMap @ref="gameMap" Game="@game" IsMyTurn="@IsMyTurn()" IsObserver="@(MyPlayer == null)" ShowToastAction="OnShowToastAction" NewUnitIds="@(_newUnitTimestamps.Keys.ToHashSet())" NewFactoryIds="@(_newFactoryTimestamps.Keys.ToHashSet())" PowerBlinkNations="@(_nationPowerChanges.Keys.ToHashSet())" TaxBlinkNations="@(_nationTaxChanges.Keys.ToHashSet())" RondelBlinkNations="@(_nationRondelChanges.Keys.ToHashSet())" VisualResetToken="@_mapVisualResetToken" />
                           </div>
             }
             else if (game.Status == GameStatus.Finished)
             {
                          <div class="map-stage">
-                             <GameMap Game="@game" IsMyTurn="@false" IsObserver="@(MyPlayer == null)" NewUnitIds="@(_newUnitTimestamps.Keys.ToHashSet())" NewFactoryIds="@(_newFactoryTimestamps.Keys.ToHashSet())" PowerBlinkNations="@(_nationPowerChanges.Keys.ToHashSet())" TaxBlinkNations="@(_nationTaxChanges.Keys.ToHashSet())" VisualResetToken="@_mapVisualResetToken" />
+                             <GameMap Game="@game" IsMyTurn="@false" IsObserver="@(MyPlayer == null)" NewUnitIds="@(_newUnitTimestamps.Keys.ToHashSet())" NewFactoryIds="@(_newFactoryTimestamps.Keys.ToHashSet())" PowerBlinkNations="@(_nationPowerChanges.Keys.ToHashSet())" TaxBlinkNations="@(_nationTaxChanges.Keys.ToHashSet())" RondelBlinkNations="@(_nationRondelChanges.Keys.ToHashSet())" VisualResetToken="@_mapVisualResetToken" />
                              @if (showGameOverPopup)
                              {
                                  <div class="game-over-overlay" @onclick="() => showGameOverPopup = false">
@@ -2016,6 +2016,7 @@ else
     private Dictionary<string, DateTime> _newFactoryTimestamps = new();
     private Dictionary<Nation, DateTime> _nationPowerChanges = new();
     private Dictionary<Nation, DateTime> _nationTaxChanges = new();
+    private Dictionary<Nation, DateTime> _nationRondelChanges = new();
     private Nation? _displayedTurnNation;
     private CancellationTokenSource? _nationRotationCts;
 
@@ -2538,17 +2539,17 @@ else
     }
 
     // Diffs `newState` against whatever `game` currently holds and records the resulting animation
-    // effects (floating cash/treasury/power deltas, new-unit and new-factory highlights, power/tax
+    // effects (floating cash/treasury/power deltas, new-unit and new-factory highlights, power/tax/rondel
     // blinks). Extracted from LoadGame so the replay poll loop can drive the same animations — it swaps
     // `game` wholesale for each paced snapshot, and without running this diff nothing animated during a
     // replay at all, while the changes all burst at once the moment the real game was loaded again.
-    // Caller assigns `game = newState` afterwards.
+    // Caller assigns `game` = newState afterwards.
     private void CaptureStateChangeAnimations(GameDetailDto newState)
     {
         var oldPlayers = game?.Players.ToDictionary(p => p.Id, p => p.Cash);
         var oldUnitIds = game?.Units.Select(u => u.Id).ToHashSet();
         var oldFactories = game?.Territories.Where(t => t.HasFactory).Select(t => t.TerritoryId).ToHashSet();
-        var oldNationStates = game?.NationStates.ToDictionary(ns => ns.Nation, ns => new { ns.Power, ns.TaxRevenue, ns.Treasury });
+        var oldNationStates = game?.NationStates.ToDictionary(ns => ns.Nation, ns => new { ns.Power, ns.TaxRevenue, ns.Treasury, ns.RondelPosition });
 
         if (oldPlayers != null)
         {
@@ -2609,6 +2610,10 @@ else
                     {
                         _nationTaxChanges[ns.Nation] = DateTime.Now;
                     }
+                    if (oldNs.RondelPosition != ns.RondelPosition)
+                    {
+                        _nationRondelChanges[ns.Nation] = DateTime.Now;
+                    }
                 }
             }
             var expiredTreasury = _nationTreasuryEffects.Where(kv => (DateTime.Now - kv.Value.Timestamp).TotalSeconds > 10).Select(kv => kv.Key).ToList();
@@ -2622,6 +2627,9 @@ else
 
             var expiredTax = _nationTaxChanges.Where(kv => (DateTime.Now - kv.Value).TotalSeconds > 30).Select(kv => kv.Key).ToList();
             foreach (var e in expiredTax) _nationTaxChanges.Remove(e);
+
+            var expiredRondel = _nationRondelChanges.Where(kv => (DateTime.Now - kv.Value).TotalSeconds > 30).Select(kv => kv.Key).ToList();
+            foreach (var e in expiredRondel) _nationRondelChanges.Remove(e);
         }
     }
 
@@ -2637,6 +2645,7 @@ else
         _newFactoryTimestamps.Clear();
         _nationPowerChanges.Clear();
         _nationTaxChanges.Clear();
+        _nationRondelChanges.Clear();
     }
 
     private async Task LoadGame(bool fullRefresh = false)
