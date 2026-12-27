@@ -249,4 +249,7 @@
   <data name="MapHud_BondsNone" xml:space="preserve"><value>Няма аблігацый</value></data>
   <data name="MapHud_InvestorShort" xml:space="preserve"><value>Карта інвестара</value></data>
   <data name="MapHud_TapToInspect" xml:space="preserve"><value>Націсніце, каб падсвяціць нацыі і аблігацыі</value></data>
+  <data name="MapHud_ZoomIn" xml:space="preserve"><value>Наблізіць карту</value></data>
+  <data name="MapHud_ZoomOut" xml:space="preserve"><value>Аддаліць карту</value></data>
+  <data name="MapHud_ZoomReset" xml:space="preserve"><value>Скінуць маштаб карты</value></data>
 </root>

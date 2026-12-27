@@ -13,6 +13,25 @@
 
     <div class="map-hud-shell @(_isCollapsed ? "is-collapsed" : "is-expanded") @(_desktopExpanded ? "desktop-open" : "")">
         <div class="map-hud-toggle-row">
+            <div class="map-hud-zoom-group" role="group" aria-label="@L["MapHud_ZoomReset"]">
+                <button type="button"
+                        class="map-hud-toggle-btn map-hud-zoom-btn"
+                        @onclick="ZoomOut"
+                        disabled="@(MapZoom <= MinZoom + 0.01)"
+                        title="@L["MapHud_ZoomOut"]"
+                        aria-label="@L["MapHud_ZoomOut"]">−</button>
+                <button type="button"
+                        class="map-hud-toggle-btn map-hud-zoom-readout"
+                        @onclick="ResetZoom"
+                        disabled="@(MapZoom <= MinZoom + 0.01)"
+                        title="@L["MapHud_ZoomReset"]">@($"{MapZoom:0.#}×")</button>
+                <button type="button"
+                        class="map-hud-toggle-btn map-hud-zoom-btn"
+                        @onclick="ZoomIn"
+                        disabled="@(MapZoom >= MaxZoom - 0.01)"
+                        title="@L["MapHud_ZoomIn"]"
+                        aria-label="@L["MapHud_ZoomIn"]">+</button>
+            </div>
             <button type="button"
                     class="map-hud-toggle-btn map-hud-toggle-compact"
                     @onclick="ToggleCompactHud"
@@ -101,7 +120,7 @@
                         @foreach (var bn in bondsByNation)
                         {
                             <span class="map-hud-bond-pill @(bn.Controls ? "is-controller" : "")">
-                                📜 @Names.Nation(bn.Nation) @(bn.Cost)M (+@bn.Interest)@(bn.Controls ? " ★" : "")
+                                @Names.Nation(bn.Nation) @(bn.Cost)M (+@bn.Interest)@(bn.Controls ? " ★" : "")
                             </span>
                         }
                     }
@@ -130,6 +149,12 @@
     [Parameter] public Func<PlayerDto, int>? GetPlayerScore { get; set; }
     [Parameter] public Func<PlayerDto, bool>? IsPlayerActive { get; set; }
     [Parameter] public Guid? WinnerPlayerId { get; set; }
+    [Parameter] public double MapZoom { get; set; } = 1.0;
+    [Parameter] public EventCallback<double> MapZoomChanged { get; set; }
+
+    private const double MinZoom = 1.0;
+    private const double MaxZoom = 2.5;
+    private const double ZoomStep = 0.5;
 
     private bool _isCollapsed;
     private bool _desktopExpanded;
@@ -137,6 +162,12 @@
     private void ToggleCompactHud() => _isCollapsed = !_isCollapsed;
 
     private void ToggleDesktopHud() => _desktopExpanded = !_desktopExpanded;
+
+    private Task ZoomIn() => MapZoomChanged.InvokeAsync(Math.Min(MaxZoom, Math.Round(MapZoom + ZoomStep, 1)));
+
+    private Task ZoomOut() => MapZoomChanged.InvokeAsync(Math.Max(MinZoom, Math.Round(MapZoom - ZoomStep, 1)));
+
+    private Task ResetZoom() => MapZoomChanged.InvokeAsync(MinZoom);
 
     private async Task TogglePlayerHighlight(Guid playerId)
     {
@@ -160,8 +191,32 @@
 
     .map-hud-toggle-row {
         display: flex;
-        justify-content: flex-end;
+        justify-content: space-between;
         align-items: center;
+        gap: 6px;
+    }
+
+    .map-hud-zoom-group {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+    }
+
+    .map-hud-zoom-btn {
+        padding: 1px 7px;
+        font-weight: 800;
+        min-width: 24px;
+        justify-content: center;
+    }
+
+    .map-hud-zoom-readout {
+        padding: 1px 6px;
+        font-variant-numeric: tabular-nums;
+    }
+
+    .map-hud-toggle-btn:disabled {
+        opacity: 0.42;
+        cursor: default;
     }
 
     .map-hud-toggle-btn {
@@ -203,6 +258,12 @@
     @@media (min-width: 1400px) {
         .map-hud-shell {
             padding: 3px 8px;
+        }
+        .map-hud-toggle-row {
+            justify-content: flex-end;
+        }
+        .map-hud-zoom-group {
+            display: none;
         }
         .map-hud-toggle-compact {
             display: none;
@@ -362,15 +423,24 @@
        vertical pixels from the 1200x841 board. */
     @@media (max-width: 1399.98px) and (orientation: landscape) and (max-height: 549.98px) {
         .map-hud-shell {
-            width: 205px;
-            max-width: 34vw;
-            max-height: calc(100vh - 42px);
-            max-height: calc(100dvh - 42px);
+            width: 232px;
+            max-width: 35vw;
+            max-height: calc(100vh - 38px);
+            max-height: calc(100dvh - 38px);
             overflow-y: auto;
+            scrollbar-width: thin;
             border-top: none;
             border-left: 1px solid rgba(255, 255, 255, 0.14);
-            padding: 4px 6px;
+            padding: 3px 5px;
+            gap: 2px;
             align-self: stretch;
+        }
+        .map-hud-body {
+            gap: 3px;
+        }
+        .map-hud-toggle-btn {
+            padding: 0px 7px;
+            font-size: 0.65rem;
         }
         .map-hud-shell.is-collapsed {
             width: auto;
@@ -378,33 +448,34 @@
             align-self: flex-start;
             border-left: none;
             background: transparent;
-            padding: 4px;
+            padding: 3px;
         }
         .map-hud-players {
             flex-direction: column;
             flex-wrap: nowrap;
-            gap: 3px;
+            gap: 2px;
         }
         .map-hud-chip {
             width: 100%;
             justify-content: flex-start;
-            padding: 2px 6px 2px 3px;
-            font-size: 0.69rem;
+            padding: 1.5px 6px 1.5px 3px;
+            font-size: 0.68rem;
         }
         .map-hud-chip .map-hud-cash {
             margin-left: auto;
         }
         .map-hud-name {
-            max-width: 58px;
+            max-width: 72px;
         }
         .map-hud-ticker {
+            padding: 2px 5px;
             white-space: normal;
         }
         .compact-latest-action {
             white-space: normal;
             flex-wrap: wrap;
-            font-size: 0.66rem;
-            line-height: 1.25;
+            font-size: 0.64rem;
+            line-height: 1.22;
         }
     }
 </style>
