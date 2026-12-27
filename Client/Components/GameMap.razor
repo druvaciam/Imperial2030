@@ -185,13 +185,13 @@
         </div>
     }
 @{
-    double clampedZoom = Math.Clamp(ZoomLevel, 1.0, 2.5);
+    double clampedZoom = Math.Clamp(ZoomLevel, 1.0, 3.0);
     bool isZoomed = clampedZoom > 1.01;
     string svgStyle = isZoomed
         ? $"position: static; display: block; width: {Fmt(clampedZoom * 100.0)}%; height: {Fmt(clampedZoom * 100.0)}%;"
         : "position: absolute; top: 0; left: 0; width: 100%; height: 100%;";
 }
-<div class="map-zoom-viewport @(isZoomed ? "is-zoomed" : "")">
+<div class="map-zoom-viewport @(isZoomed ? "is-zoomed" : "")" @ref="_zoomViewportRef" data-zoom="@Fmt(clampedZoom)">
 <svg
    version="1.1"
    id="svg1"
@@ -1611,12 +1611,14 @@
         position: absolute;
         inset: 0;
         overflow: hidden;
+        /* Allow 1-finger scrolling/panning natively while letting our 2-finger pinch handler
+           zoom only the map SVG instead of scaling the entire page. */
+        touch-action: pan-x pan-y;
     }
 
     .map-zoom-viewport.is-zoomed {
         overflow: auto;
         -webkit-overflow-scrolling: touch;
-        touch-action: pan-x pan-y pinch-zoom;
     }
 
     @@media (max-width: 1399.98px) {
@@ -1653,10 +1655,10 @@
     /* Default narrow container: stacked HUD */
     .map-overlay-action-buttons {
         position: absolute;
-        top: -42px;
+        top: -36px;
         left: 50%;
         transform: translateX(-50%);
-        z-index: 500;
+        z-index: 2500;
         width: max-content;
     }
     /* Wide container: right aligned */
@@ -1868,6 +1870,25 @@
     [Parameter]
     public double ZoomLevel { get; set; } = 1.0;
 
+    [Parameter]
+    public EventCallback<double> ZoomLevelChanged { get; set; }
+
+    private ElementReference _zoomViewportRef;
+    private DotNetObjectReference<GameMap>? _zoomDotNetRef;
+    private bool _zoomAttached;
+    private double _lastAppliedZoom = 1.0;
+
+    [JSInvokable]
+    public async Task OnPinchZoomChanged(double zoom)
+    {
+        double clamped = Math.Clamp(Math.Round(zoom, 1), 1.0, 3.0);
+        _lastAppliedZoom = clamped;
+        if (Math.Abs(ZoomLevel - clamped) > 0.01 && ZoomLevelChanged.HasDelegate)
+        {
+            await ZoomLevelChanged.InvokeAsync(clamped);
+        }
+    }
+
     // Printed bottom 6 nation card bounds in the 1200x841 StaticMapBackground viewBox.
     private const double NationCardStartX = 9.0;
     private const double NationCardWidth = 197.0;
@@ -2068,6 +2089,34 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (!_zoomAttached)
+        {
+            _zoomAttached = true;
+            _zoomDotNetRef = DotNetObjectReference.Create(this);
+            try
+            {
+                await JSRuntime.InvokeVoidAsync("imperialMapZoom.attach", _zoomViewportRef, _zoomDotNetRef);
+            }
+            catch (JSDisconnectedException)
+            {
+                // Page navigated away.
+            }
+        }
+
+        double targetZoom = Math.Clamp(ZoomLevel, 1.0, 3.0);
+        if (Math.Abs(targetZoom - _lastAppliedZoom) > 0.01)
+        {
+            _lastAppliedZoom = targetZoom;
+            try
+            {
+                await JSRuntime.InvokeVoidAsync("imperialMapZoom.setZoom", _zoomViewportRef, targetZoom);
+            }
+            catch (JSDisconnectedException)
+            {
+                // Page navigated away.
+            }
+        }
+
         if (_lastRondelMove is not { Animate: true } move || move.Key == _rondelSweepStarted) return;
 
         _rondelSweepStarted = move.Key;
@@ -2322,6 +2371,13 @@
     {
         _expiryCts.Cancel();
         _expiryCts.Dispose();
+        if (_zoomAttached)
+        {
+            _zoomAttached = false;
+            try { _ = JSRuntime.InvokeVoidAsync("imperialMapZoom.detach", _zoomViewportRef); } catch { }
+        }
+        _zoomDotNetRef?.Dispose();
+        _zoomDotNetRef = null;
     }
 
     // Route of the most recent convoy this client initiated, matched onto the RecentMove that the

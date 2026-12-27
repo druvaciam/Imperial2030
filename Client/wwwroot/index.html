@@ -3,7 +3,7 @@
 
 <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
     <meta name="theme-color" content="#2c3e50" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -127,6 +127,123 @@
                 element.scrollTop = element.scrollHeight;
             }
         };
+
+        // Map-only two-finger pinch-to-zoom (keeps the rest of the page at 1x while zooming only the SVG).
+        window.imperialMapZoom = (() => {
+            const MIN_ZOOM = 1.0;
+            const MAX_ZOOM = 3.0;
+            const instances = new WeakMap();
+
+            function applyZoom(viewport, svg, state, zoom, anchorClientX, anchorClientY) {
+                const prevZoom = state.zoom;
+                const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
+                const rect = viewport.getBoundingClientRect();
+                const midX = (anchorClientX != null ? anchorClientX - rect.left : rect.width / 2);
+                const midY = (anchorClientY != null ? anchorClientY - rect.top : rect.height / 2);
+
+                const contentX = (viewport.scrollLeft + midX) / prevZoom;
+                const contentY = (viewport.scrollTop + midY) / prevZoom;
+
+                state.zoom = nextZoom;
+                if (nextZoom > 1.01) {
+                    viewport.classList.add("is-zoomed");
+                    svg.style.position = "static";
+                    svg.style.display = "block";
+                    svg.style.top = "";
+                    svg.style.left = "";
+                    svg.style.width = (nextZoom * 100) + "%";
+                    svg.style.height = (nextZoom * 100) + "%";
+                    viewport.scrollLeft = Math.max(0, contentX * nextZoom - midX);
+                    viewport.scrollTop = Math.max(0, contentY * nextZoom - midY);
+                } else {
+                    viewport.classList.remove("is-zoomed");
+                    svg.style.position = "absolute";
+                    svg.style.display = "";
+                    svg.style.top = "0";
+                    svg.style.left = "0";
+                    svg.style.width = "100%";
+                    svg.style.height = "100%";
+                    viewport.scrollLeft = 0;
+                    viewport.scrollTop = 0;
+                }
+                return nextZoom;
+            }
+
+            function touchDist(t1, t2) {
+                return Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+            }
+
+            function attach(viewport, dotNetRef) {
+                if (!viewport || instances.has(viewport)) return;
+                const svg = viewport.querySelector("#svg1");
+                if (!svg) return;
+
+                const state = { zoom: 1.0 };
+                let pinching = false;
+                let startDist = 0;
+                let startZoom = 1.0;
+
+                const onTouchStart = (e) => {
+                    if (e.touches.length === 2) {
+                        pinching = true;
+                        startDist = Math.max(10, touchDist(e.touches[0], e.touches[1]));
+                        startZoom = state.zoom;
+                        e.preventDefault();
+                    }
+                };
+
+                const onTouchMove = (e) => {
+                    if (!pinching || e.touches.length !== 2) return;
+                    e.preventDefault();
+                    const curDist = touchDist(e.touches[0], e.touches[1]);
+                    const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+                    const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+                    applyZoom(viewport, svg, state, startZoom * (curDist / startDist), midX, midY);
+                };
+
+                const onTouchEnd = (e) => {
+                    if (!pinching || e.touches.length >= 2) return;
+                    pinching = false;
+                    const finalZoom = Math.round(state.zoom * 10) / 10;
+                    if (dotNetRef) {
+                        dotNetRef.invokeMethodAsync("OnPinchZoomChanged", finalZoom).catch(() => {});
+                    }
+                };
+
+                const onGesturePrevent = (e) => e.preventDefault();
+
+                viewport.addEventListener("touchstart", onTouchStart, { passive: false });
+                viewport.addEventListener("touchmove", onTouchMove, { passive: false });
+                viewport.addEventListener("touchend", onTouchEnd, { passive: true });
+                viewport.addEventListener("touchcancel", onTouchEnd, { passive: true });
+                viewport.addEventListener("gesturestart", onGesturePrevent, { passive: false });
+                viewport.addEventListener("gesturechange", onGesturePrevent, { passive: false });
+
+                instances.set(viewport, { svg, state, onTouchStart, onTouchMove, onTouchEnd, onGesturePrevent });
+            }
+
+            function setZoom(viewport, zoom) {
+                if (!viewport) return;
+                const rec = instances.get(viewport);
+                if (!rec) return;
+                applyZoom(viewport, rec.svg, rec.state, zoom, null, null);
+            }
+
+            function detach(viewport) {
+                if (!viewport) return;
+                const rec = instances.get(viewport);
+                if (!rec) return;
+                viewport.removeEventListener("touchstart", rec.onTouchStart);
+                viewport.removeEventListener("touchmove", rec.onTouchMove);
+                viewport.removeEventListener("touchend", rec.onTouchEnd);
+                viewport.removeEventListener("touchcancel", rec.onTouchEnd);
+                viewport.removeEventListener("gesturestart", rec.onGesturePrevent);
+                viewport.removeEventListener("gesturechange", rec.onGesturePrevent);
+                instances.delete(viewport);
+            }
+
+            return { attach, setZoom, detach };
+        })();
 
         // Fullscreen API wrapper for tablets and desktops so players can hide browser chrome with one tap.
         window.imperialFullscreen = (() => {

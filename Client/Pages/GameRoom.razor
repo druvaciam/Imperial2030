@@ -802,7 +802,7 @@ else
                             </div>
                         </div>
                     }
-                              <GameMap @ref="gameMap" Game="@game" IsMyTurn="@IsMyTurn()" IsObserver="@(MyPlayer == null)" ShowToastAction="OnShowToastAction" NewUnitIds="@(_newUnitTimestamps.Keys.ToHashSet())" NewFactoryIds="@(_newFactoryTimestamps.Keys.ToHashSet())" PowerBlinkNations="@(_nationPowerChanges.Keys.ToHashSet())" TaxBlinkNations="@(_nationTaxChanges.Keys.ToHashSet())" RondelBlinkNations="@(_nationRondelChanges.Keys.ToHashSet())" TreasuryDeltas="@GetActiveTreasuryDeltas()" HighlightedPlayerId="@_highlightedPlayerId" ZoomLevel="@_mapZoomLevel" VisualResetToken="@_mapVisualResetToken" />
+                              <GameMap @ref="gameMap" Game="@game" IsMyTurn="@IsMyTurn()" IsObserver="@(MyPlayer == null)" ShowToastAction="OnShowToastAction" NewUnitIds="@(_newUnitTimestamps.Keys.ToHashSet())" NewFactoryIds="@(_newFactoryTimestamps.Keys.ToHashSet())" PowerBlinkNations="@(_nationPowerChanges.Keys.ToHashSet())" TaxBlinkNations="@(_nationTaxChanges.Keys.ToHashSet())" RondelBlinkNations="@(_nationRondelChanges.Keys.ToHashSet())" TreasuryDeltas="@GetActiveTreasuryDeltas()" HighlightedPlayerId="@_highlightedPlayerId" ZoomLevel="@_mapZoomLevel" ZoomLevelChanged="@OnMapZoomChanged" VisualResetToken="@_mapVisualResetToken" />
                               <MapHudOverlay Game="@game"
                                              PlayerCashEffects="@_playerCashEffects"
                                              HighlightedPlayerId="@_highlightedPlayerId"
@@ -817,7 +817,7 @@ else
             else if (game.Status == GameStatus.Finished)
             {
                          <div class="map-stage">
-                             <GameMap Game="@game" IsMyTurn="@false" IsObserver="@(MyPlayer == null)" NewUnitIds="@(_newUnitTimestamps.Keys.ToHashSet())" NewFactoryIds="@(_newFactoryTimestamps.Keys.ToHashSet())" PowerBlinkNations="@(_nationPowerChanges.Keys.ToHashSet())" TaxBlinkNations="@(_nationTaxChanges.Keys.ToHashSet())" RondelBlinkNations="@(_nationRondelChanges.Keys.ToHashSet())" TreasuryDeltas="@GetActiveTreasuryDeltas()" HighlightedPlayerId="@_highlightedPlayerId" ZoomLevel="@_mapZoomLevel" VisualResetToken="@_mapVisualResetToken" />
+                             <GameMap Game="@game" IsMyTurn="@false" IsObserver="@(MyPlayer == null)" NewUnitIds="@(_newUnitTimestamps.Keys.ToHashSet())" NewFactoryIds="@(_newFactoryTimestamps.Keys.ToHashSet())" PowerBlinkNations="@(_nationPowerChanges.Keys.ToHashSet())" TaxBlinkNations="@(_nationTaxChanges.Keys.ToHashSet())" RondelBlinkNations="@(_nationRondelChanges.Keys.ToHashSet())" TreasuryDeltas="@GetActiveTreasuryDeltas()" HighlightedPlayerId="@_highlightedPlayerId" ZoomLevel="@_mapZoomLevel" ZoomLevelChanged="@OnMapZoomChanged" VisualResetToken="@_mapVisualResetToken" />
                              <MapHudOverlay Game="@game"
                                             PlayerCashEffects="@_playerCashEffects"
                                             HighlightedPlayerId="@_highlightedPlayerId"
@@ -1523,36 +1523,39 @@ else
         .main-board {
             flex: 0 0 auto;
             justify-content: flex-start;
+            padding-top: 2px;
         }
         .map-stage {
             flex: 0 0 auto;
         }
-    }
-
-    @@media (max-width: 767.98px) {
-        .main-board {
-            padding-top: 35px; /* Smaller safe zone for mobile */
-        }
-    }
-
-    /* Landscape phones (short viewport height under 550px): place the alert/replay banner in normal
-       flex flow above the map so taller banners (like Replay Action [input]) can never overlap the
-       Power Track, and lay out the map + compact Players HUD side-by-side within 100dvh. */
-    @@media (max-width: 1399.98px) and (orientation: landscape) and (max-height: 549.98px) {
-        .main-board {
-            padding-top: 2px;
-        }
-        .map-stage {
-            flex-direction: row;
-            align-items: center;
-            justify-content: center;
-        }
+        /* Keep status/turn/replay banners in normal flex flow above the map on all stacked
+           viewports (portrait phones, landscape phones, tablets) so 1- or 2-line banners like
+           "IT IS YOUR MOVE" or "REPLAY" can never overlap the top Power Track. */
         .turn-alert-wrapper {
             position: static;
             left: auto;
             top: auto;
             transform: none;
             animation: none;
+            margin: 3px auto 4px auto;
+        }
+    }
+
+    @@media (max-width: 767.98px) {
+        .turn-alert-wrapper {
+            margin: 2px auto 3px auto;
+        }
+    }
+
+    /* Landscape phones (short viewport height under 550px): compact banner text/inputs and lay out
+       the map + compact Players HUD side-by-side within 100dvh. */
+    @@media (max-width: 1399.98px) and (orientation: landscape) and (max-height: 549.98px) {
+        .map-stage {
+            flex-direction: row;
+            align-items: center;
+            justify-content: center;
+        }
+        .turn-alert-wrapper {
             margin: 1px auto 3px auto;
         }
         .turn-alert-overlay {
@@ -2753,7 +2756,7 @@ else
 
     private Task OnMapZoomChanged(double zoom)
     {
-        _mapZoomLevel = Math.Clamp(zoom, 1.0, 2.5);
+        _mapZoomLevel = Math.Clamp(zoom, 1.0, 3.0);
         return Task.CompletedTask;
     }
 
