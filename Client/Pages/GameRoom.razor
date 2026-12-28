@@ -808,6 +808,15 @@ else
                     <div class="alert-content">
                         <h3><i class="bi bi-person-fill-exclamation me-2"></i>@L["Alert_InvestorPhase"]</h3>
                         <small>@L["Alert_YourTurnToAct"]</small>
+                        @if (game.IsInvestorTurn && MyPlayer.Id == game.ActingPlayerId)
+                        {
+                            <button type="button"
+                                    class="btn btn-sm btn-warning text-dark fw-bold turn-alert-mobile-action btn-endturn-pulse"
+                                    title="@L["Alert_OpenInvestorTitle"]"
+                                    @onclick="OpenMobileInvestor">
+                                <i class="bi bi-cash-coin me-1"></i>@L["Alert_OpenInvestor"]
+                            </button>
+                        }
                     </div>
                 </div>
             </div>
@@ -1235,6 +1244,84 @@ else
                     {
                         <div class="mobile-rondel-hint">@L["MobileRondel_TapSlotHint"]</div>
                     }
+                </div>
+            </div>
+        }
+
+        @if (_showMobileInvestorModal && game != null && game.Status == GameStatus.InProgress && game.IsInvestorTurn && MyPlayer != null && MyPlayer.Id == game.ActingPlayerId)
+        {
+            bool modalHasValidOption = false;
+            foreach (var testBond in game.AvailableBonds)
+            {
+                if (MyPlayer.Cash >= testBond.Cost) modalHasValidOption = true;
+                var testOwned = MyPlayer.Bonds?.Where(b => b.Nation == testBond.Nation) ?? Enumerable.Empty<Imperial2030.Shared.Models.BondDto>();
+                foreach (var owned in testOwned)
+                {
+                    if (owned.Cost < testBond.Cost && MyPlayer.Cash >= (testBond.Cost - owned.Cost)) modalHasValidOption = true;
+                }
+            }
+            <div class="mobile-investor-backdrop" @onclick="CloseMobileInvestor">
+                <div class="mobile-investor-card" @onclick:stopPropagation="true">
+                    <div class="mobile-investor-header">
+                        <div>
+                            <h5 class="mobile-investor-title"><i class="bi bi-cash-coin me-1 text-info"></i>@L["Investor_Title"]</h5>
+                            <div class="mobile-investor-sub">
+                                @if (game.InvestorCardHolderId == MyPlayer.Id)
+                                {
+                                    <text>@L["Investor_HoldsCard"]</text>
+                                }
+                                else
+                                {
+                                    <text>@L["Investor_SwissBank"]</text>
+                                }
+                            </div>
+                        </div>
+                        <button type="button" class="btn-close btn-close-white btn-sm" aria-label="@L["MobileInvestor_Close"]" @onclick="CloseMobileInvestor"></button>
+                    </div>
+
+                    <div class="mobile-investor-topbar">
+                        <div class="d-flex align-items-center gap-2">
+                            <span class="text-white fw-semibold small">@L["Investor_AvailableToInvest"]</span>
+                            <span class="badge bg-warning text-dark" style="font-size: 0.95rem;">$@(MyPlayer.Cash)M</span>
+                        </div>
+                        <button type="button"
+                                class="btn btn-sm btn-secondary fw-semibold @(!modalHasValidOption ? "btn-endturn-pulse" : "")"
+                                disabled="@isSubmitting"
+                                @onclick="@(() => PerformInvestment("Pass", null, null))">@L["Investor_Pass"]</button>
+                    </div>
+
+                    <div class="mobile-investor-section-title">@L["Investor_AvailableBonds"]</div>
+                    <div class="mobile-investor-bonds-list custom-scrollbar">
+                        @foreach (var bond in game.AvailableBonds.OrderBy(b => b.Nation).ThenBy(b => b.Cost))
+                        {
+                            bool canAffordFull = MyPlayer.Cash >= bond.Cost;
+                            var ownedBonds = (MyPlayer.Bonds?.Where(b => b.Nation == bond.Nation).OrderByDescending(b => b.Cost) ?? Enumerable.Empty<Imperial2030.Shared.Models.BondDto>()).ToList();
+
+                            <div class="mobile-investor-bond-item">
+                                <button type="button"
+                                        class="btn btn-sm btn-outline-primary w-100 text-start @(canAffordFull ? "btn-investor-pulse-green" : "")"
+                                        disabled="@(!canAffordFull || isSubmitting)"
+                                        @onclick="@(() => PerformInvestment("Buy", bond.Id, null))">
+                                    <span class="fw-bold">@Names.Nation(bond.Nation)</span> @L["Investor_BondInterest", bond.Interest]
+                                    <span class="float-end badge @(canAffordFull ? "bg-success" : "bg-danger")">@L["Investor_BondCost", bond.Cost]</span>
+                                </button>
+                                @foreach (var owned in ownedBonds)
+                                {
+                                    if (owned.Cost < bond.Cost)
+                                    {
+                                        int diff = bond.Cost - owned.Cost;
+                                        bool canAffordUpgrade = MyPlayer.Cash >= diff;
+                                        <button type="button"
+                                                class="btn btn-sm btn-outline-info w-100 mt-1 text-end small @(canAffordUpgrade ? "btn-investor-pulse-green" : "")"
+                                                disabled="@(!canAffordUpgrade || isSubmitting)"
+                                                @onclick="@(() => PerformInvestment("Buy", bond.Id, owned.Id))">
+                                            <small>@L["Investor_Upgrade", owned.Cost, diff]</small>
+                                        </button>
+                                    }
+                                }
+                            </div>
+                        }
+                    </div>
                 </div>
             </div>
         }
@@ -1739,6 +1826,92 @@ else
         text-align: center;
     }
 
+    .mobile-investor-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 2800;
+        background: rgba(5, 10, 20, 0.74);
+        backdrop-filter: blur(3px);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 10px;
+    }
+
+    .mobile-investor-card {
+        width: min(440px, 94vw);
+        max-height: 90vh;
+        max-height: 90lvh;
+        background: #141c2b;
+        color: #f8fafc;
+        border: 1.5px solid rgba(56, 189, 248, 0.5);
+        border-radius: 14px;
+        box-shadow: 0 18px 44px rgba(0, 0, 0, 0.72);
+        padding: 12px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        overflow: hidden;
+    }
+
+    .mobile-investor-header {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 8px;
+    }
+
+    .mobile-investor-title {
+        margin: 0;
+        font-size: 1rem;
+        font-weight: 800;
+        color: #ffffff;
+    }
+
+    .mobile-investor-sub {
+        font-size: 0.74rem;
+        color: #94a3b8;
+        margin-top: 2px;
+    }
+
+    .mobile-investor-topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        background: rgba(15, 23, 42, 0.85);
+        border: 1px solid rgba(250, 204, 21, 0.45);
+        border-radius: 8px;
+        padding: 6px 10px;
+        flex-shrink: 0;
+    }
+
+    .mobile-investor-section-title {
+        font-size: 0.78rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.4px;
+        color: #cbd5e1;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+        padding-bottom: 4px;
+        flex-shrink: 0;
+    }
+
+    .mobile-investor-bonds-list {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding-right: 2px;
+    }
+
+    .mobile-investor-bond-item {
+        display: flex;
+        flex-direction: column;
+    }
+
     /* Placed after all base board/banner rules so tablet/mobile overrides win the cascade.
        On stacked layouts (under 1400px), flex-start + auto height prevents the map from centering upward
        past padding-top and clipping the Power Track behind the alert banner. */
@@ -1834,6 +2007,18 @@ else
         }
         .mobile-rondel-wheel-wrap {
             width: min(250px, 66lvh);
+        }
+        /* Use a compact 2-column bond grid on short landscape phones so more options fit on screen. */
+        .mobile-investor-card {
+            width: min(640px, 95vw);
+            padding: 8px 12px;
+            gap: 6px;
+        }
+        .mobile-investor-bonds-list {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 6px;
+            align-content: start;
         }
     }
 
@@ -2274,6 +2459,7 @@ else
     private Guid? _highlightedPlayerId;
     private double _mapZoomLevel = 1.0;
     private bool _showMobileRondelModal = false;
+    private bool _showMobileInvestorModal = false;
 
     private void OpenMobileRondel()
     {
@@ -2284,6 +2470,16 @@ else
     }
 
     private void CloseMobileRondel() => _showMobileRondelModal = false;
+
+    private void OpenMobileInvestor()
+    {
+        if (game != null && game.Status == GameStatus.InProgress && game.IsInvestorTurn && MyPlayer?.Id == game.ActingPlayerId)
+        {
+            _showMobileInvestorModal = true;
+        }
+    }
+
+    private void CloseMobileInvestor() => _showMobileInvestorModal = false;
     private Nation? _displayedTurnNation;
     private CancellationTokenSource? _nationRotationCts;
 
@@ -3694,6 +3890,10 @@ else
             {
                 var error = await response.Content.ReadAsStringAsync();
                 await ShowToast(L["Toast_InvestmentFailed", error], true);
+            }
+            else
+            {
+                _showMobileInvestorModal = false;
             }
         }
         catch (Exception ex)

@@ -253,11 +253,14 @@
   <data name="MapHud_ZoomOut" xml:space="preserve"><value>Аддаліць карту</value></data>
   <data name="MapHud_ZoomReset" xml:space="preserve"><value>Скінуць маштаб карты</value></data>
 
-  <!-- Mobile / Tablet Rondel overlay -->
+  <!-- Mobile / Tablet Rondel & Investor overlays -->
   <data name="Alert_OpenRondel" xml:space="preserve"><value>Рандэль</value></data>
   <data name="Alert_OpenRondelTitle" xml:space="preserve"><value>Адкрыць інтэрактыўны рандэль для выбару ходу</value></data>
   <data name="MobileRondel_Title" xml:space="preserve"><value>{0} — Ход на рандэлі</value></data>
   <data name="MobileRondel_CashHint" xml:space="preserve"><value>Ваша гатоўка: ${0}M · Казна: ${1}M</value></data>
   <data name="MobileRondel_TapSlotHint" xml:space="preserve"><value>Націсніце сектар для ходу (1–3 крокі бясплатна)</value></data>
   <data name="MobileRondel_Close" xml:space="preserve"><value>Закрыць</value></data>
+  <data name="Alert_OpenInvestor" xml:space="preserve"><value>Інвеставаць</value></data>
+  <data name="Alert_OpenInvestorTitle" xml:space="preserve"><value>Адкрыць панэль інвестара, каб купіць аблігацыю або прапусціць</value></data>
+  <data name="MobileInvestor_Close" xml:space="preserve"><value>Закрыць</value></data>
 </root>
