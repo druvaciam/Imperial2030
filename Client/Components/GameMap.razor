@@ -188,17 +188,12 @@
             </div>
         </div>
     }
-@{
-    string svgStyle = isZoomed
-        ? $"position: static; display: block; width: {Fmt(clampedZoom * 100.0)}%; height: auto; aspect-ratio: 1200 / 841;"
-        : "position: absolute; top: 0; left: 0; width: 100%; height: 100%;";
-}
-<div class="map-zoom-viewport @(isZoomed ? "is-zoomed" : "")" @ref="_zoomViewportRef" data-zoom="@Fmt(clampedZoom)">
+<div class="map-zoom-viewport @(isZoomed ? "is-zoomed" : "")" @ref="_zoomViewportRef" data-zoom="@Fmt(clampedZoom)" style="--map-zoom: @Fmt(clampedZoom);">
 <svg
    version="1.1"
    id="svg1"
+   class="map-zoom-svg"
    viewBox="0 0 1200 841"
-   style="@svgStyle"
    preserveAspectRatio="xMidYMid meet"
    xmlns:xlink="http://www.w3.org/1999/xlink"
    xmlns="http://www.w3.org/2000/svg"
@@ -1618,9 +1613,26 @@
         touch-action: pan-x pan-y;
     }
 
+    .map-zoom-viewport .map-zoom-svg {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+    }
+
     .map-zoom-viewport.is-zoomed {
         overflow: auto;
         -webkit-overflow-scrolling: touch;
+    }
+
+    .map-zoom-viewport.is-zoomed .map-zoom-svg {
+        position: static;
+        display: block;
+        margin: 0 auto;
+        width: calc(100% * var(--map-zoom, 1));
+        height: auto;
+        aspect-ratio: 1200 / 841;
     }
 
     @@media (max-width: 1399.98px) {
@@ -1634,7 +1646,8 @@
     /* Landscape tablets (768px..1399px, at least 550px tall): cap unzoomed map width to stable
        large viewport height (lvh — fixed to the larger screen height with browser bars hidden, so
        it never jumps when address bars hide/show) minus top alert safe zone and compact Players HUD.
-       When zoomed, expand to use all available horizontal width instead of staying inside the narrow 1x box. */
+       When zoomed, expand the viewport across all available horizontal width while scaling the SVG
+       smoothly from its true 1x fit width so 1.0x -> 1.1x is a real +10% step, not a jump. */
     @@media (max-width: 1399.98px) and (min-width: 768px) and (min-height: 550px) {
         .map-container {
             max-width: calc((100vh - 165px) * 1200 / 841);
@@ -1647,12 +1660,15 @@
             height: calc(100vh - 165px);
             height: calc(100lvh - 165px);
         }
+        .map-container.is-zoomed .map-zoom-viewport.is-zoomed .map-zoom-svg {
+            width: min(calc(100% * var(--map-zoom, 1)), calc((100lvh - 165px) * 1200 / 841 * var(--map-zoom, 1)));
+        }
     }
 
     /* Landscape phones (e.g. 844x390, 915x412, 740x360): fit height using stable lvh (fixed to the
        larger screen height) so hiding/showing the browser search bar never rescales the map. When
-       zoomed, drop the 1x aspect-ratio width cap so the map expands across all available horizontal
-       space beside the HUD (or full width if HUD is collapsed). */
+       zoomed, expand the viewport across all available horizontal space while scaling the SVG from
+       its true 1x fit width (min of viewport width and lvh-fitted width) so 1.1x is truly +10%. */
     @@media (max-width: 1399.98px) and (orientation: landscape) and (max-height: 549.98px) {
         .map-container {
             width: auto !important;
@@ -1667,6 +1683,9 @@
             min-width: 0;
             max-width: 100%;
             aspect-ratio: auto;
+        }
+        .map-container.is-zoomed .map-zoom-viewport.is-zoomed .map-zoom-svg {
+            width: min(calc(100% * var(--map-zoom, 1)), calc((100lvh - 38px) * 1200 / 841 * var(--map-zoom, 1)));
         }
     }
     /* Default narrow container: stacked HUD */
