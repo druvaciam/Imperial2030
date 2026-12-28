@@ -1475,29 +1475,52 @@
                             int gap = Math.Max(0, ownerStake - topChallenger.TotalCost);
                             bool isTied = ownerStake > 0 && gap == 0;
                             string threatBorder = isTied ? "#fde047" : challengerBadge.Color;
-                            string threatGapText = isTied
-                                ? L["NationCard_TakeoverTied"].Value
-                                : (ownerStake > 0 ? $"(-${gap}M)" : "");
+                            string challengerStakeText = $"{topChallenger.TotalCost}M (+{topChallenger.TotalInterest})";
+                            double chalBadgeX = threatX + 4.5;
+                            double chalBadgeY = threatY + 2.0;
                             <g style="pointer-events: none;">
                                 <rect x="@Fmt(threatX)" y="@Fmt(threatY)" width="@Fmt(threatW)" height="@Fmt(threatH)" rx="6"
                                       fill="rgba(14, 18, 28, 0.94)" stroke="@threatBorder" stroke-width="@(isTied ? "2.4" : "2.0")" />
-                                <rect x="@Fmt(threatX + 4.0)" y="@Fmt(threatY + 3.5)" width="26" height="19" rx="4"
-                                      fill="@challengerBadge.Color" />
-                                <text x="@Fmt(threatX + 17.0)" y="@Fmt(threatY + 13.5)"
-                                      text-anchor="middle" dominant-baseline="central"
-                                      font-size="11.5" font-weight="900" fill="#0b1120"
-                                      font-family="'Segoe UI', Arial, sans-serif">@challengerBadge.Monogram</text>
-                                <text x="@Fmt(threatX + 36.0)" y="@Fmt(threatY + 13.5)"
+                                <g transform="translate(@Fmt(chalBadgeX), @Fmt(chalBadgeY)) scale(0.92)">
+                                    @switch (challengerBadge.Shape)
+                                    {
+                                        case PlayerBadgeShape.Diamond:
+                                            <polygon points="@PlayerBadgeHelper.DiamondPoints" fill="@PlayerBadgeHelper.BadgeFillColor" stroke="@challengerBadge.Color" stroke-width="2.2" stroke-linejoin="round" />
+                                            break;
+                                        case PlayerBadgeShape.Circle:
+                                            <circle cx="12" cy="12" r="10.2" fill="@PlayerBadgeHelper.BadgeFillColor" stroke="@challengerBadge.Color" stroke-width="2.2" />
+                                            break;
+                                        case PlayerBadgeShape.Hexagon:
+                                            <polygon points="@PlayerBadgeHelper.HexagonPoints" fill="@PlayerBadgeHelper.BadgeFillColor" stroke="@challengerBadge.Color" stroke-width="2.2" stroke-linejoin="round" />
+                                            break;
+                                        case PlayerBadgeShape.Square:
+                                            <rect x="2.2" y="2.2" width="19.6" height="19.6" rx="3.5" fill="@PlayerBadgeHelper.BadgeFillColor" stroke="@challengerBadge.Color" stroke-width="2.2" />
+                                            break;
+                                        case PlayerBadgeShape.Triangle:
+                                            <polygon points="@PlayerBadgeHelper.TrianglePoints" fill="@PlayerBadgeHelper.BadgeFillColor" stroke="@challengerBadge.Color" stroke-width="2.2" stroke-linejoin="round" />
+                                            break;
+                                        case PlayerBadgeShape.Shield:
+                                            <path d="@PlayerBadgeHelper.ShieldPath" fill="@PlayerBadgeHelper.BadgeFillColor" stroke="@challengerBadge.Color" stroke-width="2.2" stroke-linejoin="round" />
+                                            break;
+                                    }
+                                    <text x="12"
+                                          y="@(challengerBadge.Shape == PlayerBadgeShape.Triangle ? "15.8" : "12.6")"
+                                          text-anchor="middle" dominant-baseline="central"
+                                          font-size="@(challengerBadge.Monogram.Length > 1 ? "8.8" : "10")"
+                                          font-weight="900" fill="#ffffff"
+                                          font-family="'Segoe UI', Arial, sans-serif">@challengerBadge.Monogram</text>
+                                </g>
+                                <text x="@Fmt(threatX + 32.0)" y="@Fmt(threatY + 13.5)"
                                       dominant-baseline="central"
-                                      font-size="13.2" font-weight="800" fill="#ffffff"
-                                      font-family="'Segoe UI', Arial, sans-serif">$@(topChallenger.TotalCost)M</text>
-                                @if (!string.IsNullOrEmpty(threatGapText))
+                                      font-size="12.8" font-weight="800" fill="#ffffff"
+                                      font-family="'Segoe UI', Arial, sans-serif">@challengerStakeText</text>
+                                @if (isTied)
                                 {
                                     <g>
                                         <text x="@Fmt(threatX + threatW - 7.0)" y="@Fmt(threatY + 13.5)"
                                               text-anchor="end" dominant-baseline="central"
-                                              font-size="12.5" font-weight="900" fill="@(isTied ? "#fde047" : "#fca5a5")"
-                                              font-family="'Segoe UI', Arial, sans-serif">@threatGapText</text>
+                                              font-size="12.0" font-weight="900" fill="#fde047"
+                                              font-family="'Segoe UI', Arial, sans-serif">@L["NationCard_TakeoverTied"]</text>
                                     </g>
                                 }
                             </g>
