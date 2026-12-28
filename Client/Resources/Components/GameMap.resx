@@ -79,8 +79,24 @@
   <data name="MakeFriendly" xml:space="preserve"><value>Make Friendly</value></data>
   <data name="MakeHostile" xml:space="preserve"><value>Make Hostile</value></data>
 
-  <!-- Bottom nation card overlay tooltips -->
+  <!-- Bottom nation card overlay tooltips & popover -->
   <data name="NationCard_Tooltip" xml:space="preserve"><value>{0} — Treasury: ${1}M | Power: {2} ({3}x) | Owner: {4}</value></data>
   <data name="NationCard_Investors" xml:space="preserve"><value> | Investors: {0}</value></data>
   <data name="NationCard_NoOwner" xml:space="preserve"><value>None</value></data>
+  <data name="NationCard_TakeoverTied" xml:space="preserve"><value>TIED!</value></data>
+  <data name="NationPopover_Power" xml:space="preserve"><value>Power {0} ({1}×)</value></data>
+  <data name="NationPopover_Treasury" xml:space="preserve"><value>Treasury</value></data>
+  <data name="NationPopover_InterestOwed" xml:space="preserve"><value>Interest Owed</value></data>
+  <data name="NationPopover_Covered" xml:space="preserve"><value>Covered</value></data>
+  <data name="NationPopover_Shortfall" xml:space="preserve"><value>Short -${0}M</value></data>
+  <data name="NationPopover_NextTax" xml:space="preserve"><value>Next Taxation</value></data>
+  <data name="NationPopover_TaxSummary" xml:space="preserve"><value>+{0} Pwr · {1}M Treas · +{2}M Bonus</value></data>
+  <data name="NationPopover_Bondholders" xml:space="preserve"><value>Bondholders</value></data>
+  <data name="NationPopover_NoBondholders" xml:space="preserve"><value>No bonds owned yet.</value></data>
+  <data name="NationPopover_ControllerBadge" xml:space="preserve"><value>Controls</value></data>
+  <data name="NationPopover_NeedsCredit" xml:space="preserve"><value>Needs +${0}M to take control</value></data>
+  <data name="NationPopover_AvailableBonds" xml:space="preserve"><value>Available Bank Bonds</value></data>
+  <data name="NationPopover_NoneAvailable" xml:space="preserve"><value>All bonds owned</value></data>
+  <data name="NationPopover_Close" xml:space="preserve"><value>Close</value></data>
+  <data name="MapRondel_TapToOpen" xml:space="preserve"><value>Tap to open interactive Rondel</value></data>
 </root>

@@ -188,6 +188,142 @@
             </div>
         </div>
     }
+
+    @if (_inspectedNation.HasValue && Game?.NationStates != null)
+    {
+        var inspectedNs = Game.NationStates.FirstOrDefault(n => n.Nation == _inspectedNation.Value);
+        if (inspectedNs != null)
+        {
+            var inspectedBadges = PlayerBadgeHelper.BuildMap(Game.Players);
+            var inspectedStakes = (Game.Players ?? new List<PlayerDto>())
+                .Select(p =>
+                {
+                    var nationBonds = (p.Bonds ?? new List<BondDto>())
+                        .Where(b => b.Nation == inspectedNs.Nation)
+                        .OrderBy(b => b.Cost)
+                        .ToList();
+                    return new
+                    {
+                        Player = p,
+                        Bonds = nationBonds,
+                        TotalCost = nationBonds.Sum(b => b.Cost),
+                        TotalInterest = nationBonds.Sum(b => b.Interest)
+                    };
+                })
+                .Where(x => x.TotalCost > 0)
+                .OrderByDescending(x => x.TotalCost)
+                .ThenBy(x => x.Player.Id)
+                .ToList();
+
+            int inspectedOwnerStake = inspectedNs.ControllerId.HasValue
+                ? (inspectedStakes.FirstOrDefault(x => x.Player.Id == inspectedNs.ControllerId.Value)?.TotalCost ?? 0)
+                : 0;
+            int totalInterestOwed = inspectedStakes.Sum(x => x.TotalInterest);
+            int interestShortfall = Math.Max(0, totalInterestOwed - inspectedNs.Treasury);
+            var (taxBonus, taxTreasGain, taxPowerGain) = ComputeNationTaxPreview(Game, inspectedNs);
+            string taxTreasStr = taxTreasGain >= 0 ? $"+{taxTreasGain}" : taxTreasGain.ToString();
+            var availNationBonds = (Game.AvailableBonds ?? new List<BondDto>())
+                .Where(b => b.Nation == inspectedNs.Nation)
+                .OrderBy(b => b.Cost)
+                .ToList();
+            string nationAccent = GetNationColor(inspectedNs.Nation);
+
+            <div class="nation-popover-backdrop" @onclick="CloseNationDetail">
+                <div class="nation-popover-card" style="--nation-accent: @nationAccent;" @onclick:stopPropagation="true">
+                    <div class="nation-popover-header">
+                        <div class="nation-popover-title-row">
+                            <span class="nation-popover-swatch" style="background: @nationAccent;"></span>
+                            <h5 class="nation-popover-name">@Names.Nation(inspectedNs.Nation)</h5>
+                            <span class="nation-popover-power">@L["NationPopover_Power", inspectedNs.Power, RondelData.GetPowerFactor(inspectedNs.Power)]</span>
+                        </div>
+                        <button type="button" class="btn-close btn-close-white btn-sm" aria-label="@L["NationPopover_Close"]" @onclick="CloseNationDetail"></button>
+                    </div>
+
+                    <div class="nation-popover-stats">
+                        <div class="nation-stat-tile">
+                            <span class="nation-stat-label">@L["NationPopover_Treasury"]</span>
+                            <span class="nation-stat-value text-warning">$@(inspectedNs.Treasury)M</span>
+                        </div>
+                        <div class="nation-stat-tile">
+                            <span class="nation-stat-label">@L["NationPopover_InterestOwed"]</span>
+                            <span class="nation-stat-value @(interestShortfall > 0 ? "text-danger" : "text-success")">
+                                $@(totalInterestOwed)M
+                                <small class="ms-1">@(interestShortfall > 0 ? L["NationPopover_Shortfall", interestShortfall].Value : L["NationPopover_Covered"].Value)</small>
+                            </span>
+                        </div>
+                        <div class="nation-stat-tile nation-stat-tile-wide">
+                            <span class="nation-stat-label">@L["NationPopover_NextTax"]</span>
+                            <span class="nation-stat-value text-info">@L["NationPopover_TaxSummary", taxPowerGain, taxTreasStr, taxBonus]</span>
+                        </div>
+                    </div>
+
+                    <div class="nation-popover-section">
+                        <div class="nation-popover-section-title">@L["NationPopover_Bondholders"]</div>
+                        @if (inspectedStakes.Count == 0)
+                        {
+                            <div class="nation-popover-empty">@L["NationPopover_NoBondholders"]</div>
+                        }
+                        else
+                        {
+                            <div class="nation-bondholder-list">
+                                @foreach (var holder in inspectedStakes)
+                                {
+                                    bool isCtrl = inspectedNs.ControllerId.HasValue && holder.Player.Id == inspectedNs.ControllerId.Value;
+                                    int neededToTakeControl = isCtrl ? 0 : Math.Max(1, inspectedOwnerStake - holder.TotalCost + 1);
+                                    inspectedBadges.TryGetValue(holder.Player.Id, out var hBadge);
+
+                                    <div class="nation-bondholder-row @(isCtrl ? "is-controller" : "")">
+                                        <div class="nation-bondholder-left">
+                                            @if (hBadge != null)
+                                            {
+                                                <PlayerBadgeIcon Badge="@hBadge" Size="20" />
+                                            }
+                                            <div class="nation-bondholder-identity">
+                                                <div class="nation-bondholder-name-line">
+                                                    <span class="nation-bondholder-name">@holder.Player.UserName</span>
+                                                    @if (isCtrl)
+                                                    {
+                                                        <span class="nation-ctrl-tag">★ @L["NationPopover_ControllerBadge"]</span>
+                                                    }
+                                                </div>
+                                                <div class="nation-bondholder-sub">
+                                                    @string.Join(", ", holder.Bonds.Select(b => $"${b.Cost}M"))
+                                                    @if (!isCtrl)
+                                                    {
+                                                        <span class="nation-gap-note">· @L["NationPopover_NeedsCredit", neededToTakeControl]</span>
+                                                    }
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <div class="nation-bondholder-total" style="color: @(hBadge?.Color ?? "#f8fafc");">
+                                            $@(holder.TotalCost)M <small>(+@holder.TotalInterest)</small>
+                                        </div>
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
+
+                    <div class="nation-popover-section">
+                        <div class="nation-popover-section-title">@L["NationPopover_AvailableBonds"]</div>
+                        @if (availNationBonds.Count == 0)
+                        {
+                            <div class="nation-popover-empty">@L["NationPopover_NoneAvailable"]</div>
+                        }
+                        else
+                        {
+                            <div class="nation-avail-bonds">
+                                @foreach (var ab in availNationBonds)
+                                {
+                                    <span class="nation-avail-bond-chip">$@(ab.Cost)M <small>(+@ab.Interest)</small></span>
+                                }
+                            </div>
+                        }
+                    </div>
+                </div>
+            </div>
+        }
+    }
 <div class="map-zoom-viewport @(isZoomed ? "is-zoomed" : "")" @ref="_zoomViewportRef" data-zoom="@Fmt(clampedZoom)" style="--map-zoom: @Fmt(clampedZoom);">
 <svg
    version="1.1"
@@ -1133,7 +1269,20 @@
         }
 
         <!-- Main-Map Rondel Markers & Moving Arrow (mirrors sidebar Rondel move path + Power/Tax circles) -->
+        var activeRondelNs = localGame.NationStates?.FirstOrDefault(n => n.Nation == localGame.CurrentTurnNation);
+        bool canPromptMapRondel = localGame.Status == GameStatus.InProgress
+            && IsMyTurn
+            && !IsObserver
+            && !localGame.IsInvestorTurn
+            && !(activeRondelNs?.HasMovedThisTurn ?? false);
         <g id="map-rondel-markers">
+            @if (canPromptMapRondel && OnMapRondelClicked.HasDelegate)
+            {
+                <circle cx="@Fmt(MapRondelCenterX)" cy="@Fmt(MapRondelCenterY)" r="@Fmt(MapRondelWedgeOuterRadius + 6.0)"
+                        fill="none" stroke="#ffd43b" stroke-width="3.5" opacity="0.9" style="pointer-events: none;">
+                    <animate attributeName="opacity" values="0.95;0.3;0.95" dur="1.3s" repeatCount="indefinite" />
+                </circle>
+            }
             @if (_lastRondelMove is { } rm)
             {
                 string moveColor = GetNationColor(rm.Nation);
@@ -1220,13 +1369,21 @@
                     }
                 }
             }
+            @if (OnMapRondelClicked.HasDelegate && localGame.Status == GameStatus.InProgress && !IsObserver)
+            {
+                <circle cx="@Fmt(MapRondelCenterX)" cy="@Fmt(MapRondelCenterY)" r="@Fmt(MapRondelWedgeOuterRadius + 4.0)"
+                        fill="transparent" style="cursor: pointer;"
+                        @onclick="HandleMapRondelClicked" @onclick:stopPropagation="true">
+                    <title>@L["MapRondel_TapToOpen"]</title>
+                </circle>
+            }
         </g>
 
         @* No decoration is drawn for the sphere-wrap sea connections: the map artwork already prints
            them at both edges (the "SJ", "NP", "CS", "SP", "TS" arrow pairs). An actual crossing move
            is drawn by BuildMovePolylines, which splits it at the border into two segments. *@
 
-        <!-- Bottom Nation Cards: Owner Badges, Treasury Gold Coins & $XM, Minority Investor Pips -->
+        <!-- Bottom Nation Cards: Owner Badges, Treasury Gold Coins & $XM -->
         @if (localGame.NationStates != null && localGame.NationStates.Any())
         {
             var playerBadges = PlayerBadgeHelper.BuildMap(localGame.Players);
@@ -1284,8 +1441,18 @@
                         cardTooltip += L["NationCard_Investors", invList].Value;
                     }
 
-                    <g class="nation-card-hud">
+                    var topChallenger = minorityInvestors.FirstOrDefault();
+                    bool showTakeoverThreat = topChallenger != null && (
+                        (ownerStake > 0 && topChallenger.TotalCost >= TakeoverThreatMinBondCost && (ownerStake - topChallenger.TotalCost) <= TakeoverThreatMaxGap)
+                        || (ownerStake == 0 && topChallenger.TotalCost > 0));
+                    PlayerBadge? challengerBadge = showTakeoverThreat && topChallenger != null && playerBadges.TryGetValue(topChallenger.Player.Id, out var resolvedChal)
+                        ? resolvedChal
+                        : null;
+
+                    <g class="nation-card-hud" style="cursor: pointer;" @onclick="() => ToggleNationDetail(ns.Nation)" @onclick:stopPropagation="true">
                         <title>@cardTooltip</title>
+                        <rect x="@Fmt(cardX)" y="@Fmt(NationCardTopY)" width="@Fmt(NationCardWidth)" height="@Fmt(NationCardHeight)" rx="6"
+                              fill="transparent" />
 
                         @if (isDimmedBySelection)
                         {
@@ -1299,25 +1466,41 @@
                                   stroke="@ctrlBadge.Color" stroke-width="3.5" style="pointer-events: none;" />
                         }
 
-                        <!-- Top-Right Minority Investor Pips (clear of centered Nation title & left TURN pawn) -->
-                        @for (int mIdx = 0; mIdx < minorityInvestors.Count; mIdx++)
+                        @if (showTakeoverThreat && topChallenger != null && challengerBadge != null)
                         {
-                            var inv = minorityInvestors[mIdx];
-                            if (playerBadges.TryGetValue(inv.Player.Id, out var invBadge))
-                            {
-                                double pipX = cardX + NationCardWidth - 11.0 - mIdx * 15.0;
-                                double pipY = NationCardTopY + 15.0;
-                                <g>
-                                    <title>@($"{inv.Player.UserName}: {inv.TotalCost}M (+{inv.TotalInterest})")</title>
-                                    <circle cx="@Fmt(pipX)" cy="@Fmt(pipY)" r="6.4"
-                                            fill="@PlayerBadgeHelper.BadgeFillColor"
-                                            stroke="@invBadge.Color" stroke-width="1.7" />
-                                    <text x="@Fmt(pipX)" y="@Fmt(pipY + 0.4)"
-                                          text-anchor="middle" dominant-baseline="central"
-                                          font-size="7.2" font-weight="900" fill="#ffffff"
-                                          font-family="'Segoe UI', Arial, sans-serif">@invBadge.Monogram[0]</text>
-                                </g>
-                            }
+                            double threatX = cardX + 6.0;
+                            double threatY = NationCardBottomPlateY - 30.0;
+                            double threatW = 185.0;
+                            double threatH = 26.0;
+                            int gap = Math.Max(0, ownerStake - topChallenger.TotalCost);
+                            bool isTied = ownerStake > 0 && gap == 0;
+                            string threatBorder = isTied ? "#fde047" : challengerBadge.Color;
+                            string threatGapText = isTied
+                                ? L["NationCard_TakeoverTied"].Value
+                                : (ownerStake > 0 ? $"(-${gap}M)" : "");
+                            <g style="pointer-events: none;">
+                                <rect x="@Fmt(threatX)" y="@Fmt(threatY)" width="@Fmt(threatW)" height="@Fmt(threatH)" rx="6"
+                                      fill="rgba(14, 18, 28, 0.94)" stroke="@threatBorder" stroke-width="@(isTied ? "2.4" : "2.0")" />
+                                <rect x="@Fmt(threatX + 4.0)" y="@Fmt(threatY + 3.5)" width="26" height="19" rx="4"
+                                      fill="@challengerBadge.Color" />
+                                <text x="@Fmt(threatX + 17.0)" y="@Fmt(threatY + 13.5)"
+                                      text-anchor="middle" dominant-baseline="central"
+                                      font-size="11.5" font-weight="900" fill="#0b1120"
+                                      font-family="'Segoe UI', Arial, sans-serif">@challengerBadge.Monogram</text>
+                                <text x="@Fmt(threatX + 36.0)" y="@Fmt(threatY + 13.5)"
+                                      dominant-baseline="central"
+                                      font-size="13.2" font-weight="800" fill="#ffffff"
+                                      font-family="'Segoe UI', Arial, sans-serif">$@(topChallenger.TotalCost)M</text>
+                                @if (!string.IsNullOrEmpty(threatGapText))
+                                {
+                                    <g>
+                                        <text x="@Fmt(threatX + threatW - 7.0)" y="@Fmt(threatY + 13.5)"
+                                              text-anchor="end" dominant-baseline="central"
+                                              font-size="12.5" font-weight="900" fill="@(isTied ? "#fde047" : "#fca5a5")"
+                                              font-family="'Segoe UI', Arial, sans-serif">@threatGapText</text>
+                                    </g>
+                                }
+                            </g>
                         }
 
                         <!-- Lower-Left Ownership Plate -->
@@ -1855,6 +2038,216 @@
 
     @@keyframes pulse-green {
         0% { fill-opacity: 0.3; }
+    }
+
+    /* Nation / Bond Inspector Popover (tap any bottom nation card) */
+    .nation-popover-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 2900;
+        background: rgba(5, 10, 20, 0.68);
+        backdrop-filter: blur(3px);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 12px;
+    }
+
+    .nation-popover-card {
+        width: min(440px, 94vw);
+        max-height: 86vh;
+        max-height: 86lvh;
+        overflow-y: auto;
+        background: #141c2b;
+        color: #f8fafc;
+        border: 1.5px solid rgba(255, 255, 255, 0.16);
+        border-top: 4px solid var(--nation-accent, #38bdf8);
+        border-radius: 12px;
+        box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65);
+        padding: 12px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+    }
+
+    .nation-popover-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+    }
+
+    .nation-popover-title-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+    }
+
+    .nation-popover-swatch {
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        border: 1.5px solid rgba(255, 255, 255, 0.7);
+        flex-shrink: 0;
+    }
+
+    .nation-popover-name {
+        margin: 0;
+        font-size: 1.05rem;
+        font-weight: 800;
+        color: #ffffff;
+    }
+
+    .nation-popover-power {
+        font-size: 0.78rem;
+        font-weight: 700;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.10);
+        color: #e2e8f0;
+    }
+
+    .nation-popover-stats {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+    }
+
+    .nation-stat-tile {
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid rgba(255, 255, 255, 0.10);
+        border-radius: 8px;
+        padding: 6px 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+    }
+
+    .nation-stat-tile-wide {
+        grid-column: 1 / -1;
+    }
+
+    .nation-stat-label {
+        font-size: 0.68rem;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: #94a3b8;
+        font-weight: 700;
+    }
+
+    .nation-stat-value {
+        font-size: 0.88rem;
+        font-weight: 800;
+    }
+
+    .nation-popover-section {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+    }
+
+    .nation-popover-section-title {
+        font-size: 0.72rem;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: #94a3b8;
+        font-weight: 700;
+    }
+
+    .nation-popover-empty {
+        font-size: 0.82rem;
+        color: #94a3b8;
+    }
+
+    .nation-bondholder-list {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+    }
+
+    .nation-bondholder-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 8px;
+        border-radius: 8px;
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .nation-bondholder-row.is-controller {
+        background: rgba(250, 204, 21, 0.10);
+        border-color: rgba(250, 204, 21, 0.35);
+    }
+
+    .nation-bondholder-left {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+    }
+
+    .nation-bondholder-identity {
+        min-width: 0;
+    }
+
+    .nation-bondholder-name-line {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+    }
+
+    .nation-bondholder-name {
+        font-size: 0.84rem;
+        font-weight: 700;
+        color: #f8fafc;
+    }
+
+    .nation-ctrl-tag {
+        font-size: 0.66rem;
+        font-weight: 800;
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: rgba(250, 204, 21, 0.22);
+        color: #fde047;
+    }
+
+    .nation-bondholder-sub {
+        font-size: 0.74rem;
+        color: #cbd5e1;
+    }
+
+    .nation-gap-note {
+        color: #fca5a5;
+        font-weight: 600;
+        margin-left: 3px;
+    }
+
+    .nation-bondholder-total {
+        font-size: 0.88rem;
+        font-weight: 800;
+        white-space: nowrap;
+        flex-shrink: 0;
+    }
+
+    .nation-avail-bonds {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+    }
+
+    .nation-avail-bond-chip {
+        font-size: 0.76rem;
+        font-weight: 700;
+        padding: 2px 7px;
+        border-radius: 6px;
+        background: rgba(56, 189, 248, 0.12);
+        border: 1px solid rgba(56, 189, 248, 0.30);
+        color: #e0f2fe;
+    }
 
 </style>
 
@@ -1923,6 +2316,56 @@
         {
             await ZoomLevelChanged.InvokeAsync(clamped);
         }
+    }
+
+    [Parameter]
+    public EventCallback OnMapRondelClicked { get; set; }
+
+    private Nation? _inspectedNation;
+
+    // Show on-card takeover-threat strip only when a rival holds at least a 4M bond (excluding 2M starter bonds)
+    // and is within 9M credit of the controller.
+    private const int TakeoverThreatMinBondCost = 4;
+    private const int TakeoverThreatMaxGap = 9;
+
+    private void ToggleNationDetail(Nation nation)
+    {
+        _inspectedNation = _inspectedNation == nation ? null : nation;
+    }
+
+    private void CloseNationDetail() => _inspectedNation = null;
+
+    private async Task HandleMapRondelClicked()
+    {
+        if (OnMapRondelClicked.HasDelegate)
+        {
+            await OnMapRondelClicked.InvokeAsync();
+        }
+    }
+
+    private static (int Bonus, int TreasuryGain, int PowerGain) ComputeNationTaxPreview(GameDetailDto curGame, NationStateDto nationState)
+    {
+        var nation = nationState.Nation;
+        int unblockedFactories = TaxationRules.CountUnblockedFactories(curGame, nation);
+        int flagCount = curGame.Territories.Count(ts => ts.Controller == nation);
+        int totalTaxRevenue = TaxationRules.ComputeRevenue(unblockedFactories, flagCount);
+
+        int unitCount = curGame.Units.Count(u => u.Nation == nation);
+        int soldiersPay = TaxationRules.ComputeSoldiersPay(unitCount);
+
+        int simulatedTreasury = nationState.Treasury + totalTaxRevenue;
+        simulatedTreasury -= Math.Min(simulatedTreasury, soldiersPay);
+
+        int bonus = curGame.VariantBonusOnlyForTaxIncreases
+            ? Math.Max(0, TaxChart.GetPowerGain(totalTaxRevenue) - TaxChart.GetPowerGain(nationState.TaxRevenue))
+            : TaxChart.GetStandardBonus(totalTaxRevenue);
+
+        int actualBonus = Math.Min(simulatedTreasury, bonus);
+        simulatedTreasury -= actualBonus;
+
+        int powerGain = TaxChart.GetPowerGain(totalTaxRevenue);
+        int expectedTreasuryGain = simulatedTreasury - nationState.Treasury;
+        return (actualBonus, expectedTreasuryGain, powerGain);
     }
 
     // Printed bottom 6 nation card bounds in the 1200x841 StaticMapBackground viewBox.

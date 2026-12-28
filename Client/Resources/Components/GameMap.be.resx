@@ -79,8 +79,24 @@
   <data name="MakeFriendly" xml:space="preserve"><value>Зрабіць мірным</value></data>
   <data name="MakeHostile" xml:space="preserve"><value>Зрабіць варожым</value></data>
 
-  <!-- Bottom nation card overlay tooltips -->
+  <!-- Bottom nation card overlay tooltips & popover -->
   <data name="NationCard_Tooltip" xml:space="preserve"><value>{0} — Казна: ${1}M | Магутнасць: {2} ({3}x) | Уладальнік: {4}</value></data>
   <data name="NationCard_Investors" xml:space="preserve"><value> | Інвестары: {0}</value></data>
   <data name="NationCard_NoOwner" xml:space="preserve"><value>Няма</value></data>
+  <data name="NationCard_TakeoverTied" xml:space="preserve"><value>РОЎНА!</value></data>
+  <data name="NationPopover_Power" xml:space="preserve"><value>Магутнасць {0} ({1}×)</value></data>
+  <data name="NationPopover_Treasury" xml:space="preserve"><value>Казна</value></data>
+  <data name="NationPopover_InterestOwed" xml:space="preserve"><value>Працэнты</value></data>
+  <data name="NationPopover_Covered" xml:space="preserve"><value>Пакрыта</value></data>
+  <data name="NationPopover_Shortfall" xml:space="preserve"><value>Не стае -${0}M</value></data>
+  <data name="NationPopover_NextTax" xml:space="preserve"><value>Наступны падатак</value></data>
+  <data name="NationPopover_TaxSummary" xml:space="preserve"><value>+{0} Маг. · {1}M Казна · +{2}M Бонус</value></data>
+  <data name="NationPopover_Bondholders" xml:space="preserve"><value>Трымальнікі аблігацый</value></data>
+  <data name="NationPopover_NoBondholders" xml:space="preserve"><value>Аблігацыі яшчэ не куплены.</value></data>
+  <data name="NationPopover_ControllerBadge" xml:space="preserve"><value>Кіруе</value></data>
+  <data name="NationPopover_NeedsCredit" xml:space="preserve"><value>Трэба +${0}M для кантролю</value></data>
+  <data name="NationPopover_AvailableBonds" xml:space="preserve"><value>Даступныя аблігацыі банка</value></data>
+  <data name="NationPopover_NoneAvailable" xml:space="preserve"><value>Усе аблігацыі куплены</value></data>
+  <data name="NationPopover_Close" xml:space="preserve"><value>Закрыць</value></data>
+  <data name="MapRondel_TapToOpen" xml:space="preserve"><value>Націсніце, каб адкрыць інтэрактыўны рандэль</value></data>
 </root>
