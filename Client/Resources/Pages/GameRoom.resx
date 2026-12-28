@@ -252,4 +252,12 @@
   <data name="MapHud_ZoomIn" xml:space="preserve"><value>Zoom in map</value></data>
   <data name="MapHud_ZoomOut" xml:space="preserve"><value>Zoom out map</value></data>
   <data name="MapHud_ZoomReset" xml:space="preserve"><value>Reset map zoom</value></data>
+
+  <!-- Mobile / Tablet Rondel overlay -->
+  <data name="Alert_OpenRondel" xml:space="preserve"><value>Rondel</value></data>
+  <data name="Alert_OpenRondelTitle" xml:space="preserve"><value>Open interactive Rondel to choose your move</value></data>
+  <data name="MobileRondel_Title" xml:space="preserve"><value>{0} — Rondel Move</value></data>
+  <data name="MobileRondel_CashHint" xml:space="preserve"><value>Your cash: ${0}M · Treasury: ${1}M</value></data>
+  <data name="MobileRondel_TapSlotHint" xml:space="preserve"><value>Tap a space to move (1–3 steps free)</value></data>
+  <data name="MobileRondel_Close" xml:space="preserve"><value>Close</value></data>
 </root>

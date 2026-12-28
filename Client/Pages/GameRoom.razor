@@ -746,11 +746,57 @@ else
         }
         else if (IsMyTurn())
         {
+            var alertNs = game.NationStates.FirstOrDefault(n => n.Nation == game.CurrentTurnNation);
+            bool alertMoved = alertNs?.HasMovedThisTurn ?? false;
+            bool alertBuilt = alertNs?.HasBuiltThisTurn ?? false;
+            bool alertNoActionsLeft = alertMoved && !isSubmitting && !game.IsInvestorTurn
+                && !(CanBuildFactory() && !alertBuilt)
+                && !(CanImport() && alertNs != null && !alertNs.HasImportedThisTurn)
+                && !CanProduce()
+                && !CanTax()
+                && !(RondelData.IsManeuverSlot(alertNs?.RondelPosition ?? -1) && game.ManeuverState?.Phase != ManeuverPhase.None);
+
             <div class="turn-alert-wrapper">
                 <div class="turn-alert-overlay" style="background: linear-gradient(135deg, rgba(231, 76, 60, 0.95) 0%, rgba(192, 57, 43, 0.95) 100%); --alert-color: rgba(231, 76, 60, 0.95);">
                     <div class="alert-content">
                         <h3><i class="bi bi-bell-fill me-2"></i>@L["Alert_YourMove"]</h3>
                         <small>@L["Alert_YouControl", Names.Nation(game.CurrentTurnNation)]</small>
+                        @if (!alertMoved && !game.IsInvestorTurn)
+                        {
+                            <button type="button"
+                                    class="btn btn-sm btn-warning text-dark fw-bold turn-alert-mobile-action"
+                                    title="@L["Alert_OpenRondelTitle"]"
+                                    @onclick="OpenMobileRondel">
+                                <i class="bi bi-compass-fill me-1"></i>@L["Alert_OpenRondel"]
+                            </button>
+                        }
+                        else if (alertMoved && CanProduce())
+                        {
+                            <button type="button"
+                                    class="btn btn-sm btn-primary fw-bold turn-alert-mobile-action"
+                                    disabled="@isSubmitting"
+                                    @onclick="ExecuteProduction">
+                                @L["ExecuteProduction"]
+                            </button>
+                        }
+                        else if (alertMoved && CanTax())
+                        {
+                            <button type="button"
+                                    class="btn btn-sm btn-warning text-dark fw-bold turn-alert-mobile-action"
+                                    disabled="@isSubmitting"
+                                    @onclick="CollectTaxation">
+                                @L["ExecuteTaxation"]
+                            </button>
+                        }
+                        else if (alertNoActionsLeft)
+                        {
+                            <button type="button"
+                                    class="btn btn-sm btn-warning text-dark fw-bold turn-alert-mobile-action btn-endturn-pulse"
+                                    disabled="@isSubmitting"
+                                    @onclick="EndTurn">
+                                @L["EndTurn"]
+                            </button>
+                        }
                     </div>
                 </div>
             </div>
@@ -802,7 +848,7 @@ else
                             </div>
                         </div>
                     }
-                              <GameMap @ref="gameMap" Game="@game" IsMyTurn="@IsMyTurn()" IsObserver="@(MyPlayer == null)" ShowToastAction="OnShowToastAction" NewUnitIds="@(_newUnitTimestamps.Keys.ToHashSet())" NewFactoryIds="@(_newFactoryTimestamps.Keys.ToHashSet())" PowerBlinkNations="@(_nationPowerChanges.Keys.ToHashSet())" TaxBlinkNations="@(_nationTaxChanges.Keys.ToHashSet())" RondelBlinkNations="@(_nationRondelChanges.Keys.ToHashSet())" TreasuryDeltas="@GetActiveTreasuryDeltas()" HighlightedPlayerId="@_highlightedPlayerId" ZoomLevel="@_mapZoomLevel" ZoomLevelChanged="@OnMapZoomChanged" VisualResetToken="@_mapVisualResetToken" />
+                              <GameMap @ref="gameMap" Game="@game" IsMyTurn="@IsMyTurn()" IsObserver="@(MyPlayer == null)" ShowToastAction="OnShowToastAction" NewUnitIds="@(_newUnitTimestamps.Keys.ToHashSet())" NewFactoryIds="@(_newFactoryTimestamps.Keys.ToHashSet())" PowerBlinkNations="@(_nationPowerChanges.Keys.ToHashSet())" TaxBlinkNations="@(_nationTaxChanges.Keys.ToHashSet())" RondelBlinkNations="@(_nationRondelChanges.Keys.ToHashSet())" TreasuryDeltas="@GetActiveTreasuryDeltas()" HighlightedPlayerId="@_highlightedPlayerId" ZoomLevel="@_mapZoomLevel" ZoomLevelChanged="@OnMapZoomChanged" OnMapRondelClicked="OpenMobileRondel" VisualResetToken="@_mapVisualResetToken" />
                               <MapHudOverlay Game="@game"
                                              PlayerCashEffects="@_playerCashEffects"
                                              HighlightedPlayerId="@_highlightedPlayerId"
@@ -1155,6 +1201,40 @@ else
                             </button>
                         </div>
                     </div>
+                </div>
+            </div>
+        }
+
+        @if (_showMobileRondelModal && game != null && game.Status == GameStatus.InProgress)
+        {
+            var modalNs = game.NationStates.FirstOrDefault(n => n.Nation == game.CurrentTurnNation);
+            bool modalLocked = modalNs?.HasMovedThisTurn ?? false;
+            <div class="mobile-rondel-backdrop" @onclick="CloseMobileRondel">
+                <div class="mobile-rondel-card" @onclick:stopPropagation="true">
+                    <div class="mobile-rondel-header">
+                        <div class="mobile-rondel-title-wrap">
+                            <h5 class="mobile-rondel-title">@L["MobileRondel_Title", Names.Nation(game.CurrentTurnNation)]</h5>
+                            @if (MyPlayer != null && modalNs != null)
+                            {
+                                <div class="mobile-rondel-sub">@L["MobileRondel_CashHint", MyPlayer.Cash, modalNs.Treasury]</div>
+                            }
+                        </div>
+                        <button type="button" class="btn-close btn-close-white btn-sm" aria-label="@L["MobileRondel_Close"]" @onclick="CloseMobileRondel"></button>
+                    </div>
+                    <div class="mobile-rondel-wheel-wrap">
+                        <Rondel
+                            NationStates="@game.NationStates"
+                            CurrentTurnNation="@game.CurrentTurnNation"
+                            IsMyTurn="@IsMyTurn()"
+                            IsLocked="@modalLocked"
+                            OnMoveSelected="@OnRondelMove"
+                            Game="@game"
+                            CurrentPlayerId="@MyPlayer?.Id" />
+                    </div>
+                    @if (IsMyTurn() && !modalLocked)
+                    {
+                        <div class="mobile-rondel-hint">@L["MobileRondel_TapSlotHint"]</div>
+                    }
                 </div>
             </div>
         }
@@ -1589,10 +1669,84 @@ else
         padding-left: 10px;
     }
 
+    .turn-alert-mobile-action {
+        display: none;
+        pointer-events: auto;
+        padding: 2px 10px;
+        font-size: 0.78rem;
+        line-height: 1.25;
+        border-radius: 999px;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+    }
+
+    .mobile-rondel-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 2800;
+        background: rgba(5, 10, 20, 0.72);
+        backdrop-filter: blur(3px);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 10px;
+    }
+
+    .mobile-rondel-card {
+        width: min(370px, 92vw);
+        max-height: 90vh;
+        max-height: 90lvh;
+        overflow-y: auto;
+        background: #141c2b;
+        color: #f8fafc;
+        border: 1.5px solid rgba(250, 204, 21, 0.45);
+        border-radius: 14px;
+        box-shadow: 0 18px 44px rgba(0, 0, 0, 0.7);
+        padding: 10px 14px 12px 14px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 6px;
+    }
+
+    .mobile-rondel-header {
+        width: 100%;
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 8px;
+    }
+
+    .mobile-rondel-title {
+        margin: 0;
+        font-size: 0.96rem;
+        font-weight: 800;
+        color: #ffffff;
+    }
+
+    .mobile-rondel-sub {
+        font-size: 0.74rem;
+        color: #fde047;
+        font-weight: 600;
+    }
+
+    .mobile-rondel-wheel-wrap {
+        width: min(310px, 82vw);
+    }
+
+    .mobile-rondel-hint {
+        font-size: 0.72rem;
+        color: #94a3b8;
+        text-align: center;
+    }
+
     /* Placed after all base board/banner rules so tablet/mobile overrides win the cascade.
        On stacked layouts (under 1400px), flex-start + auto height prevents the map from centering upward
        past padding-top and clipping the Power Track behind the alert banner. */
     @@media (max-width: 1399.98px) {
+        .turn-alert-mobile-action {
+            display: inline-flex;
+            align-items: center;
+        }
         .main-board-container {
             height: auto;
             min-height: 0;
@@ -1671,6 +1825,15 @@ else
             width: 1.25rem;
             height: 1.25rem;
             font-size: 0.72rem;
+        }
+        /* Keep the interactive Rondel modal fitting inside short landscape phone heights without scrolling. */
+        .mobile-rondel-card {
+            width: min(460px, 94vw);
+            padding: 8px 12px;
+            gap: 4px;
+        }
+        .mobile-rondel-wheel-wrap {
+            width: min(250px, 66lvh);
         }
     }
 
@@ -2110,6 +2273,17 @@ else
     private Dictionary<Nation, DateTime> _nationRondelChanges = new();
     private Guid? _highlightedPlayerId;
     private double _mapZoomLevel = 1.0;
+    private bool _showMobileRondelModal = false;
+
+    private void OpenMobileRondel()
+    {
+        if (game != null && game.Status == GameStatus.InProgress)
+        {
+            _showMobileRondelModal = true;
+        }
+    }
+
+    private void CloseMobileRondel() => _showMobileRondelModal = false;
     private Nation? _displayedTurnNation;
     private CancellationTokenSource? _nationRotationCts;
 
@@ -3267,6 +3441,8 @@ else
             }
             else
             {
+                // Close mobile Rondel overlay once the move succeeds so the player sees the board immediately.
+                _showMobileRondelModal = false;
                 // State update handled by SignalR refresh, hasMoved is server-side now
             }
         }
