@@ -21,6 +21,7 @@ from gnn_policy import (
 from gnn_attn_policy import (
     DEFAULT_ATTN_HEADS,
     GnnAttnMaskablePolicy,
+    GnnAttnV2MaskablePolicy,
 )
 
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecNormalize
@@ -82,9 +83,20 @@ GNN_INITIAL_LEARNING_RATE = 6e-5
 GNN_FINAL_LEARNING_RATE = 2e-5
 GNN_ATTN_INITIAL_LEARNING_RATE = 2.2e-5
 GNN_ATTN_FINAL_LEARNING_RATE = 8e-6
+# Normalized GNN + Attention v2 (RL-11+) bounds attention residual outputs and summary_proj with
+# LayerNorm (keeping summary_max ~3.6 and logits_max ~12.2 at 2.34M steps vs RL-10's 64.8 / 183.5),
+# but still stacks 8 residual blocks (4 GNN + 4 multi-head attention, 2.29M params) vs RL-9's 4
+# blocks (1.62M params). At RL-9's 6e-5 -> 2e-5 LR, Adam step accumulation across the 8 blocks drove
+# approx_kl to ~0.018 (~4x RL-9's 0.0046) and tripped target_kl=0.02 early stopping (0.04-0.07) on
+# epoch 3-4 by 2.3M steps. Halving LR to 3e-5 -> 1e-5 brings approx_kl back into RL-9's ~0.004-0.007
+# band while keeping all 6 PPO epochs running; GNN_ATTN_V2_TARGET_KL = 0.03 (1.5x threshold 0.045)
+# avoids aborting on isolated minibatch variance while still capping real policy divergence.
+GNN_ATTN_V2_INITIAL_LEARNING_RATE = 3e-5
+GNN_ATTN_V2_FINAL_LEARNING_RATE = 1e-5
 RESMLP_INITIAL_LEARNING_RATE = 1.5e-5
 RESMLP_FINAL_LEARNING_RATE = 5e-6
 TARGET_KL = 0.02
+GNN_ATTN_V2_TARGET_KL = 0.03
 GNN_ATTN_TARGET_KL = 0.08
 
 
@@ -92,6 +104,8 @@ def learning_rate_bounds_for_arch(arch: str) -> tuple[float, float]:
     """Return (initial_lr, final_lr) tuned for the checkpoint's network architecture."""
     if arch == "resmlp":
         return RESMLP_INITIAL_LEARNING_RATE, RESMLP_FINAL_LEARNING_RATE
+    if arch == "gnn_attn_v2":
+        return GNN_ATTN_V2_INITIAL_LEARNING_RATE, GNN_ATTN_V2_FINAL_LEARNING_RATE
     if arch == "gnn_attn":
         return GNN_ATTN_INITIAL_LEARNING_RATE, GNN_ATTN_FINAL_LEARNING_RATE
     if arch == "gnn":
@@ -105,6 +119,8 @@ def target_kl_for_arch(arch: str) -> float:
     """Return PPO target_kl tuned for the checkpoint's network architecture."""
     if arch == "gnn_attn":
         return GNN_ATTN_TARGET_KL
+    if arch == "gnn_attn_v2":
+        return GNN_ATTN_V2_TARGET_KL
     if arch in ("mlp", "resmlp", "gnn"):
         return TARGET_KL
     raise ValueError(f"Unsupported architecture: {arch!r}")
@@ -381,11 +397,12 @@ if __name__ == "__main__":
                         help="Evaluation games per run: shaping off, fixed opponents, real final score.")
     # mlp by default: the network every generation so far has been trained with. resmlp is untested on
     # this game; try it in a generation where it is the only change, so its effect can be measured.
-    parser.add_argument("--arch", choices=("mlp", "resmlp", "gnn", "gnn_attn"), default=None,
+    parser.add_argument("--arch", choices=("mlp", "resmlp", "gnn", "gnn_attn", "gnn_attn_v2"), default=None,
                         help="Network for a NEW model (default mlp): mlp = the [1024, 1024] MLP RL-2..RL-6/RL-8 use; "
                              "resmlp = Linear + 2 residual blocks (residual_policy.py); "
                              "gnn = relational 62-territory map GNN + nation encoder (gnn_policy.py); "
-                             "gnn_attn = map GNN + Territory<->Nation & Nation<->Nation attention (gnn_attn_policy.py). "
+                             "gnn_attn = legacy RL-10 GNN + attention (gnn_attn_policy.py); "
+                             "gnn_attn_v2 = normalized, weight-shared GNN + attention for RL-11+ (gnn_attn_policy.py). "
                              "A resumed model keeps the network it was created with.")
     parser.add_argument("--six-players-only", action="store_true",
                         help="Train on six-player games only (default: 3-6 players, six most often).")
@@ -643,6 +660,15 @@ if __name__ == "__main__":
         if arch == "resmlp":
             policy_class = ResidualMaskablePolicy
             policy_kwargs = dict(width=DEFAULT_WIDTH, blocks=DEFAULT_BLOCKS)
+        elif arch == "gnn_attn_v2":
+            policy_class = GnnAttnV2MaskablePolicy
+            policy_kwargs = dict(
+                node_dim=DEFAULT_NODE_DIM,
+                nation_dim=DEFAULT_NATION_DIM,
+                global_dim=DEFAULT_GLOBAL_DIM,
+                gnn_layers=DEFAULT_GNN_LAYERS,
+                attn_heads=DEFAULT_ATTN_HEADS,
+            )
         elif arch == "gnn_attn":
             policy_class = GnnAttnMaskablePolicy
             policy_kwargs = dict(

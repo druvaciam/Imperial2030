@@ -62,6 +62,7 @@ class MultiHeadCrossAttentionBlock(nn.Module):
         kv_dim: int,
         num_heads: int = DEFAULT_ATTN_HEADS,
         residual_gate_init: float = DEFAULT_RESIDUAL_GATE_INIT,
+        norm_output: bool = False,
     ):
         super().__init__()
         if q_dim % num_heads != 0:
@@ -71,6 +72,7 @@ class MultiHeadCrossAttentionBlock(nn.Module):
         self.num_heads = num_heads
         self.head_dim = q_dim // num_heads
         self.scale = 1.0 / math.sqrt(self.head_dim)
+        self.norm_output = norm_output
 
         self.norm_q = nn.LayerNorm(q_dim)
         self.norm_kv = nn.LayerNorm(kv_dim)
@@ -78,6 +80,14 @@ class MultiHeadCrossAttentionBlock(nn.Module):
         self.k_proj = nn.Linear(kv_dim, q_dim)
         self.v_proj = nn.Linear(kv_dim, q_dim)
         self.out_proj = nn.Linear(q_dim, q_dim)
+        if norm_output:
+            # Mirrors RelationalGnnLayer (gnn_policy.py): normalize and activate the projected update
+            # before scaling by the residual gate so stacked attention blocks stay bounded for PPO.
+            self.out_norm = nn.LayerNorm(q_dim)
+            self.act = nn.SiLU()
+        else:
+            self.out_norm = None
+            self.act = None
         self.gate = nn.Parameter(torch.full((q_dim,), residual_gate_init))
 
     def forward(self, x_q: torch.Tensor, x_kv: torch.Tensor) -> torch.Tensor:
@@ -92,7 +102,10 @@ class MultiHeadCrossAttentionBlock(nn.Module):
         scores = torch.matmul(q, k.transpose(-2, -1)) * self.scale
         attn = torch.softmax(scores, dim=-1)
         ctx = torch.matmul(attn, v).transpose(1, 2).flatten(-2)
-        return x_q + self.gate * self.out_proj(ctx)
+        delta = self.out_proj(ctx)
+        if self.out_norm is not None and self.act is not None:
+            delta = self.act(self.out_norm(delta))
+        return x_q + self.gate * delta
 
 
 class GnnAttnTower(GnnTower):
@@ -300,3 +313,182 @@ class GnnAttnMaskablePolicy(MaskableActorCriticPolicy):
             attn_heads=self.attn_heads,
         )
         return data
+
+
+class GnnAttnV2Tower(GnnTower):
+    """Normalized, weight-shared GNN + Cross-Nation Attention tower (--arch gnn_attn_v2, RL-11+).
+
+    Fixes two activation/generalization issues measured on RL-10 (GnnAttnTower):
+    1. Every attention block applies LayerNorm + SiLU to its projected residual update (matching
+       RelationalGnnLayer), preventing stacked residual growth across the 4 attention blocks.
+    2. summary_proj uses permutation-invariant nation pooling (mean_n + max_n + acting_n = 3*nation_dim)
+       with input and output LayerNorm instead of unnormalized fixed-slot n_flat (6*nation_dim),
+       keeping cross-nation weight sharing intact and bounding summary/logit scales for PPO.
+    """
+
+    def __init__(
+        self,
+        features_dim: int,
+        node_dim: int = DEFAULT_NODE_DIM,
+        nation_dim: int = DEFAULT_NATION_DIM,
+        global_dim: int = DEFAULT_GLOBAL_DIM,
+        gnn_layers: int = DEFAULT_GNN_LAYERS,
+        attn_heads: int = DEFAULT_ATTN_HEADS,
+        pack_all: bool = False,
+    ):
+        if gnn_layers < 1:
+            raise ValueError(f"GnnAttnV2Tower requires gnn_layers >= 1, got {gnn_layers}")
+        super().__init__(
+            features_dim,
+            node_dim=node_dim,
+            nation_dim=nation_dim,
+            global_dim=global_dim,
+            gnn_layers=gnn_layers,
+            pack_all=pack_all,
+        )
+        self.attn_heads = attn_heads
+
+        # Normalized cross-attention and nation self-attention blocks (pre-norm + post-norm + gate = 0.1).
+        self.terr_to_nat_mid = MultiHeadCrossAttentionBlock(node_dim, nation_dim, num_heads=attn_heads, norm_output=True)
+        self.nat_to_terr = MultiHeadCrossAttentionBlock(nation_dim, node_dim, num_heads=attn_heads, norm_output=True)
+        self.nat_self_attn = MultiHeadCrossAttentionBlock(nation_dim, nation_dim, num_heads=attn_heads, norm_output=True)
+        self.terr_to_nat_post = MultiHeadCrossAttentionBlock(node_dim, nation_dim, num_heads=attn_heads, norm_output=True)
+
+        # Weight-shared, LayerNorm-bounded summary:
+        # g (global_dim) + mean_h/max_h/sel_h/focus_h (4 * node_dim) + mean_n/max_n/acting_n (3 * nation_dim).
+        summary_in_dim = global_dim + 4 * node_dim + 3 * nation_dim
+        self.summary_proj = nn.Sequential(
+            nn.LayerNorm(summary_in_dim),
+            nn.Linear(summary_in_dim, global_dim),
+            nn.LayerNorm(global_dim),
+            nn.SiLU(),
+        )
+
+    def forward(self, obs: torch.Tensor) -> torch.Tensor:
+        x_terr, x_nat, x_glob, sel_terr, focus_terr = self._unpack_observation(obs)
+        current_turn_nation = obs[:, CURRENT_TURN_NATION_START:CURRENT_TURN_NATION_END]  # [B, 6]
+
+        h = self.terr_in(x_terr)    # [B, 62, node_dim]
+        n = self.nat_in(x_nat)      # [B, 6, nation_dim]
+        g = self.glob_in(x_glob)    # [B, global_dim]
+
+        h = self.layers[0](h, g, self.a_land, self.a_sea, self.a_coast, self.a_rail)
+        h = self.terr_to_nat_mid(h, n)
+        for layer in self.layers[1:]:
+            h = layer(h, g, self.a_land, self.a_sea, self.a_coast, self.a_rail)
+
+        home_pool = h[:, :NUM_HOME, :].reshape(-1, NUM_NATIONS, HOME_PER_NATION, self.node_dim).mean(dim=2)
+        g_nat = g.unsqueeze(1).expand(-1, NUM_NATIONS, -1)
+        n = n + self.nat_gate * self.nat_fuse(torch.cat([n, home_pool, g_nat], dim=-1))
+        n = self.nat_to_terr(n, h)
+        n = self.nat_self_attn(n, n)
+
+        h = self.terr_to_nat_post(h, n)
+
+        sel_h = torch.matmul(sel_terr.unsqueeze(1), h).squeeze(1)                   # [B, node_dim]
+        focus_h = torch.matmul(focus_terr.unsqueeze(1), h).squeeze(1)               # [B, node_dim]
+        acting_n = torch.matmul(current_turn_nation.unsqueeze(1), n).squeeze(1)     # [B, nation_dim]
+        mean_h = h.mean(dim=1)                                                      # [B, node_dim]
+        max_h = h.amax(dim=1)                                                       # [B, node_dim]
+        mean_n = n.mean(dim=1)                                                      # [B, nation_dim]
+        max_n = n.amax(dim=1)                                                       # [B, nation_dim]
+
+        summary = self.summary_proj(
+            torch.cat([g, mean_h, max_h, sel_h, focus_h, mean_n, max_n, acting_n], dim=-1)
+        )  # [B, global_dim]
+
+        if not self.pack_all:
+            return summary
+
+        return torch.cat(
+            [
+                h.reshape(-1, NUM_TERRITORIES * self.node_dim),
+                n.reshape(-1, NUM_NATIONS * self.nation_dim),
+                summary,
+            ],
+            dim=-1,
+        )
+
+
+class GnnAttnV2ActorCritic(nn.Module):
+    """Drop-in for SB3's MlpExtractor: separate actor and critic GnnAttnV2Tower instances."""
+
+    def __init__(
+        self,
+        features_dim: int,
+        node_dim: int = DEFAULT_NODE_DIM,
+        nation_dim: int = DEFAULT_NATION_DIM,
+        global_dim: int = DEFAULT_GLOBAL_DIM,
+        gnn_layers: int = DEFAULT_GNN_LAYERS,
+        attn_heads: int = DEFAULT_ATTN_HEADS,
+    ):
+        super().__init__()
+        self.node_dim = node_dim
+        self.nation_dim = nation_dim
+        self.global_dim = global_dim
+        self.gnn_layers = gnn_layers
+        self.attn_heads = attn_heads
+
+        self.policy_net = GnnAttnV2Tower(
+            features_dim,
+            node_dim=node_dim,
+            nation_dim=nation_dim,
+            global_dim=global_dim,
+            gnn_layers=gnn_layers,
+            attn_heads=attn_heads,
+            pack_all=True,
+        )
+        self.value_net = GnnAttnV2Tower(
+            features_dim,
+            node_dim=node_dim,
+            nation_dim=nation_dim,
+            global_dim=global_dim,
+            gnn_layers=gnn_layers,
+            attn_heads=attn_heads,
+            pack_all=False,
+        )
+        self.latent_dim_pi = NUM_TERRITORIES * node_dim + NUM_NATIONS * nation_dim + global_dim
+        self.latent_dim_vf = global_dim
+
+    def forward(self, features: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        return self.policy_net(features), self.value_net(features)
+
+    def forward_actor(self, features: torch.Tensor) -> torch.Tensor:
+        return self.policy_net(features)
+
+    def forward_critic(self, features: torch.Tensor) -> torch.Tensor:
+        return self.value_net(features)
+
+
+class GnnAttnV2MaskablePolicy(GnnAttnMaskablePolicy):
+    """Normalized GNN + Cross-Nation Attention policy (--arch gnn_attn_v2, RL-11+)."""
+
+    def __init__(
+        self,
+        *args,
+        node_dim: int = DEFAULT_NODE_DIM,
+        nation_dim: int = DEFAULT_NATION_DIM,
+        global_dim: int = DEFAULT_GLOBAL_DIM,
+        gnn_layers: int = DEFAULT_GNN_LAYERS,
+        attn_heads: int = DEFAULT_ATTN_HEADS,
+        **kwargs,
+    ):
+        super().__init__(
+            *args,
+            node_dim=node_dim,
+            nation_dim=nation_dim,
+            global_dim=global_dim,
+            gnn_layers=gnn_layers,
+            attn_heads=attn_heads,
+            **kwargs,
+        )
+
+    def _build_mlp_extractor(self) -> None:
+        self.mlp_extractor = GnnAttnV2ActorCritic(
+            self.features_dim,
+            node_dim=self.node_dim,
+            nation_dim=self.nation_dim,
+            global_dim=self.global_dim,
+            gnn_layers=self.gnn_layers,
+            attn_heads=self.attn_heads,
+        )
