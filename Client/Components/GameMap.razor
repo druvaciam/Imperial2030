@@ -284,7 +284,11 @@
             string nationAccent = GetNationColor(inspectedNs.Nation);
 
             <div class="nation-popover-backdrop" @onclick="CloseNationDetail">
-                <div class="nation-popover-card" style="--nation-accent: @nationAccent;" @onclick:stopPropagation="true">
+                <div class="nation-popover-card"
+                     style="--nation-accent: @nationAccent;"
+                     @onclick:stopPropagation="true"
+                     @ontouchstart="OnNationPopoverTouchStart"
+                     @ontouchend="OnNationPopoverTouchEnd">
                     <div class="nation-popover-header">
                         <div class="nation-popover-title-row">
                             <span class="nation-popover-swatch" style="background: @nationAccent;"></span>
@@ -374,6 +378,27 @@
                                 }
                             </div>
                         }
+                    </div>
+
+                    <div class="nation-popover-nav">
+                        <button type="button" class="nation-nav-btn" aria-label="@L["NationPopover_Prev"]" title="@L["NationPopover_Prev"]" @onclick="() => StepInspectedNation(-1)">
+                            <i class="bi bi-chevron-left" aria-hidden="true"></i>
+                        </button>
+                        <div class="nation-nav-dots">
+                            @foreach (var navNs in (Game.NationStates ?? new List<NationStateDto>()).OrderBy(n => (int)n.Nation))
+                            {
+                                bool isCurrent = navNs.Nation == inspectedNs.Nation;
+                                <button type="button"
+                                        class="nation-nav-dot @(isCurrent ? "is-active" : "")"
+                                        style="--dot-color: @GetNationColor(navNs.Nation);"
+                                        title="@Names.Nation(navNs.Nation)"
+                                        aria-label="@Names.Nation(navNs.Nation)"
+                                        @onclick="() => _inspectedNation = navNs.Nation"></button>
+                            }
+                        </div>
+                        <button type="button" class="nation-nav-btn" aria-label="@L["NationPopover_Next"]" title="@L["NationPopover_Next"]" @onclick="() => StepInspectedNation(1)">
+                            <i class="bi bi-chevron-right" aria-hidden="true"></i>
+                        </button>
                     </div>
                 </div>
             </div>
@@ -2141,6 +2166,7 @@
         max-height: 86vh;
         max-height: 86lvh;
         overflow-y: auto;
+        touch-action: pan-y;
         background: #141c2b;
         color: #f8fafc;
         border: 1.5px solid rgba(255, 255, 255, 0.16);
@@ -2151,6 +2177,60 @@
         display: flex;
         flex-direction: column;
         gap: 10px;
+    }
+
+    .nation-popover-nav {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding-top: 6px;
+        border-top: 1px solid rgba(255, 255, 255, 0.10);
+    }
+
+    .nation-nav-btn {
+        background: rgba(255, 255, 255, 0.08);
+        color: #e2e8f0;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        border-radius: 999px;
+        width: 30px;
+        height: 26px;
+        padding: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+    }
+
+    .nation-nav-btn:hover {
+        background: rgba(255, 255, 255, 0.18);
+        color: #ffffff;
+    }
+
+    .nation-nav-dots {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+    }
+
+    .nation-nav-dot {
+        width: 11px;
+        height: 11px;
+        padding: 0;
+        border-radius: 50%;
+        border: 1.5px solid rgba(255, 255, 255, 0.45);
+        background: var(--dot-color, #94a3b8);
+        opacity: 0.45;
+        cursor: pointer;
+        transition: transform 0.15s ease, opacity 0.15s ease;
+    }
+
+    .nation-nav-dot.is-active {
+        opacity: 1;
+        transform: scale(1.28);
+        border-color: #ffffff;
+        box-shadow: 0 0 6px var(--dot-color, #ffffff);
     }
 
     .nation-popover-header {
@@ -2405,6 +2485,13 @@
     public EventCallback OnMapRondelClicked { get; set; }
 
     private Nation? _inspectedNation;
+    private double? _popoverTouchStartX;
+    private double? _popoverTouchStartY;
+
+    // Horizontal swipe threshold (px) and horizontal-to-vertical ratio so vertical scrolling inside
+    // the nation popover does not accidentally switch nations.
+    private const double NationPopoverSwipeThresholdPx = 45.0;
+    private const double NationPopoverSwipeAxisRatio = 1.2;
 
     // Show on-card takeover-threat strip only when a rival holds at least a 4M bond (excluding 2M starter bonds)
     // and is within 9M credit of the controller.
@@ -2417,6 +2504,52 @@
     }
 
     private void CloseNationDetail() => _inspectedNation = null;
+
+    private void StepInspectedNation(int delta)
+    {
+        if (!_inspectedNation.HasValue || Game?.NationStates == null || Game.NationStates.Count == 0)
+            return;
+
+        var ordered = Game.NationStates.OrderBy(n => (int)n.Nation).Select(n => n.Nation).ToList();
+        int idx = ordered.IndexOf(_inspectedNation.Value);
+        if (idx < 0) return;
+
+        int nextIdx = (idx + delta % ordered.Count + ordered.Count) % ordered.Count;
+        _inspectedNation = ordered[nextIdx];
+    }
+
+    private void OnNationPopoverTouchStart(TouchEventArgs e)
+    {
+        if (e.Touches == null || e.Touches.Length != 1)
+        {
+            _popoverTouchStartX = null;
+            _popoverTouchStartY = null;
+            return;
+        }
+        _popoverTouchStartX = e.Touches[0].ClientX;
+        _popoverTouchStartY = e.Touches[0].ClientY;
+    }
+
+    private void OnNationPopoverTouchEnd(TouchEventArgs e)
+    {
+        if (!_popoverTouchStartX.HasValue || !_popoverTouchStartY.HasValue || e.ChangedTouches == null || e.ChangedTouches.Length == 0)
+        {
+            _popoverTouchStartX = null;
+            _popoverTouchStartY = null;
+            return;
+        }
+
+        double dx = e.ChangedTouches[0].ClientX - _popoverTouchStartX.Value;
+        double dy = e.ChangedTouches[0].ClientY - _popoverTouchStartY.Value;
+        _popoverTouchStartX = null;
+        _popoverTouchStartY = null;
+
+        if (Math.Abs(dx) >= NationPopoverSwipeThresholdPx && Math.Abs(dx) > Math.Abs(dy) * NationPopoverSwipeAxisRatio)
+        {
+            // Swipe left -> next nation; swipe right -> previous nation.
+            StepInspectedNation(dx < 0 ? 1 : -1);
+        }
+    }
 
     private async Task HandleMapRondelClicked()
     {

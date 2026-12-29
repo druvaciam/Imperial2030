@@ -99,5 +99,7 @@
   <data name="NationPopover_AvailableBonds" xml:space="preserve"><value>Даступныя аблігацыі банка</value></data>
   <data name="NationPopover_NoneAvailable" xml:space="preserve"><value>Усе аблігацыі куплены</value></data>
   <data name="NationPopover_Close" xml:space="preserve"><value>Закрыць</value></data>
+  <data name="NationPopover_Prev" xml:space="preserve"><value>Папярэдняя нацыя</value></data>
+  <data name="NationPopover_Next" xml:space="preserve"><value>Наступная нацыя</value></data>
   <data name="MapRondel_TapToOpen" xml:space="preserve"><value>Націсніце, каб адкрыць інтэрактыўны рандэль</value></data>
 </root>

@@ -24,6 +24,7 @@ builder.Services.AddScoped<CustomAuthenticationStateProvider>(provider => (Custo
 builder.Services.AddScoped<AuthService>();
 builder.Services.AddScoped<ManeuverService>();
 builder.Services.AddScoped<MapService>();
+builder.Services.AddScoped<VoiceNarrationService>();
 
 // ResourcesPath is required: without it IStringLocalizer<GameRoom> would look for
 // Client/Pages/GameRoom.resx instead of Client/Resources/Pages/GameRoom.resx.
