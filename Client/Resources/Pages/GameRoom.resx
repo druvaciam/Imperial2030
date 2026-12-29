@@ -263,6 +263,11 @@
   <data name="Alert_OpenInvestor" xml:space="preserve"><value>Invest</value></data>
   <data name="Alert_OpenInvestorTitle" xml:space="preserve"><value>Open Investor panel to buy a bond or pass</value></data>
   <data name="MobileInvestor_Close" xml:space="preserve"><value>Close</value></data>
+  <data name="Alert_BattleDefenderSub" xml:space="preserve"><value>{0}: {1} entered peacefully — respond as {2}</value></data>
+  <data name="Alert_BattleWaitingSub" xml:space="preserve"><value>{0}: Waiting for {1}...</value></data>
+  <data name="Alert_SwissResponderInterestSub" xml:space="preserve"><value>{0} skipping Investor (your interest: ${1}M)</value></data>
+  <data name="Alert_SwissResponderNoInterestSub" xml:space="preserve"><value>{0} skipping Investor (no interest for you)</value></data>
+  <data name="Alert_SwissWaitingSub" xml:space="preserve"><value>{0} skipping Investor — waiting for {1}...</value></data>
 
   <!-- Voice narration controls -->
   <data name="Voice_ToggleLabel" xml:space="preserve"><value>Voice</value></data>
