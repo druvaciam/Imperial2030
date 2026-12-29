@@ -15,6 +15,8 @@ from gnn_attn_policy import (
     DEFAULT_ATTN_HEADS,
     GnnAttnMaskablePolicy,
     GnnAttnTower,
+    GnnAttnV2MaskablePolicy,
+    GnnAttnV2Tower,
     MultiHeadCrossAttentionBlock,
 )
 from gnn_policy import (
@@ -45,6 +47,11 @@ from train import (
     GNN_ATTN_FINAL_LEARNING_RATE,
     GNN_ATTN_INITIAL_LEARNING_RATE,
     GNN_ATTN_TARGET_KL,
+    GNN_ATTN_V2_FINAL_LEARNING_RATE,
+    GNN_ATTN_V2_INITIAL_LEARNING_RATE,
+    GNN_ATTN_V2_TARGET_KL,
+    GNN_FINAL_LEARNING_RATE,
+    GNN_INITIAL_LEARNING_RATE,
     MLP_INITIAL_LEARNING_RATE,
     TARGET_KL,
     learning_rate_bounds_for_arch,
@@ -364,6 +371,138 @@ class GnnAttnPolicyTests(unittest.TestCase):
                     self.assertTrue(
                         np.allclose(pt_out, ort_out, atol=1e-4),
                         msg=f"ONNX Runtime parity failed for batch_size={batch_size}",
+                    )
+
+
+class GnnAttnV2PolicyTests(unittest.TestCase):
+    def test_v2_forward_shapes_bounds_and_parameter_budget(self):
+        actor = GnnAttnV2Tower(DEFAULT_STATE_SIZE, pack_all=True)
+        critic = GnnAttnV2Tower(DEFAULT_STATE_SIZE, pack_all=False)
+        obs = torch.randn((4, DEFAULT_STATE_SIZE), dtype=torch.float32) * 2.0
+
+        latent_pi = actor(obs)
+        latent_vf = critic(obs)
+        self.assertEqual((4, 62 * DEFAULT_NODE_DIM + 6 * DEFAULT_NATION_DIM + DEFAULT_GLOBAL_DIM), tuple(latent_pi.shape))
+        self.assertEqual((4, DEFAULT_GLOBAL_DIM), tuple(latent_vf.shape))
+        self.assertTrue(torch.isfinite(latent_pi).all())
+        self.assertTrue(torch.isfinite(latent_vf).all())
+
+        # Bounded summary_proj (LayerNorm -> Linear -> LayerNorm -> SiLU) keeps summary activations tight.
+        summary = latent_pi[:, -DEFAULT_GLOBAL_DIM:]
+        self.assertLess(float(summary.abs().max()), 10.0)
+
+        # Removing fixed-slot n_flat reduces actor weights below RL-10's 1.33M while keeping full attention.
+        actor_params = sum(p.numel() for p in actor.parameters())
+        self.assertGreater(actor_params, 900_000)
+        self.assertLess(actor_params, 1_300_000)
+
+    def test_v2_gradients_flow_through_all_attention_blocks_and_output_norms(self):
+        env = _NoServerEnv()
+        model = MaskablePPO(
+            GnnAttnV2MaskablePolicy,
+            env,
+            n_steps=16,
+            batch_size=8,
+            device="cpu",
+            policy_kwargs=dict(
+                node_dim=DEFAULT_NODE_DIM,
+                nation_dim=DEFAULT_NATION_DIM,
+                global_dim=DEFAULT_GLOBAL_DIM,
+                gnn_layers=DEFAULT_GNN_LAYERS,
+                attn_heads=DEFAULT_ATTN_HEADS,
+            ),
+        )
+        obs = torch.randn((8, DEFAULT_STATE_SIZE), dtype=torch.float32)
+        masks = np.ones((8, DEFAULT_ACTION_SIZE), dtype=bool)
+        actions = torch.zeros((8,), dtype=torch.long)
+
+        values, log_prob, entropy = model.policy.evaluate_actions(obs, actions, action_masks=masks)
+        loss = -log_prob.mean() + 0.5 * values.pow(2).mean() - 0.01 * entropy.mean()
+        model.policy.optimizer.zero_grad()
+        loss.backward()
+
+        for tower_name, tower in (("policy_net", model.policy.mlp_extractor.policy_net), ("value_net", model.policy.mlp_extractor.value_net)):
+            for blk_name in ("terr_to_nat_mid", "nat_to_terr", "nat_self_attn", "terr_to_nat_post"):
+                blk = getattr(tower, blk_name)
+                self.assertIsNotNone(blk.out_norm, f"{tower_name}.{blk_name} must have out_norm")
+                self.assertIsNotNone(blk.out_norm.weight.grad, f"missing grad on {tower_name}.{blk_name}.out_norm")
+                self.assertGreater(float(blk.gate.grad.abs().sum()), 0.0)
+
+    def test_v2_checkpoint_metadata_schedule_and_onnx_export(self):
+        self.assertEqual(
+            (3e-5, 1e-5),
+            learning_rate_bounds_for_arch("gnn_attn_v2"),
+        )
+        self.assertEqual(
+            (GNN_ATTN_V2_INITIAL_LEARNING_RATE, GNN_ATTN_V2_FINAL_LEARNING_RATE),
+            learning_rate_bounds_for_arch("gnn_attn_v2"),
+        )
+        self.assertEqual(GNN_ATTN_V2_TARGET_KL, target_kl_for_arch("gnn_attn_v2"))
+        self.assertEqual(0.03, target_kl_for_arch("gnn_attn_v2"))
+        # Legacy RL-10 gnn_attn schedule stays unchanged.
+        self.assertEqual(
+            (GNN_ATTN_INITIAL_LEARNING_RATE, GNN_ATTN_FINAL_LEARNING_RATE),
+            learning_rate_bounds_for_arch("gnn_attn"),
+        )
+        self.assertEqual(GNN_ATTN_TARGET_KL, target_kl_for_arch("gnn_attn"))
+
+        env = _NoServerEnv()
+        model = MaskablePPO(
+            GnnAttnV2MaskablePolicy,
+            env,
+            n_steps=16,
+            batch_size=8,
+            device="cpu",
+            policy_kwargs=dict(
+                node_dim=DEFAULT_NODE_DIM,
+                nation_dim=DEFAULT_NATION_DIM,
+                global_dim=DEFAULT_GLOBAL_DIM,
+                gnn_layers=DEFAULT_GNN_LAYERS,
+                attn_heads=DEFAULT_ATTN_HEADS,
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            ckpt = os.path.join(tmp, "RL-11_best.zip")
+            model.save(ckpt)
+
+            meta = read_checkpoint_schedule_metadata(ckpt)
+            self.assertEqual("gnn_attn_v2", meta.arch)
+
+            reloaded = MaskablePPO.load(ckpt, env=env, device="cpu")
+            self.assertIsInstance(reloaded.policy, GnnAttnV2MaskablePolicy)
+
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "export_onnx.py")
+            proc = subprocess.run(
+                [sys.executable, script, "--bot-type", "RL-11"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(0, proc.returncode, msg=f"export_onnx failed:\n{proc.stdout}\n{proc.stderr}")
+
+            onnx_path = os.path.join(tmp, "RL-11.onnx")
+            loaded_onnx = onnx.load(onnx_path)
+            onnx.checker.check_model(loaded_onnx)
+            try:
+                import onnxruntime as ort
+            except ImportError:
+                ort = None
+            if ort is not None:
+                sess = ort.InferenceSession(onnx_path, providers=["CPUExecutionProvider"])
+                model.policy.eval()
+                for batch_size in (1, 3):
+                    sample = torch.randn((batch_size, DEFAULT_STATE_SIZE), dtype=torch.float32)
+                    with torch.no_grad():
+                        pt_out = model.policy.action_net(
+                            model.policy.mlp_extractor.forward_actor(
+                                model.policy.extract_features(sample.to(model.device))
+                            )
+                        ).cpu().numpy()
+                    ort_out = sess.run(None, {"input": sample.numpy()})[0]
+                    self.assertTrue(
+                        np.allclose(pt_out, ort_out, atol=1e-4),
+                        msg=f"ONNX Runtime parity failed for gnn_attn_v2 batch_size={batch_size}",
                     )
 
 
