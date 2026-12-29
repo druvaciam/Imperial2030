@@ -68,26 +68,9 @@ else
                         @(game.AllowSeatTakeover ? L["TopBar_SeatsOpen", botSeatCount] : L["TopBar_OpenSeats"])
                     </button>
                 }
-                @if (VoiceNarration.IsSupported && game.Status != GameStatus.Lobby)
+                @if (game.Status != GameStatus.Lobby)
                 {
-                    <div class="btn-group ms-md-1 shadow-sm" role="group" style="height: 28px;">
-                        <button type="button"
-                                class="btn btn-sm @(VoiceNarration.Settings.Enabled ? "btn-success" : "btn-outline-light") px-2 py-0 d-inline-flex align-items-center gap-1 fw-bold"
-                                style="height: 28px;"
-                                @onclick="ToggleVoiceEnabledAsync"
-                                title="@(VoiceNarration.Settings.Enabled ? L["Voice_ToggleOnTitle"].Value : L["Voice_ToggleOffTitle"].Value)">
-                            <i class="bi @(VoiceNarration.Settings.Enabled ? "bi-volume-up-fill" : "bi-volume-mute-fill")"></i>
-                            <span class="d-none d-sm-inline">@L["Voice_ToggleLabel"]</span>
-                        </button>
-                        <button type="button"
-                                class="btn btn-sm @(VoiceNarration.Settings.Enabled ? "btn-success" : "btn-outline-light") px-1 py-0 d-inline-flex align-items-center"
-                                style="height: 28px; border-left: 1px solid rgba(255,255,255,0.22);"
-                                @onclick="OpenVoiceSettingsModalAsync"
-                                title="@L["Voice_SettingsTitle"]"
-                                aria-label="@L["Voice_SettingsTitle"]">
-                            <i class="bi bi-sliders2" style="font-size: 0.78rem;"></i>
-                        </button>
-                    </div>
+                    <VoiceNarrationButton OnOpenSettings="@(() => _voiceSettingsModal?.OpenAsync() ?? Task.CompletedTask)" />
                 }
             </SectionContent>
 
@@ -1436,123 +1419,7 @@ else
             </div>
         }
 
-        @if (_showVoiceSettingsModal)
-        {
-            <div class="mobile-investor-backdrop" @onclick="CloseVoiceSettingsModal">
-                <div class="voice-settings-card" @onclick:stopPropagation="true">
-                    <div class="mobile-investor-header">
-                        <h5 class="mobile-investor-title"><i class="bi bi-volume-up-fill me-2 text-success"></i>@L["Voice_SettingsTitle"]</h5>
-                        <button type="button" class="btn-close btn-close-white btn-sm" aria-label="@Shared["Common_Close"]" @onclick="CloseVoiceSettingsModal"></button>
-                    </div>
-
-                    <div class="form-check form-switch">
-                        <input class="form-check-input" type="checkbox" id="voiceEnabledSwitch"
-                               checked="@VoiceNarration.Settings.Enabled"
-                               @onchange="OnVoiceEnabledChangedAsync" />
-                        <label class="form-check-label fw-semibold text-white" for="voiceEnabledSwitch">@L["Voice_EnableLabel"]</label>
-                    </div>
-
-                    <div>
-                        <div class="small text-white-50 fw-semibold mb-1">@L["Voice_EngineLabel"]</div>
-                        <div class="d-grid gap-2">
-                            <button type="button"
-                                    class="btn btn-sm text-start @(VoiceNarration.Settings.Engine == Imperial2030.Client.Services.VoiceNarrationService.BrowserEngine ? "btn-primary fw-bold" : "btn-outline-secondary text-white")"
-                                    @onclick="@(() => VoiceNarration.SetEngineAsync(Imperial2030.Client.Services.VoiceNarrationService.BrowserEngine))">
-                                <i class="bi bi-lightning-charge-fill me-1"></i>@L["Voice_EngineBrowser"]
-                            </button>
-                            <button type="button"
-                                    class="btn btn-sm text-start @(VoiceNarration.Settings.Engine == Imperial2030.Client.Services.VoiceNarrationService.KokoroEngine ? "btn-primary fw-bold" : "btn-outline-secondary text-white")"
-                                    @onclick="@(() => VoiceNarration.SetEngineAsync(Imperial2030.Client.Services.VoiceNarrationService.KokoroEngine))">
-                                <i class="bi bi-stars me-1"></i>@L["Voice_EngineKokoro", VoiceNarration.KokoroEstimatedMb]
-                            </button>
-                        </div>
-
-                        @if (VoiceNarration.Settings.Engine == Imperial2030.Client.Services.VoiceNarrationService.KokoroEngine)
-                        {
-                            @if (VoiceNarration.KokoroStatus.State == "loading")
-                            {
-                                <div class="small text-info mt-2">
-                                    <span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>
-                                    @if (VoiceNarration.KokoroStatus.TotalMb > 0)
-                                    {
-                                        @L["Voice_KokoroLoadingMb",
-                                            VoiceNarration.KokoroStatus.LoadedMb.ToString("0.#", CultureInfo.InvariantCulture),
-                                            VoiceNarration.KokoroStatus.TotalMb.ToString("0.#", CultureInfo.InvariantCulture),
-                                            VoiceNarration.KokoroStatus.Percent]
-                                    }
-                                    else
-                                    {
-                                        @L["Voice_KokoroLoading", VoiceNarration.KokoroStatus.Percent]
-                                    }
-                                </div>
-                            }
-                            else if (VoiceNarration.KokoroStatus.State == "ready")
-                            {
-                                <div class="small text-success mt-2">
-                                    <i class="bi bi-check-circle-fill me-1"></i>@L["Voice_KokoroReady", VoiceNarration.KokoroStatus.Device.ToUpperInvariant()]
-                                </div>
-                            }
-                            else if (VoiceNarration.KokoroStatus.State == "error")
-                            {
-                                <div class="small text-warning mt-2">
-                                    <i class="bi bi-exclamation-triangle-fill me-1"></i>@L["Voice_KokoroError", VoiceNarration.KokoroStatus.Error]
-                                </div>
-                            }
-                        }
-                    </div>
-
-                    <div>
-                        <label class="form-label small text-white-50 fw-semibold mb-1" for="voiceSelect">@L["Voice_VoiceLabel"]</label>
-                        @if (VoiceNarration.Settings.Engine == Imperial2030.Client.Services.VoiceNarrationService.KokoroEngine)
-                        {
-                            <select id="voiceSelect" class="form-select form-select-sm bg-dark text-white border-secondary"
-                                    value="@VoiceNarration.Settings.KokoroVoice"
-                                    @onchange="@(e => VoiceNarration.SetKokoroVoiceAsync(e.Value?.ToString() ?? Imperial2030.Client.Services.VoiceNarrationService.DefaultKokoroVoice))">
-                                @foreach (var v in VoiceNarration.KokoroVoices)
-                                {
-                                    <option value="@v.Id">@v.Label</option>
-                                }
-                            </select>
-                        }
-                        else
-                        {
-                            <select id="voiceSelect" class="form-select form-select-sm bg-dark text-white border-secondary"
-                                    value="@VoiceNarration.Settings.BrowserVoice"
-                                    @onchange="@(e => VoiceNarration.SetBrowserVoiceAsync(e.Value?.ToString() ?? Imperial2030.Client.Services.VoiceNarrationService.AutoVoice))">
-                                <option value="@Imperial2030.Client.Services.VoiceNarrationService.AutoVoice">@L["Voice_AutoBest"]</option>
-                                @foreach (var v in VoiceNarration.BrowserVoices)
-                                {
-                                    <option value="@v.Id">@v.Label</option>
-                                }
-                            </select>
-                        }
-                    </div>
-
-                    <div>
-                        <label class="form-label small text-white-50 fw-semibold mb-1" for="voiceRateRange">
-                            @L["Voice_SpeedLabel", VoiceNarration.Settings.Rate.ToString("0.00", CultureInfo.InvariantCulture)]
-                        </label>
-                        <input id="voiceRateRange" type="range" class="form-range" min="0.8" max="1.6" step="0.05"
-                               value="@VoiceNarration.Settings.Rate.ToString(CultureInfo.InvariantCulture)"
-                               @onchange="OnVoiceRateChangedAsync" />
-                    </div>
-
-                    <div class="form-check">
-                        <input class="form-check-input" type="checkbox" id="voiceKeyOnlyCheck"
-                               checked="@VoiceNarration.Settings.KeyEventsOnly"
-                               @onchange="OnVoiceKeyEventsOnlyChangedAsync" />
-                        <label class="form-check-label small text-white" for="voiceKeyOnlyCheck">@L["Voice_KeyEventsOnly"]</label>
-                    </div>
-
-                    <div class="d-flex align-items-center justify-content-between gap-2 pt-1 border-top border-secondary">
-                        <span class="small text-white-50" style="font-size: 0.72rem;">@L["Voice_EnglishOnlyNote"]</span>
-                        <button type="button" class="btn btn-sm btn-outline-info fw-semibold flex-shrink-0" @onclick="VoiceNarration.SpeakSampleAsync">
-                            <i class="bi bi-play-fill me-1"></i>@L["Voice_TestButton"]
-                        </button>
-                    </div>
-                </div>
-            </div>
-        }
+        <VoiceSettingsModal @ref="_voiceSettingsModal" />
 
         @if (showConfirmModal)
         {
@@ -2144,22 +2011,6 @@ else
         flex-direction: column;
     }
 
-    .voice-settings-card {
-        width: min(410px, 94vw);
-        max-height: 90vh;
-        max-height: 90lvh;
-        overflow-y: auto;
-        background: #141c2b;
-        color: #f8fafc;
-        border: 1.5px solid rgba(74, 222, 128, 0.45);
-        border-radius: 14px;
-        box-shadow: 0 18px 44px rgba(0, 0, 0, 0.72);
-        padding: 14px 16px;
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-    }
-
     /* Placed after all base board/banner rules so tablet/mobile overrides win the cascade.
        On stacked layouts (under 1400px), flex-start + auto height prevents the map from centering upward
        past padding-top and clipping the Power Track behind the alert banner. */
@@ -2708,193 +2559,8 @@ else
     private double _mapZoomLevel = 1.0;
     private bool _showMobileRondelModal = false;
     private bool _showMobileInvestorModal = false;
-    private bool _showVoiceSettingsModal = false;
-    private long _lastNarratedActionOrderIndex = -1;
-    private bool _voiceBaselineEstablished = false;
-    // Brief aggregation window so rapid back-to-back SignalR updates (e.g. MoveFleet followed
-    // milliseconds later by EndPhase + FlagPlacement, or Rondel Move + Taxation) are merged by
-    // ActionSpeechFormatter.FormatBatch into one spoken sentence instead of two separate utterances.
-    private const int NarrationBatchWindowMs = 150;
-    private readonly List<GameActionDto> _pendingNarrationActions = new();
-    private readonly List<SpeechLine> _pendingNarrationPrompts = new();
-    private Dictionary<string, string> _pendingNarrationShortNames = new(StringComparer.OrdinalIgnoreCase);
-    private CancellationTokenSource? _narrationBatchCts;
-
-    private void OnVoiceStateChanged() => _ = InvokeAsync(StateHasChanged);
-
-    private async Task ToggleVoiceEnabledAsync()
-    {
-        await VoiceNarration.ToggleEnabledAsync();
-    }
-
-    private async Task OpenVoiceSettingsModalAsync()
-    {
-        await VoiceNarration.InitializeAsync();
-        await VoiceNarration.RefreshBrowserVoicesAsync();
-        _showVoiceSettingsModal = true;
-    }
-
-    private void CloseVoiceSettingsModal() => _showVoiceSettingsModal = false;
-
-    private async Task OnVoiceEnabledChangedAsync(ChangeEventArgs e)
-    {
-        bool next = e.Value is bool b && b;
-        if (next != VoiceNarration.Settings.Enabled)
-        {
-            await VoiceNarration.ToggleEnabledAsync();
-        }
-    }
-
-    private async Task OnVoiceRateChangedAsync(ChangeEventArgs e)
-    {
-        if (double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double rate))
-        {
-            await VoiceNarration.SetRateAsync(rate);
-        }
-    }
-
-    private async Task OnVoiceKeyEventsOnlyChangedAsync(ChangeEventArgs e)
-    {
-        bool keyOnly = e.Value is bool b && b;
-        await VoiceNarration.SetKeyEventsOnlyAsync(keyOnly);
-    }
-
-    private bool IsPendingBattleForMe(GameDetailDto? targetGame)
-    {
-        if (targetGame == null || targetGame.PendingBattleTerritoryId == null || MyPlayer == null) return false;
-        return targetGame.PendingBattleDefenders.Any(d =>
-            targetGame.NationStates.Any(ns => ns.Nation == d && ns.ControllerId == MyPlayer.Id));
-    }
-
-    private bool IsPendingSwissBankForMe(GameDetailDto? targetGame)
-    {
-        if (targetGame == null || targetGame.PendingSwissBankForceNation == null || MyPlayer == null) return false;
-        return targetGame.ActingPlayerId == MyPlayer.Id;
-    }
-
-    private bool IsMyRondelTurnOn(GameDetailDto? targetGame)
-    {
-        if (targetGame == null || targetGame.Status != GameStatus.InProgress || targetGame.IsInvestorTurn || MyPlayer == null)
-            return false;
-        var ns = targetGame.NationStates.FirstOrDefault(n => n.Nation == targetGame.CurrentTurnNation);
-        return ns?.ControllerName == MyPlayer.UserName;
-    }
-
-    private async Task CancelNarrationAsync()
-    {
-        _narrationBatchCts?.Cancel();
-        _narrationBatchCts?.Dispose();
-        _narrationBatchCts = null;
-        _pendingNarrationActions.Clear();
-        _pendingNarrationPrompts.Clear();
-        await VoiceNarration.CancelAsync();
-    }
-
-    private void QueueNarrationBatch(
-        List<GameActionDto> newActions,
-        List<SpeechLine> prompts,
-        Dictionary<string, string> shortNames)
-    {
-        if (newActions.Count == 0 && prompts.Count == 0) return;
-
-        _pendingNarrationActions.AddRange(newActions);
-        _pendingNarrationPrompts.AddRange(prompts);
-        _pendingNarrationShortNames = shortNames;
-
-        _narrationBatchCts?.Cancel();
-        _narrationBatchCts?.Dispose();
-        _narrationBatchCts = new CancellationTokenSource();
-        var token = _narrationBatchCts.Token;
-
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await Task.Delay(NarrationBatchWindowMs, token);
-                await InvokeAsync(FlushPendingNarrationAsync);
-            }
-            catch (TaskCanceledException) { }
-        });
-    }
-
-    private async Task FlushPendingNarrationAsync()
-    {
-        if (_pendingNarrationActions.Count == 0 && _pendingNarrationPrompts.Count == 0) return;
-
-        var actionsSnapshot = _pendingNarrationActions.ToList();
-        var promptsSnapshot = _pendingNarrationPrompts.ToList();
-        var shortNamesSnapshot = _pendingNarrationShortNames;
-        _pendingNarrationActions.Clear();
-        _pendingNarrationPrompts.Clear();
-
-        if (!VoiceNarration.Settings.Enabled) return;
-
-        var lines = ActionSpeechFormatter.FormatBatch(actionsSnapshot, shortNamesSnapshot, VoiceNarration.Settings.KeyEventsOnly);
-        lines.AddRange(promptsSnapshot);
-        if (lines.Count > 0)
-        {
-            await VoiceNarration.SpeakLinesAsync(lines);
-        }
-    }
-
-    private void NarrateGameDelta(GameDetailDto? previousGame, GameDetailDto nextGame, bool isReplayUpdate)
-    {
-        var actions = nextGame.Actions ?? new List<GameActionDto>();
-        long maxOrder = actions.Count > 0 ? actions.Max(a => a.OrderIndex) : -1;
-
-        if (!_voiceBaselineEstablished)
-        {
-            _lastNarratedActionOrderIndex = maxOrder;
-            _voiceBaselineEstablished = true;
-            return;
-        }
-
-        var newActions = actions.Where(a => a.OrderIndex > _lastNarratedActionOrderIndex).ToList();
-        if (maxOrder > _lastNarratedActionOrderIndex)
-        {
-            _lastNarratedActionOrderIndex = maxOrder;
-        }
-
-        if (!VoiceNarration.Settings.Enabled) return;
-
-        var shortNames = ActionSpeechFormatter.BuildShortNameLookup(nextGame.Players);
-        var prompts = new List<SpeechLine>();
-
-        if (!isReplayUpdate && previousGame != null && MyPlayer != null)
-        {
-            bool wasMyTurn = IsMyRondelTurnOn(previousGame);
-            bool nowMyTurn = IsMyRondelTurnOn(nextGame);
-            bool turnNationChanged = previousGame.CurrentTurnNation != nextGame.CurrentTurnNation;
-            if (nowMyTurn && (!wasMyTurn || turnNationChanged))
-            {
-                prompts.Add(ActionSpeechFormatter.FormatYourTurnPrompt(nextGame.CurrentTurnNation));
-            }
-
-            bool wasMyInvestor = previousGame.IsInvestorTurn && previousGame.ActingPlayerId == MyPlayer.Id;
-            bool nowMyInvestor = nextGame.IsInvestorTurn && nextGame.ActingPlayerId == MyPlayer.Id;
-            if (nowMyInvestor && !wasMyInvestor)
-            {
-                prompts.Add(ActionSpeechFormatter.FormatInvestorTurnPrompt());
-            }
-
-            if (IsPendingBattleForMe(nextGame) && !IsPendingBattleForMe(previousGame))
-            {
-                prompts.Add(ActionSpeechFormatter.FormatBattlePrompt(nextGame.PendingBattleTerritoryId!));
-            }
-
-            if (IsPendingSwissBankForMe(nextGame) && !IsPendingSwissBankForMe(previousGame))
-            {
-                prompts.Add(ActionSpeechFormatter.FormatSwissBankPrompt(nextGame.PendingSwissBankForceNation!.Value));
-            }
-        }
-
-        if (previousGame != null && previousGame.Status != GameStatus.Finished && nextGame.Status == GameStatus.Finished)
-        {
-            prompts.Add(ActionSpeechFormatter.FormatGameOverPrompt(GetRankedPlayers().FirstOrDefault()?.UserName, shortNames));
-        }
-
-        QueueNarrationBatch(newActions, prompts, shortNames);
-    }
+    private VoiceSettingsModal? _voiceSettingsModal;
+    private Imperial2030.Client.Services.GameNarrationCoordinator? _narration;
 
     private void OpenMobileRondel()
     {
@@ -2996,8 +2662,7 @@ else
         int seekGeneration = ++_replayPollGeneration;
         _replayPollCts?.Cancel();
         _replayBaselineEstablished = false;
-        _voiceBaselineEstablished = false;
-        _ = CancelNarrationAsync();
+        _ = _narration?.CancelAsync(resetBaseline: true);
         _displayedTurnNation = null;
         ClearStateChangeAnimations();
         _mapVisualResetToken++;
@@ -3052,8 +2717,7 @@ else
             }
             replaySessionId = await response.Content.ReadFromJsonAsync<Guid>();
             _replayBaselineEstablished = false;
-            _voiceBaselineEstablished = false;
-            _ = CancelNarrationAsync();
+            _ = _narration?.CancelAsync(resetBaseline: true);
             _isEditingReplayJump = false;
             isSeekingReplay = false;
             _replayJumpInputText = "";
@@ -3094,14 +2758,14 @@ else
                 ClearStateChangeAnimations();
                 _mapVisualResetToken++;
                 _replayBaselineEstablished = true;
-                _voiceBaselineEstablished = false;
+                _narration?.ResetBaseline();
             }
             // Keep the Nations panel's ordering following the acting nation. Without this the
             // panel kept whatever order LoadGame established for the finished game and never
             // moved for the whole replay, since LoadGame is the only other caller.
             UpdateDisplayedNation(state.Game.CurrentTurnNation, immediate: true);
             game = state.Game;
-            NarrateGameDelta(hadReplayBaseline ? previousGame : null, state.Game, isReplayUpdate: true);
+            _narration?.ProcessDelta(hadReplayBaseline ? previousGame : null, state.Game, MyPlayer, isReplayUpdate: true, GetRankedPlayers, GetPlayerScore);
             // A replay session (and every Seek/Reset rebuild) creates freshly-generated GUIDs for its
             // in-memory Players while preserving seating order and display names. Remap selectedPlayerId
             // by seat index / display name so jumping to Action N or resetting keeps the chosen player
@@ -3163,9 +2827,9 @@ else
     private async Task TogglePauseReplay()
     {
         if (replaySessionId == null || replayState == null) return;
-        if (!replayState.IsPaused)
+        if (!replayState.IsPaused && _narration != null)
         {
-            await CancelNarrationAsync();
+            await _narration.CancelAsync();
         }
         var action = replayState.IsPaused ? "resume" : "pause";
         await Http.PostAsync($"api/games/replay/{replaySessionId}/{action}", null);
@@ -3233,8 +2897,7 @@ else
         int resetGeneration = ++_replayPollGeneration;
         _replayPollCts?.Cancel();
         _replayBaselineEstablished = false;
-        _voiceBaselineEstablished = false;
-        await CancelNarrationAsync();
+        if (_narration != null) await _narration.CancelAsync(resetBaseline: true);
         _isEditingReplayJump = false;
         isSeekingReplay = false;
         _replayJumpInputText = "";
@@ -3262,8 +2925,7 @@ else
         replayState = null;
         _pendingPacingMs = null;
         _replayBaselineEstablished = false;
-        _voiceBaselineEstablished = false;
-        await CancelNarrationAsync();
+        if (_narration != null) await _narration.CancelAsync(resetBaseline: true);
         _isEditingReplayJump = false;
         isSeekingReplay = false;
         _replayJumpInputText = "";
@@ -3288,7 +2950,7 @@ else
         currentUserName = user.Identity?.Name ?? string.Empty;
         isGuest = user.IsInRole("Guest");
 
-        VoiceNarration.StateChanged += OnVoiceStateChanged;
+        _narration = new Imperial2030.Client.Services.GameNarrationCoordinator(VoiceNarration);
         await VoiceNarration.InitializeAsync();
 
         await LoadGame();
@@ -3631,7 +3293,7 @@ else
             game = newGame;
             if (game != null)
             {
-                NarrateGameDelta(previousGame, game, isReplayUpdate: false);
+                _narration?.ProcessDelta(previousGame, game, MyPlayer, isReplayUpdate: false, GetRankedPlayers, GetPlayerScore);
             }
 
             if (game != null && currentUserId != null)
@@ -4929,9 +4591,9 @@ else
                 if (result != null)
                 {
                     game.IsPaused = result.IsPaused;
-                    if (game.IsPaused)
+                    if (game.IsPaused && _narration != null)
                     {
-                        await CancelNarrationAsync();
+                        await _narration.CancelAsync();
                     }
                 }
             }
@@ -4995,8 +4657,10 @@ else
 
     public async ValueTask DisposeAsync()
     {
-        VoiceNarration.StateChanged -= OnVoiceStateChanged;
-        await CancelNarrationAsync();
+        if (_narration != null)
+        {
+            await _narration.DisposeAsync();
+        }
 
         _nationRotationCts?.Cancel();
         _nationRotationCts?.Dispose();
