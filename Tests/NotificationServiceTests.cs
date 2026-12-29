@@ -174,4 +174,68 @@ public class NotificationServiceTests
         Assert.All(handler.RequestUris, uri => Assert.EndsWith("/api/GameStarted", uri?.AbsoluteUri));
         Assert.All(handler.RequestBodies, b => Assert.Contains("ColdStartTest", b));
     }
+
+    [Fact]
+    public async Task NotifyGameFinishedAsync_IncludesRankedStandingsBreakdownInPayload()
+    {
+        var done = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new SequenceHttpMessageHandler(
+            done,
+            expectedRequests: 1,
+            _ => new HttpResponseMessage(HttpStatusCode.OK));
+
+        var dbOptions = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseInMemoryDatabase($"NotifyGameFinished_{Guid.NewGuid()}")
+            .Options;
+
+        var game = new Game { Id = Guid.NewGuid(), Name = "StandingsMailTest", WinnerName = "Bot Alpha (RL-11)", TurnCount = 72 };
+        var p1 = new Player { Id = Guid.NewGuid(), GameId = game.Id, IsBot = true, BotName = "Bot Alpha (RL-11)", Cash = 10 };
+        var p2 = new Player { Id = Guid.NewGuid(), GameId = game.Id, IsBot = true, BotName = "Bot Bravo (RL-10)", Cash = 18 };
+        game.Players.Add(p1);
+        game.Players.Add(p2);
+        game.NationStates.Add(new NationState { Id = Guid.NewGuid(), GameId = game.Id, Nation = Imperial2030.Shared.Models.Nation.Russia, Power = 25 });
+        game.NationStates.Add(new NationState { Id = Guid.NewGuid(), GameId = game.Id, Nation = Imperial2030.Shared.Models.Nation.China, Power = 10 });
+        game.Bonds.Add(new Bond { Id = Guid.NewGuid(), GameId = game.Id, Nation = Imperial2030.Shared.Models.Nation.Russia, Cost = 20, Interest = 7, HolderId = p1.Id }); // 7*5 = 35 bond VP -> 45 total
+        game.Bonds.Add(new Bond { Id = Guid.NewGuid(), GameId = game.Id, Nation = Imperial2030.Shared.Models.Nation.China, Cost = 9, Interest = 4, HolderId = p2.Id }); // 4*2 = 8 bond VP -> 26 total
+
+        using (var seedCtx = new ApplicationDbContext(dbOptions))
+        {
+            seedCtx.Games.Add(game);
+            await seedCtx.SaveChangesAsync();
+        }
+
+        var services = new ServiceCollection();
+        services.AddScoped(_ => new ApplicationDbContext(dbOptions));
+        using var provider = services.BuildServiceProvider();
+
+        using var httpClient = new HttpClient(handler);
+        var service = new NotificationService(
+            httpClient,
+            BuildConfig(),
+            NullLogger<NotificationService>.Instance,
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            ZeroDelays);
+
+        await service.NotifyGameFinishedAsync(game, "Ended by Russia reaching 25 Power");
+
+        var completed = await Task.WhenAny(done.Task, Task.Delay(TimeSpan.FromSeconds(5)));
+        Assert.Same(done.Task, completed);
+        Assert.Single(handler.RequestBodies);
+
+        using var doc = System.Text.Json.JsonDocument.Parse(handler.RequestBodies[0]!);
+        var standings = doc.RootElement.GetProperty("Standings");
+        Assert.Equal(2, standings.GetArrayLength());
+
+        Assert.Equal(1, standings[0].GetProperty("Rank").GetInt32());
+        Assert.Equal("Bot Alpha (RL-11)", standings[0].GetProperty("PlayerName").GetString());
+        Assert.Equal(10, standings[0].GetProperty("Cash").GetInt32());
+        Assert.Equal(35, standings[0].GetProperty("BondValue").GetInt32());
+        Assert.Equal(45, standings[0].GetProperty("TotalVP").GetInt32());
+
+        Assert.Equal(2, standings[1].GetProperty("Rank").GetInt32());
+        Assert.Equal("Bot Bravo (RL-10)", standings[1].GetProperty("PlayerName").GetString());
+        Assert.Equal(18, standings[1].GetProperty("Cash").GetInt32());
+        Assert.Equal(8, standings[1].GetProperty("BondValue").GetInt32());
+        Assert.Equal(26, standings[1].GetProperty("TotalVP").GetInt32());
+    }
 }

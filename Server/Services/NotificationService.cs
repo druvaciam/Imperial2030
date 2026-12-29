@@ -212,6 +212,7 @@ namespace Imperial2030.Server.Services
 
                 List<string> playerEmails = new List<string>();
                 List<string> playerNames = new List<string>();
+                var standings = new List<object>();
                 int playerCount = 0;
                 string hostName = "Unknown";
                 int winnerVP = 0;
@@ -245,15 +246,33 @@ namespace Imperial2030.Server.Services
                             }
                         }
 
-                        // Determine winner VP by calculating scores
+                        // Determine ranked standings (matching GameRoom's Game Over results table)
                         var ranked = fullGame.GetRankedPlayers();
-                        var winner = ranked.FirstOrDefault();
-                        if (winner != null)
+                        for (int i = 0; i < ranked.Count; i++)
                         {
-                            winnerVP = fullGame.CalculateScore(winner.Id);
-                            if (!winner.IsBot && winner.User != null)
+                            var player = ranked[i];
+                            int totalVp = fullGame.CalculateScore(player.Id);
+                            int bondValue = totalVp - player.Cash;
+                            string displayName = player.IsBot
+                                ? (player.BotName ?? "Bot")
+                                : (player.User?.UserName ?? "Player");
+
+                            standings.Add(new
                             {
-                                winnerEmail = winner.User.Email;
+                                Rank = i + 1,
+                                PlayerName = displayName,
+                                Cash = player.Cash,
+                                BondValue = bondValue,
+                                TotalVP = totalVp
+                            });
+
+                            if (i == 0)
+                            {
+                                winnerVP = totalVp;
+                                if (!player.IsBot && player.User != null)
+                                {
+                                    winnerEmail = player.User.Email;
+                                }
                             }
                         }
                     }
@@ -271,6 +290,7 @@ namespace Imperial2030.Server.Services
                     HostName = hostName,
                     PlayerCount = playerCount,
                     PlayerNames = playerNames,
+                    Standings = standings,
                     VariantBonusOnlyForTaxIncreases = game.VariantBonusOnlyForTaxIncreases,
                     Summary = summary,
                     PlayerEmails = playerEmails

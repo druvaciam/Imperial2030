@@ -50,7 +50,7 @@ public class ActionSpeechFormatterTests
 
         Assert.Equal(2, lines.Count);
         Assert.Equal("China moves to Taxation.", lines[0].Text);
-        Assert.Equal("U S A pays 3 to move to Investor.", lines[1].Text);
+        Assert.Equal("USA pays 3 to move to Investor.", lines[1].Text);
     }
 
     [Fact]
@@ -100,7 +100,7 @@ public class ActionSpeechFormatterTests
             new()
             {
                 OrderIndex = 10,
-                ActionType = "InvestorPayment",
+                ActionType = "Investor",
                 Nation = Nation.Russia,
                 PlayerName = GameConstants.SystemPlayerName,
                 Metadata = JsonSerializer.Serialize(new InvestorMetadata { Type = "InterestPaid", PaidAmount = 4, PayeeName = "Bot Alpha (RL-10)" })
@@ -108,7 +108,7 @@ public class ActionSpeechFormatterTests
             new()
             {
                 OrderIndex = 11,
-                ActionType = "InvestorPayment",
+                ActionType = "Investor",
                 Nation = Nation.Russia,
                 PlayerName = GameConstants.SystemPlayerName,
                 Metadata = JsonSerializer.Serialize(new InvestorMetadata { Type = "InterestPartial", PaidAmount = 2, ExpectedAmount = 3, PayeeName = "Bot Bravo (Default)" })
@@ -116,7 +116,7 @@ public class ActionSpeechFormatterTests
             new()
             {
                 OrderIndex = 12,
-                ActionType = "InvestorPayment",
+                ActionType = "Investor",
                 Nation = Nation.Russia,
                 PlayerName = GameConstants.SystemPlayerName,
                 Metadata = JsonSerializer.Serialize(new InvestorMetadata { Type = "UnableToPay", ExpectedAmount = 1, PayeeName = "player1" })
@@ -127,6 +127,46 @@ public class ActionSpeechFormatterTests
 
         Assert.Single(lines);
         Assert.Equal("Russia pays interest: 4 to Alpha, 2 of 3 to Bravo, none to player1.", lines[0].Text);
+    }
+
+    [Fact]
+    public void FormatsSinglePartialInterestAndPersonalContribution()
+    {
+        var actions = new List<GameActionDto>
+        {
+            new()
+            {
+                OrderIndex = 1,
+                ActionType = "Investor",
+                Nation = Nation.China,
+                PlayerName = GameConstants.SystemPlayerName,
+                Metadata = JsonSerializer.Serialize(new InvestorMetadata
+                {
+                    Type = "InterestPartial",
+                    PaidAmount = 6,
+                    ExpectedAmount = 9,
+                    PayeeName = "Bot Alpha (RL-9)"
+                })
+            },
+            new()
+            {
+                OrderIndex = 2,
+                ActionType = "Investor",
+                Nation = Nation.China,
+                PlayerName = "Bot Bravo (RL-10)",
+                Metadata = JsonSerializer.Serialize(new InvestorMetadata
+                {
+                    Type = "PersonallyContributed",
+                    PersonalContribution = 3
+                })
+            }
+        };
+
+        var lines = ActionSpeechFormatter.FormatBatch(actions);
+
+        Assert.Equal(2, lines.Count);
+        Assert.Equal("China pays Alpha 6 of 9 million.", lines[0].Text);
+        Assert.Equal("Bravo contributes 3 million from pocket.", lines[1].Text);
     }
 
     [Fact]
@@ -212,7 +252,7 @@ public class ActionSpeechFormatterTests
         Assert.Equal("Battle in North Africa! China destroys Europe's army.", lines[0].Text);
         Assert.Equal(SpeechPriority.High, lines[0].Priority);
         Assert.Equal("Russia builds a factory in Novosibirsk, paying 2 from pocket.", lines[1].Text);
-        Assert.Equal("U S A taxes for 14, gaining 4 power and a 2 million bonus.", lines[2].Text);
+        Assert.Equal("USA taxes for 14, gaining 4 power and a 2 million bonus.", lines[2].Text);
         Assert.Equal("Echo forces Europe to stop on Investor!", lines[3].Text);
         Assert.Equal(SpeechPriority.High, lines[3].Priority);
     }
@@ -434,5 +474,133 @@ public class ActionSpeechFormatterTests
         var keyOnly = ActionSpeechFormatter.FormatBatch(actions, keyEventsOnly: true);
         Assert.Single(keyOnly);
         Assert.Equal("Russia captures Ukraine and Turkey.", keyOnly[0].Text);
+    }
+
+    [Fact]
+    public void DefersRondelMoveAcrossSeparateBatchesAndCombinesWithDelayedProduction()
+    {
+        GameActionDto? deferred = null;
+
+        var move = new GameActionDto
+        {
+            OrderIndex = 100,
+            ActionType = "Move",
+            Nation = Nation.Brazil,
+            PlayerName = "Bot Alpha (RL-9)",
+            Metadata = JsonSerializer.Serialize(new RondelMoveMetadata { CurrentSlot = RondelData.InvestorSlot, TargetSlot = RondelData.ProductionSlot1, Cost = 0 })
+        };
+        var prod = new GameActionDto
+        {
+            OrderIndex = 101,
+            ActionType = "Production",
+            Nation = Nation.Brazil,
+            PlayerName = "Bot Alpha (RL-9)",
+            Metadata = JsonSerializer.Serialize(new ProductionMetadata
+            {
+                ProducedCount = 3,
+                Units = new()
+                {
+                    new() { TerritoryId = "Brasilia", UnitType = UnitType.Army },
+                    new() { TerritoryId = "RioDeJaneiro", UnitType = UnitType.Fleet },
+                    new() { TerritoryId = "Fortaleza", UnitType = UnitType.Fleet }
+                }
+            })
+        };
+        var endTurn = new GameActionDto
+        {
+            OrderIndex = 102,
+            ActionType = "EndTurn",
+            Nation = Nation.Brazil,
+            PlayerName = "Bot Alpha (RL-9)"
+        };
+
+        // 20:55:22 — Move to Production arrives alone and is held briefly
+        var batch1 = ActionSpeechFormatter.FormatBatchWithDeferredMove(new[] { move }, ref deferred);
+        Assert.Empty(batch1);
+        Assert.NotNull(deferred);
+
+        // 20:55:27 — Production arrives 5s later and merges into one sentence
+        var batch2 = ActionSpeechFormatter.FormatBatchWithDeferredMove(new[] { prod }, ref deferred);
+        Assert.Single(batch2);
+        Assert.Equal("Brazil produces 3 units.", batch2[0].Text);
+        Assert.Null(deferred);
+
+        // 20:55:32 — EndTurn stays silent
+        var batch3 = ActionSpeechFormatter.FormatBatchWithDeferredMove(new[] { endTurn }, ref deferred);
+        Assert.Empty(batch3);
+        Assert.Null(deferred);
+    }
+
+    [Fact]
+    public void FlushesDeferredRondelMoveIfTurnEndsWithoutSlotActionOrInterruptedByInvestor()
+    {
+        GameActionDto? deferred = null;
+
+        var factoryMove = new GameActionDto
+        {
+            OrderIndex = 1,
+            ActionType = "Move",
+            Nation = Nation.India,
+            Metadata = JsonSerializer.Serialize(new RondelMoveMetadata { CurrentSlot = 0, TargetSlot = RondelData.FactorySlot, Cost = 0 })
+        };
+        var endTurn = new GameActionDto
+        {
+            OrderIndex = 2,
+            ActionType = "EndTurn",
+            Nation = Nation.India
+        };
+
+        Assert.Empty(ActionSpeechFormatter.FormatBatchWithDeferredMove(new[] { factoryMove }, ref deferred));
+        Assert.NotNull(deferred);
+
+        var flushedOnEndTurn = ActionSpeechFormatter.FormatBatchWithDeferredMove(new[] { endTurn }, ref deferred);
+        Assert.Single(flushedOnEndTurn);
+        Assert.Equal("India moves to Factory.", flushedOnEndTurn[0].Text);
+        Assert.Null(deferred);
+
+        // Maneuver moves speak immediately without deferring
+        var maneuverMove = new GameActionDto
+        {
+            OrderIndex = 3,
+            ActionType = "Move",
+            Nation = Nation.China,
+            Metadata = JsonSerializer.Serialize(new RondelMoveMetadata { CurrentSlot = 2, TargetSlot = RondelData.ManeuverSlot1, Cost = 0 })
+        };
+        var immediate = ActionSpeechFormatter.FormatBatchWithDeferredMove(new[] { maneuverMove }, ref deferred);
+        Assert.Single(immediate);
+        Assert.Equal("China moves to Maneuver.", immediate[0].Text);
+        Assert.Null(deferred);
+    }
+
+    [Fact]
+    public void FormatsGameOverShortSummaryWithEndingNationAndTopThree()
+    {
+        var normal = ActionSpeechFormatter.FormatGameOverSummary(
+            Nation.Russia,
+            new List<(string, int)>
+            {
+                ("Bot Alpha (RL-11)", 124),
+                ("GPT-OSS-120B", 97),
+                ("Bot Bravo (RL-10)", 89),
+                ("Bot Charlie (RL-9)", 66),
+            });
+
+        Assert.Equal(
+            "Game over! Russia reached 25 power. Alpha wins with 124 points, ahead of GPT-OSS-120B with 97 and Bravo with 89.",
+            normal.Text);
+        Assert.Equal(SpeechPriority.High, normal.Priority);
+
+        var tiebreak = ActionSpeechFormatter.FormatGameOverSummary(
+            Nation.USA,
+            new List<(string, int)>
+            {
+                ("Bot Alpha (RL-11)", 96),
+                ("Bot Charlie (RL-9)", 96),
+                ("Bot Bravo (RL-10)", 84),
+            });
+
+        Assert.Equal(
+            "Game over! USA reached 25 power. Alpha wins on tiebreaker with 96 points over Charlie, followed by Bravo with 84.",
+            tiebreak.Text);
     }
 }
