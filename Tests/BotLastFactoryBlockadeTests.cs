@@ -315,4 +315,55 @@ public class BotLastFactoryBlockadeTests
 
         Assert.Contains("Beijing", candidates);
     }
+
+    [Fact]
+    public async Task BotTryDestroyFactoriesReevaluatesLastFactoryProtectionAfterFirstDestruction()
+    {
+        // Regression test for RL-8 AWS training crash (2026-12-29): China had 3 armies in both of
+        // India's remaining factories (Mumbai and NewDelhi). FactoryDestructionCandidates returned
+        // both up front because India had 2 factories; after destroying the first, the second became
+        // India's protected last factory (Imperial-2030-Rules.pdf p.10-11), and iterating the stale
+        // candidate list threw InvalidOperationException("Cannot destroy the last factory of a nation.").
+        var attacker = new Player { Id = Guid.NewGuid(), IsBot = true, BotType = "Aggressive", BotName = "China Bot" };
+        var defender = new Player { Id = Guid.NewGuid(), UserId = "india-player" };
+        var game = new Game
+        {
+            Id = Guid.NewGuid(),
+            Status = GameStatus.InProgress,
+            CurrentTurnNation = Nation.China,
+            CurrentManeuverPhase = ManeuverPhase.Armies,
+            Players = new List<Player> { attacker, defender },
+            NationStates = new List<NationState>
+            {
+                new() { Nation = Nation.China, ControllerId = attacker.Id, RondelPosition = RondelData.ManeuverSlot1, HasMovedThisTurn = true },
+                new() { Nation = Nation.India, ControllerId = defender.Id }
+            },
+            TerritoryStates = new List<TerritoryState>
+            {
+                new() { TerritoryId = "Mumbai", HasFactory = true },
+                new() { TerritoryId = "NewDelhi", HasFactory = true }
+            },
+            Units = new List<Unit>(),
+            Actions = new List<GameAction>()
+        };
+
+        foreach (var city in new[] { "Mumbai", "NewDelhi" })
+        {
+            for (int index = 0; index < ManeuverRules.DestroyFactoryArmyCost; index++)
+            {
+                game.Units.Add(new Unit
+                {
+                    Id = Guid.NewGuid(), Nation = Nation.China, UnitType = UnitType.Army,
+                    TerritoryId = city, IsHostile = false
+                });
+            }
+        }
+
+        var botService = BuildBotService(Guid.NewGuid().ToString());
+
+        await botService.BotTryDestroyFactories(null, game, Nation.China, attacker);
+
+        // Exactly one of India's two factories is destroyed; the remaining one is protected.
+        Assert.Equal(1, game.TerritoryStates.Count(t => t.HasFactory));
+    }
 }

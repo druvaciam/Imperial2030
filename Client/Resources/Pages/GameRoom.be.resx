@@ -263,4 +263,24 @@
   <data name="Alert_OpenInvestor" xml:space="preserve"><value>Інвеставаць</value></data>
   <data name="Alert_OpenInvestorTitle" xml:space="preserve"><value>Адкрыць панэль інвестара, каб купіць аблігацыю або прапусціць</value></data>
   <data name="MobileInvestor_Close" xml:space="preserve"><value>Закрыць</value></data>
+
+  <!-- Voice narration controls -->
+  <data name="Voice_ToggleLabel" xml:space="preserve"><value>Голас</value></data>
+  <data name="Voice_ToggleOnTitle" xml:space="preserve"><value>Галасавое агучванне ўключана — націсніце, каб выключыць</value></data>
+  <data name="Voice_ToggleOffTitle" xml:space="preserve"><value>Уключыць англійскае галасавое агучванне дзеянняў гульні</value></data>
+  <data name="Voice_SettingsTitle" xml:space="preserve"><value>Налады галасавога агучвання</value></data>
+  <data name="Voice_EnableLabel" xml:space="preserve"><value>Агучваць дзеянні гульні (англійская)</value></data>
+  <data name="Voice_EngineLabel" xml:space="preserve"><value>Рухавік маўлення</value></data>
+  <data name="Voice_EngineBrowser" xml:space="preserve"><value>Браўзер (імгненна)</value></data>
+  <data name="Voice_EngineKokoro" xml:space="preserve"><value>Kokoro Neural HD (~{0} МБ адзін раз)</value></data>
+  <data name="Voice_VoiceLabel" xml:space="preserve"><value>Голас</value></data>
+  <data name="Voice_AutoBest" xml:space="preserve"><value>Аўта (лепшы даступны)</value></data>
+  <data name="Voice_SpeedLabel" xml:space="preserve"><value>Хуткасць: {0}×</value></data>
+  <data name="Voice_KeyEventsOnly" xml:space="preserve"><value>Толькі ключавыя падзеі (прапускаць асобныя крокі юнітаў)</value></data>
+  <data name="Voice_TestButton" xml:space="preserve"><value>Праверыць голас</value></data>
+  <data name="Voice_KokoroLoading" xml:space="preserve"><value>Загрузка Neural HD ({0}%) — пакуль працуе голас браўзера</value></data>
+  <data name="Voice_KokoroLoadingMb" xml:space="preserve"><value>Загрузка Neural HD: {0} / {1} МБ ({2}%) — пакуль працуе голас браўзера</value></data>
+  <data name="Voice_KokoroReady" xml:space="preserve"><value>Neural HD гатовы ({0})</value></data>
+  <data name="Voice_KokoroError" xml:space="preserve"><value>Neural HD недаступны ({0}) — выкарыстоўваецца голас браўзера</value></data>
+  <data name="Voice_EnglishOnlyNote" xml:space="preserve"><value>Агучванне працуе толькі на англійскай і прапускае службовыя завяршэнні фаз і хадоў.</value></data>
 </root>

@@ -14,6 +14,7 @@
   </resheader>
 
   <data name="UnitSelectedBanner" xml:space="preserve"><value>Unit Selected. Click destination to move, or click here to deselect.</value></data>
+  <data name="UnitSelected_Deselect" xml:space="preserve"><value>Deselect</value></data>
   <data name="TurnMarker" xml:space="preserve"><value>TURN</value></data>
 
   <!-- Convoy modal -->

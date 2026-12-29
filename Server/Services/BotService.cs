@@ -897,9 +897,19 @@ public class BotService
     public async Task BotTryDestroyFactories(ApplicationDbContext? ctx, Game game, Nation nation, Player controller)
     {
         var strategy = GetStrategy(controller);
+        var decided = new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (var territoryId in ManeuverEngine.FactoryDestructionCandidates(game, nation, controller))
+        // Re-evaluate candidates after every destruction: destroying one factory of a nation that
+        // holds two factories turns the second into that nation's protected last factory
+        // (Imperial-2030-Rules.pdf p.10-11), which a single precomputed snapshot would still include.
+        while (true)
         {
+            var territoryId = ManeuverEngine.FactoryDestructionCandidates(game, nation, controller)
+                .FirstOrDefault(t => !decided.Contains(t));
+            if (territoryId == null) break;
+
+            decided.Add(territoryId);
+
             // Ask strategy if we should destroy
             if (!strategy.ShouldDestroyFactory(game, nation, territoryId, controller)) continue;
 
