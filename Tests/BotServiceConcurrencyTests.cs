@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
 using Moq;
@@ -82,10 +83,17 @@ namespace Imperial2030.Tests
             ctx.Games.Add(game);
             await ctx.SaveChangesAsync();
 
-            // Mock IHubContext
+            // Mock IHubContext — signal as soon as the Rondel move broadcasts so the concurrent
+            // mutation runs deterministically inside the post-Rondel DelaySubStepAsync() window
+            // (which is 2000ms by default, rather than relying on a fixed sleep).
+            var rondelMoveBroadcasted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var mockHub = new Mock<IHubContext<Imperial2030.Server.Hubs.GameHub>>();
             var mockClients = new Mock<IHubClients>();
             var mockClientProxy = new Mock<IClientProxy>();
+            mockClientProxy
+                .Setup(c => c.SendCoreAsync("GameUpdated", It.IsAny<object[]>(), It.IsAny<CancellationToken>()))
+                .Callback(() => rondelMoveBroadcasted.TrySetResult())
+                .Returns(Task.CompletedTask);
             mockHub.Setup(h => h.Clients).Returns(mockClients.Object);
             mockClients.Setup(c => c.Group(It.IsAny<string>())).Returns(mockClientProxy.Object);
 
@@ -107,12 +115,12 @@ namespace Imperial2030.Tests
             botService.SkipDelays = false;
 
             var botTask = botService.TryPlayBotTurnAsync(gameId, singleTurnOnly: true);
-            
-            // Wait a moment for BotService to pull the initial state (where IsHostile = false)
-            // BotDelayMs is 5000ms, so 2000ms is perfectly in the middle of the delay.
-            await Task.Delay(2000);
 
-            // While BotService is waiting on BotDelayMs, simulate another player making the unit hostile
+            // Wait for BotService to finish the Rondel move (initial state cached with IsHostile = false)
+            // and enter the post-Rondel DelaySubStepAsync() window before mutating the unit concurrently.
+            await rondelMoveBroadcasted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // While BotService is waiting before BotProduction, simulate another player making the unit hostile
             using (var concurrentCtx = GetDbContext(dbName))
             {
                 var unit = await concurrentCtx.Units.FirstAsync();
