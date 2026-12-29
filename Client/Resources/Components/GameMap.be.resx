@@ -14,6 +14,7 @@
   </resheader>
 
   <data name="UnitSelectedBanner" xml:space="preserve"><value>Адзінка абрана. Націсніце на месца прызначэння, каб рушыць, або сюды, каб адмяніць выбар.</value></data>
+  <data name="UnitSelected_Deselect" xml:space="preserve"><value>Зняць выбар</value></data>
   <data name="TurnMarker" xml:space="preserve"><value>ХОД</value></data>
 
   <!-- Convoy modal -->
