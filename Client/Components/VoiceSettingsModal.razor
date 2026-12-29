@@ -1,0 +1,216 @@
+@using System.Globalization
+@using Imperial2030.Client.Pages
+@using Imperial2030.Client.Services
+@using Microsoft.Extensions.Localization
+@implements IDisposable
+@inject VoiceNarrationService VoiceNarration
+@inject IStringLocalizer<GameRoom> L
+@inject IStringLocalizer<SharedResource> Shared
+
+@if (_isOpen)
+{
+    <div class="voice-settings-backdrop" @onclick="Close">
+        <div class="voice-settings-card" @onclick:stopPropagation="true">
+            <div class="voice-settings-header">
+                <h5 class="voice-settings-title"><i class="bi bi-volume-up-fill me-2 text-success"></i>@L["Voice_SettingsTitle"]</h5>
+                <button type="button" class="btn-close btn-close-white btn-sm" aria-label="@Shared["Common_Close"]" @onclick="Close"></button>
+            </div>
+
+            <div class="form-check form-switch">
+                <input class="form-check-input" type="checkbox" id="voiceEnabledSwitch"
+                       checked="@VoiceNarration.Settings.Enabled"
+                       @onchange="OnEnabledChangedAsync" />
+                <label class="form-check-label fw-semibold text-white" for="voiceEnabledSwitch">@L["Voice_EnableLabel"]</label>
+            </div>
+
+            <div>
+                <div class="small text-white-50 fw-semibold mb-1">@L["Voice_EngineLabel"]</div>
+                <div class="d-grid gap-2">
+                    <button type="button"
+                            class="btn btn-sm text-start @(VoiceNarration.Settings.Engine == VoiceNarrationService.BrowserEngine ? "btn-primary fw-bold" : "btn-outline-secondary text-white")"
+                            @onclick="@(() => VoiceNarration.SetEngineAsync(VoiceNarrationService.BrowserEngine))">
+                        <i class="bi bi-lightning-charge-fill me-1"></i>@L["Voice_EngineBrowser"]
+                    </button>
+                    <button type="button"
+                            class="btn btn-sm text-start @(VoiceNarration.Settings.Engine == VoiceNarrationService.KokoroEngine ? "btn-primary fw-bold" : "btn-outline-secondary text-white")"
+                            @onclick="@(() => VoiceNarration.SetEngineAsync(VoiceNarrationService.KokoroEngine))">
+                        <i class="bi bi-stars me-1"></i>@L["Voice_EngineKokoro", VoiceNarration.KokoroEstimatedMb]
+                    </button>
+                </div>
+
+                @if (VoiceNarration.Settings.Engine == VoiceNarrationService.KokoroEngine)
+                {
+                    @if (VoiceNarration.KokoroStatus.State == "loading")
+                    {
+                        <div class="small text-info mt-2">
+                            <span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>
+                            @if (VoiceNarration.KokoroStatus.TotalMb > 0)
+                            {
+                                @L["Voice_KokoroLoadingMb",
+                                    VoiceNarration.KokoroStatus.LoadedMb.ToString("0.#", CultureInfo.InvariantCulture),
+                                    VoiceNarration.KokoroStatus.TotalMb.ToString("0.#", CultureInfo.InvariantCulture),
+                                    VoiceNarration.KokoroStatus.Percent]
+                            }
+                            else
+                            {
+                                @L["Voice_KokoroLoading", VoiceNarration.KokoroStatus.Percent]
+                            }
+                        </div>
+                    }
+                    else if (VoiceNarration.KokoroStatus.State == "ready")
+                    {
+                        <div class="small text-success mt-2">
+                            <i class="bi bi-check-circle-fill me-1"></i>@L["Voice_KokoroReady", VoiceNarration.KokoroStatus.Device.ToUpperInvariant()]
+                        </div>
+                    }
+                    else if (VoiceNarration.KokoroStatus.State == "error")
+                    {
+                        <div class="small text-warning mt-2">
+                            <i class="bi bi-exclamation-triangle-fill me-1"></i>@L["Voice_KokoroError", VoiceNarration.KokoroStatus.Error]
+                        </div>
+                    }
+                }
+            </div>
+
+            <div>
+                <label class="form-label small text-white-50 fw-semibold mb-1" for="voiceSelect">@L["Voice_VoiceLabel"]</label>
+                @if (VoiceNarration.Settings.Engine == VoiceNarrationService.KokoroEngine)
+                {
+                    <select id="voiceSelect" class="form-select form-select-sm bg-dark text-white border-secondary"
+                            value="@VoiceNarration.Settings.KokoroVoice"
+                            @onchange="@(e => VoiceNarration.SetKokoroVoiceAsync(e.Value?.ToString() ?? VoiceNarrationService.DefaultKokoroVoice))">
+                        @foreach (var v in VoiceNarration.KokoroVoices)
+                        {
+                            <option value="@v.Id">@v.Label</option>
+                        }
+                    </select>
+                }
+                else
+                {
+                    <select id="voiceSelect" class="form-select form-select-sm bg-dark text-white border-secondary"
+                            value="@VoiceNarration.Settings.BrowserVoice"
+                            @onchange="@(e => VoiceNarration.SetBrowserVoiceAsync(e.Value?.ToString() ?? VoiceNarrationService.AutoVoice))">
+                        <option value="@VoiceNarrationService.AutoVoice">@L["Voice_AutoBest"]</option>
+                        @foreach (var v in VoiceNarration.BrowserVoices)
+                        {
+                            <option value="@v.Id">@v.Label</option>
+                        }
+                    </select>
+                }
+            </div>
+
+            <div>
+                <label class="form-label small text-white-50 fw-semibold mb-1" for="voiceRateRange">
+                    @L["Voice_SpeedLabel", VoiceNarration.Settings.Rate.ToString("0.00", CultureInfo.InvariantCulture)]
+                </label>
+                <input id="voiceRateRange" type="range" class="form-range" min="0.8" max="1.6" step="0.05"
+                       value="@VoiceNarration.Settings.Rate.ToString(CultureInfo.InvariantCulture)"
+                       @onchange="OnRateChangedAsync" />
+            </div>
+
+            <div class="form-check">
+                <input class="form-check-input" type="checkbox" id="voiceKeyOnlyCheck"
+                       checked="@VoiceNarration.Settings.KeyEventsOnly"
+                       @onchange="OnKeyEventsOnlyChangedAsync" />
+                <label class="form-check-label small text-white" for="voiceKeyOnlyCheck">@L["Voice_KeyEventsOnly"]</label>
+            </div>
+
+            <div class="d-flex align-items-center justify-content-between gap-2 pt-1 border-top border-secondary">
+                <span class="small text-white-50" style="font-size: 0.72rem;">@L["Voice_EnglishOnlyNote"]</span>
+                <button type="button" class="btn btn-sm btn-outline-info fw-semibold flex-shrink-0" @onclick="VoiceNarration.SpeakSampleAsync">
+                    <i class="bi bi-play-fill me-1"></i>@L["Voice_TestButton"]
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+<style>
+    .voice-settings-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 2800;
+        background: rgba(5, 10, 20, 0.74);
+        backdrop-filter: blur(3px);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 10px;
+    }
+
+    .voice-settings-card {
+        width: min(410px, 94vw);
+        max-height: 90vh;
+        max-height: 90lvh;
+        overflow-y: auto;
+        background: #141c2b;
+        color: #f8fafc;
+        border: 1.5px solid rgba(74, 222, 128, 0.45);
+        border-radius: 14px;
+        box-shadow: 0 18px 44px rgba(0, 0, 0, 0.72);
+        padding: 14px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+    }
+
+    .voice-settings-header {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 8px;
+    }
+
+    .voice-settings-title {
+        margin: 0;
+        font-size: 1rem;
+        font-weight: 800;
+        color: #ffffff;
+    }
+</style>
+
+@code {
+    private bool _isOpen;
+
+    protected override void OnInitialized()
+    {
+        VoiceNarration.StateChanged += HandleVoiceStateChanged;
+    }
+
+    public async Task OpenAsync()
+    {
+        await VoiceNarration.InitializeAsync();
+        await VoiceNarration.RefreshBrowserVoicesAsync();
+        _isOpen = true;
+        StateHasChanged();
+    }
+
+    private void Close() => _isOpen = false;
+
+    private void HandleVoiceStateChanged() => _ = InvokeAsync(StateHasChanged);
+
+    private async Task OnEnabledChangedAsync(ChangeEventArgs e)
+    {
+        bool next = e.Value is bool b && b;
+        if (next != VoiceNarration.Settings.Enabled)
+        {
+            await VoiceNarration.ToggleEnabledAsync();
+        }
+    }
+
+    private async Task OnRateChangedAsync(ChangeEventArgs e)
+    {
+        if (double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double rate))
+        {
+            await VoiceNarration.SetRateAsync(rate);
+        }
+    }
+
+    private Task OnKeyEventsOnlyChangedAsync(ChangeEventArgs e) =>
+        VoiceNarration.SetKeyEventsOnlyAsync(e.Value is bool b && b);
+
+    public void Dispose()
+    {
+        VoiceNarration.StateChanged -= HandleVoiceStateChanged;
+    }
+}

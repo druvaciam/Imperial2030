@@ -39,7 +39,90 @@ public static class ActionSpeechFormatter
         "LeaveGame",
     };
 
+    // Non-gameplay membership events that should not flush a held Rondel move waiting for its
+    // immediate slot action (Taxation/Factory/Production/Import).
+    private static readonly HashSet<string> PresenceActionTypes = new(StringComparer.Ordinal)
+    {
+        "JoinGame",
+        "LeaveGame",
+    };
+
     private const int MaxSpokenUnitLocations = 2;
+
+    /// <summary>
+    /// Returns true if <paramref name="action"/> is a Rondel Move onto a single-resolution slot
+    /// (Taxation, Factory, Production, or Import) whose announcement can be held until the
+    /// following slot action arrives so both speak as one combined sentence.
+    /// </summary>
+    public static bool IsDeferrableRondelMove(GameActionDto? action)
+    {
+        if (action == null || action.ActionType != "Move" || !action.Nation.HasValue)
+            return false;
+        var meta = Deserialize<RondelMoveMetadata>(action.Metadata);
+        return meta != null && IsSingleResolutionRondelSlot(meta.TargetSlot);
+    }
+
+    private static bool IsSingleResolutionRondelSlot(int targetSlot) =>
+        targetSlot == RondelData.TaxationSlot
+        || targetSlot == RondelData.FactorySlot
+        || RondelData.IsProductionSlot(targetSlot)
+        || targetSlot == RondelData.ImportSlot;
+
+    /// <summary>
+    /// Stateful wrapper around <see cref="FormatBatch"/> for live games where a Rondel Move and its
+    /// immediate slot resolution (Taxation, Factory, Production, Import) arrive seconds apart (e.g.
+    /// due to bot turn delays). Holds a trailing single-resolution Rondel Move in
+    /// <paramref name="deferredRondelMove"/> until the matching slot action, an <c>EndTurn</c>, any
+    /// interrupting event (such as crossing Investor), or <paramref name="flushDeferred"/> arrives.
+    /// </summary>
+    public static List<SpeechLine> FormatBatchWithDeferredMove(
+        IEnumerable<GameActionDto>? actions,
+        ref GameActionDto? deferredRondelMove,
+        IReadOnlyDictionary<string, string>? shortNames = null,
+        bool keyEventsOnly = false,
+        bool flushDeferred = false)
+    {
+        var combined = new List<GameActionDto>();
+        if (deferredRondelMove != null)
+        {
+            combined.Add(deferredRondelMove);
+            deferredRondelMove = null;
+        }
+        if (actions != null)
+        {
+            foreach (var a in actions)
+            {
+                if (a != null) combined.Add(a);
+            }
+        }
+        if (combined.Count == 0) return new List<SpeechLine>();
+
+        combined = combined
+            .OrderBy(a => a.OrderIndex)
+            .ThenBy(a => a.Timestamp)
+            .ToList();
+
+        if (!flushDeferred)
+        {
+            int lastSignificantIdx = -1;
+            for (int i = combined.Count - 1; i >= 0; i--)
+            {
+                if (!PresenceActionTypes.Contains(combined[i].ActionType))
+                {
+                    lastSignificantIdx = i;
+                    break;
+                }
+            }
+
+            if (lastSignificantIdx >= 0 && IsDeferrableRondelMove(combined[lastSignificantIdx]))
+            {
+                deferredRondelMove = combined[lastSignificantIdx];
+                combined.RemoveAt(lastSignificantIdx);
+            }
+        }
+
+        return FormatBatch(combined, shortNames, keyEventsOnly);
+    }
 
     public static Dictionary<string, string> BuildShortNameLookup(IEnumerable<PlayerDto>? players)
     {
@@ -90,16 +173,16 @@ public static class ActionSpeechFormatter
             if (consumed[i]) continue;
             var action = ordered[i];
 
-            // 1. Coalesce consecutive InvestorPayment interest lines belonging to the same nation so
+            // 1. Coalesce consecutive Investor interest lines belonging to the same nation so
             // 4 payees read as one crisp sentence instead of 4 repetitive ones.
-            if (action.ActionType == "InvestorPayment" && TryParseInvestorPayment(action, out var firstInv) && IsCoalescableInterestType(firstInv.Type))
+            if (action.ActionType == "Investor" && TryParseInvestorPayment(action, out var firstInv) && IsCoalescableInterestType(firstInv.Type))
             {
                 var nation = action.Nation;
                 var parts = new List<string>();
                 int j = i;
                 while (j < ordered.Count
                     && !consumed[j]
-                    && ordered[j].ActionType == "InvestorPayment"
+                    && ordered[j].ActionType == "Investor"
                     && ordered[j].Nation == nation
                     && TryParseInvestorPayment(ordered[j], out var inv)
                     && IsCoalescableInterestType(inv.Type))
@@ -533,7 +616,7 @@ public static class ActionSpeechFormatter
                 return new SpeechLine($"{playerStr} receives a {meta.PaidAmount.Value} million investor bonus.", SpeechPriority.Normal);
             }
 
-            case "InvestorPayment":
+            case "Investor":
             {
                 var meta = Deserialize<InvestorMetadata>(action.Metadata);
                 if (meta == null) return null;
@@ -613,6 +696,44 @@ public static class ActionSpeechFormatter
         return new SpeechLine($"Game over. {FormatPlayer(winnerName, shortNames)} wins!", SpeechPriority.High);
     }
 
+    public static SpeechLine FormatGameOverSummary(
+        Nation? endingNation,
+        IReadOnlyList<(string PlayerName, int Score)>? rankedStandings,
+        IReadOnlyDictionary<string, string>? shortNames = null)
+    {
+        string opener = endingNation.HasValue
+            ? $"Game over! {FormatNation(endingNation.Value)} reached {GameConstants.MaxPowerPoints} power."
+            : "Game over!";
+
+        if (rankedStandings == null || rankedStandings.Count == 0)
+            return new SpeechLine(opener, SpeechPriority.High);
+
+        string first = FormatPlayer(rankedStandings[0].PlayerName, shortNames);
+        int score1 = rankedStandings[0].Score;
+
+        if (rankedStandings.Count == 1)
+            return new SpeechLine($"{opener} {first} wins with {score1} points!", SpeechPriority.High);
+
+        string second = FormatPlayer(rankedStandings[1].PlayerName, shortNames);
+        int score2 = rankedStandings[1].Score;
+        bool tiedForFirst = score1 == score2;
+
+        if (rankedStandings.Count == 2)
+        {
+            string summary = tiedForFirst
+                ? $"{first} wins on tiebreaker with {score1} points over {second}."
+                : $"{first} wins with {score1} points over {second} with {score2}.";
+            return new SpeechLine($"{opener} {summary}", SpeechPriority.High);
+        }
+
+        string third = FormatPlayer(rankedStandings[2].PlayerName, shortNames);
+        int score3 = rankedStandings[2].Score;
+        string podium = tiedForFirst
+            ? $"{first} wins on tiebreaker with {score1} points over {second}, followed by {third} with {score3}."
+            : $"{first} wins with {score1} points, ahead of {second} with {score2} and {third} with {score3}.";
+        return new SpeechLine($"{opener} {podium}", SpeechPriority.High);
+    }
+
     private static bool TryParseInvestorPayment(GameActionDto action, out InvestorMetadata metadata)
     {
         metadata = Deserialize<InvestorMetadata>(action.Metadata)!;
@@ -672,7 +793,7 @@ public static class ActionSpeechFormatter
         return trimmed;
     }
 
-    private static string FormatNation(Nation nation) => nation == Nation.USA ? "U S A" : nation.ToString();
+    private static string FormatNation(Nation nation) => nation.ToString();
 
     private static string FormatNationString(string? nationName)
     {

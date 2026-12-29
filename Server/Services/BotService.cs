@@ -72,6 +72,18 @@ public class BotService
     private Task DelayTurnStepAsync() =>
         !SkipDelays && TurnDelayMs > 0 ? Task.Delay(TurnDelayMs, _stoppingToken) : Task.CompletedTask;
 
+    // Shorter sub-step pause (2s default via UnitActionDelayMs, capped at TurnDelayMs for fast
+    // test/benchmark configs) between a bot's Rondel move, its slot resolution, and EndTurn so
+    // bots don't sit idle for 5s mid-turn while between-turn pacing stays at TurnDelayMs.
+    private Task DelaySubStepAsync()
+    {
+        if (SkipDelays) return Task.CompletedTask;
+        int ms = TurnDelayMs > 0 && UnitActionDelayMs > 0
+            ? Math.Min(TurnDelayMs, UnitActionDelayMs)
+            : Math.Max(TurnDelayMs, UnitActionDelayMs);
+        return ms > 0 ? Task.Delay(ms, _stoppingToken) : Task.CompletedTask;
+    }
+
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Bots.IBotStrategy> _rlStrategies = new();
 
     public Bots.IBotStrategy GetStrategy(Player player)
@@ -427,7 +439,7 @@ public class BotService
                 return;
             }
 
-            await DelayTurnStepAsync();
+            await DelaySubStepAsync();
 
             // Reload game state since we might have waited
             game = await ReloadGameAsync(ctx, game);
@@ -490,7 +502,7 @@ public class BotService
             // Only wait if there is something on screen to have read. The delay exists to let a viewer
             // take in what the bot just did; with no log entry it is dead time, and it stacked with the
             // post-rondel delay above to make a single silent turn take twice as long as a busy one.
-            if (slotActionWasLogged) await DelayTurnStepAsync();
+            if (slotActionWasLogged) await DelaySubStepAsync();
 
             using (ctx != null ? await _gameLocks.AcquireAsync(gameId) : null)
             {

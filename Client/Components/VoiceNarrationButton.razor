@@ -1,0 +1,47 @@
+@using Imperial2030.Client.Pages
+@using Imperial2030.Client.Services
+@using Microsoft.Extensions.Localization
+@implements IDisposable
+@inject VoiceNarrationService VoiceNarration
+@inject IStringLocalizer<GameRoom> L
+
+@if (VoiceNarration.IsSupported)
+{
+    <div class="btn-group ms-md-1 shadow-sm flex-shrink-0" role="group" style="height: 28px;">
+        <button type="button"
+                class="btn btn-sm @(VoiceNarration.Settings.Enabled ? "btn-success" : "btn-outline-light") px-2 py-0 d-inline-flex align-items-center gap-1 fw-bold"
+                style="height: 28px;"
+                @onclick="ToggleEnabledAsync"
+                title="@(VoiceNarration.Settings.Enabled ? L["Voice_ToggleOnTitle"].Value : L["Voice_ToggleOffTitle"].Value)">
+            <i class="bi @(VoiceNarration.Settings.Enabled ? "bi-volume-up-fill" : "bi-volume-mute-fill")"></i>
+            <span class="d-none d-sm-inline">@L["Voice_ToggleLabel"]</span>
+        </button>
+        <button type="button"
+                class="btn btn-sm @(VoiceNarration.Settings.Enabled ? "btn-success" : "btn-outline-light") px-1 py-0 d-inline-flex align-items-center"
+                style="height: 28px; border-left: 1px solid rgba(255,255,255,0.22);"
+                @onclick="() => OnOpenSettings.InvokeAsync()"
+                title="@L["Voice_SettingsTitle"]"
+                aria-label="@L["Voice_SettingsTitle"]">
+            <i class="bi bi-sliders2" style="font-size: 0.78rem;"></i>
+        </button>
+    </div>
+}
+
+@code {
+    [Parameter] public EventCallback OnOpenSettings { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        VoiceNarration.StateChanged += HandleVoiceStateChanged;
+        await VoiceNarration.InitializeAsync();
+    }
+
+    private void HandleVoiceStateChanged() => _ = InvokeAsync(StateHasChanged);
+
+    private Task ToggleEnabledAsync() => VoiceNarration.ToggleEnabledAsync();
+
+    public void Dispose()
+    {
+        VoiceNarration.StateChanged -= HandleVoiceStateChanged;
+    }
+}

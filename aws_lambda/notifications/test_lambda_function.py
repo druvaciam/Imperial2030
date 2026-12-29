@@ -111,6 +111,39 @@ class TestNotificationsLambda(unittest.TestCase):
         self.assertIn("Congratulations to the Winner: Alice!", by_recipient["alice@example.com"])
         self.assertNotIn("Congratulations to the Winner", by_recipient["bob@example.com"])
         self.assertNotIn("Congratulations to the Winner", by_recipient["admin@example.com"])
+        self.assertNotIn("<table", by_recipient["admin@example.com"])
+
+    @patch.object(fn, "send_email", return_value=True)
+    def test_game_finished_renders_escaped_standings_summary_table(self, mock_send) -> None:
+        payload = {
+            "GameName": "Match Table",
+            "WinnerName": "Alice",
+            "WinnerVP": 124,
+            "WinnerEmail": "alice@example.com",
+            "TurnsTaken": 79,
+            "HostName": "Alice",
+            "PlayerCount": 2,
+            "PlayerNames": ["Alice", "<Bob>"],
+            "Summary": "Ended by Russia reaching 25 Power",
+            "Standings": [
+                {"Rank": 1, "PlayerName": "Alice", "Cash": 7, "BondValue": 117, "TotalVP": 124},
+                {"Rank": 2, "PlayerName": "<Bob>", "Cash": 23, "BondValue": 54, "TotalVP": 77},
+            ],
+            "PlayerEmails": ["alice@example.com"],
+        }
+        res = fn.lambda_handler(_make_event("/api/GameFinished", payload), None)
+
+        self.assertEqual(res["statusCode"], 200)
+        html_body = mock_send.call_args_list[0].args[2]
+        self.assertIn("Final Standings", html_body)
+        self.assertIn("<table", html_body)
+        self.assertIn("Bond Value", html_body)
+        self.assertIn("Total VP", html_body)
+        self.assertIn("&#x1F451; #1", html_body)
+        self.assertIn("7&nbsp;M", html_body)
+        self.assertIn("117&nbsp;VP", html_body)
+        self.assertIn("&lt;Bob&gt;", html_body)
+        self.assertNotIn("<Bob>", html_body)
 
     @patch.object(fn, "send_email", return_value=True)
     def test_game_finished_does_not_double_email_admin_when_admin_played(self, mock_send) -> None:
