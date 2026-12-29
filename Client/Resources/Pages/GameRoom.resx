@@ -263,4 +263,24 @@
   <data name="Alert_OpenInvestor" xml:space="preserve"><value>Invest</value></data>
   <data name="Alert_OpenInvestorTitle" xml:space="preserve"><value>Open Investor panel to buy a bond or pass</value></data>
   <data name="MobileInvestor_Close" xml:space="preserve"><value>Close</value></data>
+
+  <!-- Voice narration controls -->
+  <data name="Voice_ToggleLabel" xml:space="preserve"><value>Voice</value></data>
+  <data name="Voice_ToggleOnTitle" xml:space="preserve"><value>Voice narration is on — click to mute</value></data>
+  <data name="Voice_ToggleOffTitle" xml:space="preserve"><value>Enable English voice narration of game actions</value></data>
+  <data name="Voice_SettingsTitle" xml:space="preserve"><value>Voice Narration Settings</value></data>
+  <data name="Voice_EnableLabel" xml:space="preserve"><value>Narrate game actions (English)</value></data>
+  <data name="Voice_EngineLabel" xml:space="preserve"><value>Speech Engine</value></data>
+  <data name="Voice_EngineBrowser" xml:space="preserve"><value>Browser (Instant)</value></data>
+  <data name="Voice_EngineKokoro" xml:space="preserve"><value>Kokoro Neural HD (~{0} MB once)</value></data>
+  <data name="Voice_VoiceLabel" xml:space="preserve"><value>Voice</value></data>
+  <data name="Voice_AutoBest" xml:space="preserve"><value>Auto (Best available)</value></data>
+  <data name="Voice_SpeedLabel" xml:space="preserve"><value>Speed: {0}×</value></data>
+  <data name="Voice_KeyEventsOnly" xml:space="preserve"><value>Key events only (skip individual unit moves)</value></data>
+  <data name="Voice_TestButton" xml:space="preserve"><value>Test Voice</value></data>
+  <data name="Voice_KokoroLoading" xml:space="preserve"><value>Loading Neural HD ({0}%) — using Browser voice meanwhile</value></data>
+  <data name="Voice_KokoroLoadingMb" xml:space="preserve"><value>Loading Neural HD: {0} / {1} MB ({2}%) — using Browser voice meanwhile</value></data>
+  <data name="Voice_KokoroReady" xml:space="preserve"><value>Neural HD ready ({0})</value></data>
+  <data name="Voice_KokoroError" xml:space="preserve"><value>Neural HD unavailable ({0}) — using Browser voice</value></data>
+  <data name="Voice_EnglishOnlyNote" xml:space="preserve"><value>Spoken commentary is English-only and skips End-turn/phase bookkeeping.</value></data>
 </root>
