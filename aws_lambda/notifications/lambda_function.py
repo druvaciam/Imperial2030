@@ -171,6 +171,58 @@ def _handle_game_started(data: dict[str, Any]) -> dict[str, Any]:
     return _json_response(200, "GameStarted processed.")
 
 
+def _render_standings_table(standings: Any) -> str:
+    """Render an email-safe leaderboard table matching the Game Over results pop-up."""
+    if not isinstance(standings, list) or not standings:
+        return ""
+
+    rows_html: list[str] = []
+    for idx, entry in enumerate(standings, start=1):
+        if not isinstance(entry, dict):
+            continue
+        rank = _get_field(entry, "Rank", idx)
+        player_name = _get_field(entry, "PlayerName", "")
+        cash = _get_field(entry, "Cash", 0)
+        bond_value = _get_field(entry, "BondValue", 0)
+        total_vp = _get_field(entry, "TotalVP", 0)
+
+        is_winner = rank == 1
+        row_bg = "#fef3c7" if is_winner else ("#ffffff" if idx % 2 == 1 else "#f8fafc")
+        rank_label = f"&#x1F451; #{_esc(rank)}" if is_winner else f"#{_esc(rank)}"
+        name_weight = "font-weight:bold;" if is_winner else "font-weight:600;"
+        vp_color = "#b45309" if is_winner else "#0f172a"
+
+        rows_html.append(
+            f'<tr style="background-color:{row_bg};border-bottom:1px solid #e2e8f0;">'
+            f'<td style="padding:8px 10px;text-align:left;white-space:nowrap;{name_weight}">{rank_label}</td>'
+            f'<td style="padding:8px 10px;text-align:left;{name_weight}color:#0f172a;">{_esc(player_name)}</td>'
+            f'<td style="padding:8px 10px;text-align:right;white-space:nowrap;color:#15803d;">{_esc(cash)}&nbsp;M</td>'
+            f'<td style="padding:8px 10px;text-align:right;white-space:nowrap;color:#0369a1;">{_esc(bond_value)}&nbsp;VP</td>'
+            f'<td style="padding:8px 10px;text-align:right;white-space:nowrap;font-weight:bold;color:{vp_color};">{_esc(total_vp)}</td>'
+            f"</tr>"
+        )
+
+    if not rows_html:
+        return ""
+
+    return (
+        '<h3 style="margin:16px 0 8px 0;">Final Standings</h3>'
+        '<table style="border-collapse:collapse;width:100%;max-width:560px;'
+        'font-family:Arial,Helvetica,sans-serif;font-size:14px;border:1px solid #cbd5e1;">'
+        "<thead>"
+        '<tr style="background-color:#1e293b;color:#ffffff;">'
+        '<th style="padding:8px 10px;text-align:left;">Rank</th>'
+        '<th style="padding:8px 10px;text-align:left;">Player</th>'
+        '<th style="padding:8px 10px;text-align:right;">Cash</th>'
+        '<th style="padding:8px 10px;text-align:right;">Bond Value</th>'
+        '<th style="padding:8px 10px;text-align:right;">Total VP</th>'
+        "</tr>"
+        "</thead>"
+        f'<tbody>{"".join(rows_html)}</tbody>'
+        "</table>"
+    )
+
+
 def _handle_game_finished(data: dict[str, Any]) -> dict[str, Any]:
     game_name = str(_get_field(data, "GameName", "") or "")
     winner_name = _get_field(data, "WinnerName", "")
@@ -182,24 +234,27 @@ def _handle_game_finished(data: dict[str, Any]) -> dict[str, Any]:
     host_name = _get_field(data, "HostName", "")
     player_count = _get_field(data, "PlayerCount", 0)
     player_names = _get_field(data, "PlayerNames", [])
+    standings = _get_field(data, "Standings", [])
     variant = bool(_get_field(data, "VariantBonusOnlyForTaxIncreases", False))
     summary = _get_field(data, "Summary", "")
     player_emails = _get_field(data, "PlayerEmails", []) or []
 
+    standings_html = _render_standings_table(standings)
+
     subject = f"Imperial 2030: Game '{game_name}' has finished!"
     shared_html = (
         f"<p><strong>Winner:</strong> {_esc(winner_name)} ({_esc(winner_vp)} VP)</p>"
+        f"<p><strong>Summary:</strong> {_esc(summary)}</p>"
+        f"{standings_html}"
+        f"<p><strong>Turns Taken:</strong> {_esc(turns_taken)}</p>"
         f"<p><strong>Started:</strong> {_esc(started_date)}</p>"
+        f"<p><strong>Finished:</strong> {_esc(finished_date)}</p>"
         f"<p><strong>Host:</strong> {_esc(host_name)}</p>"
-        f"<p><strong>Players:</strong> {_esc(player_count)}</p>"
-        f"<p><strong>Names:</strong> {_esc_join(player_names)}</p>"
+        f"<p><strong>Players:</strong> {_esc(player_count)} ({_esc_join(player_names)})</p>"
         f"<p><strong>Special Rules:</strong></p>"
         f"<ul>"
         f"<li>Variant Bonus Only For Tax Increases: {'Checked' if variant else 'Not Checked'}</li>"
         f"</ul>"
-        f"<p><strong>Turns Taken:</strong> {_esc(turns_taken)}</p>"
-        f"<p><strong>Finished:</strong> {_esc(finished_date)}</p>"
-        f"<p><strong>Summary:</strong> {_esc(summary)}</p>"
     )
 
     base_html = f"<h1>Game Finished: {_esc(game_name)}</h1>{shared_html}"

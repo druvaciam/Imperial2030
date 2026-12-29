@@ -131,6 +131,50 @@ namespace Imperial2030.Functions
             }
         }
 
+        private static string RenderStandingsTable(List<GameStandingPayload>? standings)
+        {
+            if (standings == null || standings.Count == 0)
+            {
+                return string.Empty;
+            }
+
+            var rows = new List<string>(standings.Count);
+            for (int i = 0; i < standings.Count; i++)
+            {
+                var entry = standings[i];
+                int rank = entry.Rank > 0 ? entry.Rank : i + 1;
+                bool isWinner = rank == 1;
+                string rowBg = isWinner ? "#fef3c7" : (i % 2 == 0 ? "#ffffff" : "#f8fafc");
+                string rankLabel = isWinner ? $"&#x1F451; #{rank}" : $"#{rank}";
+                string nameWeight = isWinner ? "font-weight:bold;" : "font-weight:600;";
+                string vpColor = isWinner ? "#b45309" : "#0f172a";
+
+                rows.Add(
+                    $"<tr style=\"background-color:{rowBg};border-bottom:1px solid #e2e8f0;\">" +
+                    $"<td style=\"padding:8px 10px;text-align:left;white-space:nowrap;{nameWeight}\">{rankLabel}</td>" +
+                    $"<td style=\"padding:8px 10px;text-align:left;{nameWeight}color:#0f172a;\">{Esc(entry.PlayerName)}</td>" +
+                    $"<td style=\"padding:8px 10px;text-align:right;white-space:nowrap;color:#15803d;\">{entry.Cash}&nbsp;M</td>" +
+                    $"<td style=\"padding:8px 10px;text-align:right;white-space:nowrap;color:#0369a1;\">{entry.BondValue}&nbsp;VP</td>" +
+                    $"<td style=\"padding:8px 10px;text-align:right;white-space:nowrap;font-weight:bold;color:{vpColor};\">{entry.TotalVP}</td>" +
+                    "</tr>");
+            }
+
+            return "<h3 style=\"margin:16px 0 8px 0;\">Final Standings</h3>" +
+                   "<table style=\"border-collapse:collapse;width:100%;max-width:560px;" +
+                   "font-family:Arial,Helvetica,sans-serif;font-size:14px;border:1px solid #cbd5e1;\">" +
+                   "<thead>" +
+                   "<tr style=\"background-color:#1e293b;color:#ffffff;\">" +
+                   "<th style=\"padding:8px 10px;text-align:left;\">Rank</th>" +
+                   "<th style=\"padding:8px 10px;text-align:left;\">Player</th>" +
+                   "<th style=\"padding:8px 10px;text-align:right;\">Cash</th>" +
+                   "<th style=\"padding:8px 10px;text-align:right;\">Bond Value</th>" +
+                   "<th style=\"padding:8px 10px;text-align:right;\">Total VP</th>" +
+                   "</tr>" +
+                   "</thead>" +
+                   $"<tbody>{string.Concat(rows)}</tbody>" +
+                   "</table>";
+        }
+
         [Function("GameFinished")]
         public async Task<HttpResponseData> GameFinished([HttpTrigger(AuthorizationLevel.Function, "post")] HttpRequestData req)
         {
@@ -144,19 +188,20 @@ namespace Imperial2030.Functions
                     return req.CreateResponse(HttpStatusCode.BadRequest);
                 }
 
+                var standingsHtml = RenderStandingsTable(data.Standings);
                 var subject = $"Imperial 2030: Game '{data.GameName}' has finished!";
                 string sharedHtmlContent = $"<p><strong>Winner:</strong> {Esc(data.WinnerName)} ({data.WinnerVP} VP)</p>" +
+                                           $"<p><strong>Summary:</strong> {Esc(data.Summary)}</p>" +
+                                           standingsHtml +
+                                           $"<p><strong>Turns Taken:</strong> {data.TurnsTaken}</p>" +
                                            $"<p><strong>Started:</strong> {data.StartedDate:yyyy-MM-dd HH:mm:ss}</p>" +
+                                           $"<p><strong>Finished:</strong> {data.FinishedDate:yyyy-MM-dd HH:mm:ss}</p>" +
                                            $"<p><strong>Host:</strong> {Esc(data.HostName)}</p>" +
-                                           $"<p><strong>Players:</strong> {data.PlayerCount}</p>" +
-                                           $"<p><strong>Names:</strong> {EscJoin(data.PlayerNames)}</p>" +
+                                           $"<p><strong>Players:</strong> {data.PlayerCount} ({EscJoin(data.PlayerNames)})</p>" +
                                            $"<p><strong>Special Rules:</strong></p>" +
                                            $"<ul>" +
                                            $"<li>Variant Bonus Only For Tax Increases: {(data.VariantBonusOnlyForTaxIncreases ? "Checked" : "Not Checked")}</li>" +
-                                           $"</ul>" +
-                                           $"<p><strong>Turns Taken:</strong> {data.TurnsTaken}</p>" +
-                                           $"<p><strong>Finished:</strong> {data.FinishedDate:yyyy-MM-dd HH:mm:ss}</p>" +
-                                           $"<p><strong>Summary:</strong> {Esc(data.Summary)}</p>";
+                                           $"</ul>";
 
                 string baseHtmlContent = $"<h1>Game Finished: {Esc(data.GameName)}</h1>{sharedHtmlContent}";
 
@@ -275,9 +320,19 @@ namespace Imperial2030.Functions
         public string HostName { get; set; } = string.Empty;
         public int PlayerCount { get; set; }
         public List<string> PlayerNames { get; set; } = new List<string>();
+        public List<GameStandingPayload> Standings { get; set; } = new List<GameStandingPayload>();
         public bool VariantBonusOnlyForTaxIncreases { get; set; }
         public string Summary { get; set; } = string.Empty;
         public List<string> PlayerEmails { get; set; } = new List<string>();
+    }
+
+    public class GameStandingPayload
+    {
+        public int Rank { get; set; }
+        public string PlayerName { get; set; } = string.Empty;
+        public int Cash { get; set; }
+        public int BondValue { get; set; }
+        public int TotalVP { get; set; }
     }
 
     public class PasswordResetPayload
