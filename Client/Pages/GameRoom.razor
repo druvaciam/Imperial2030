@@ -114,10 +114,10 @@ else
                             var currentRespondingNation = myDefendingNations.First();
                                         <p class="mb-3 small">@((MarkupString)L["Battle_Prompt", Names.Nation(game.PendingBattleAggressorNation), Names.Nation(currentRespondingNation), Names.Nation(currentRespondingNation)].Value)</p>
                                         <div class="d-flex flex-column gap-2 mt-2">
-                                            <button class="btn btn-sm btn-success fw-bold" @onclick="() => RespondToBattle(false)">
+                                            <button class="btn btn-sm btn-success fw-bold" disabled="@isSubmitting" @onclick="() => RespondToBattle(false)">
                                                 <i class="oi oi-thumb-up"></i> @L["Battle_AcceptPeace"]
                                             </button>
-                                            <button class="btn btn-sm btn-danger fw-bold" @onclick="() => RespondToBattle(true)">
+                                            <button class="btn btn-sm btn-danger fw-bold" disabled="@isSubmitting" @onclick="() => RespondToBattle(true)">
                                                 <i class="oi oi-fire"></i> @L["Battle_Fight"]
                                             </button>
                                         </div>
@@ -155,11 +155,13 @@ else
                                         <div class="d-flex flex-column gap-2 mt-2">
                                             <button class="btn btn-sm btn-success fw-bold @(hasInvestment ? "pulse-valid-invest" : "")" 
                                                     title="@L["Swiss_ForceStopTitle", totalInterest]"
+                                                    disabled="@isSubmitting"
                                                     @onclick="() => RespondToSwissBank(true)">
                                                 <i class="oi oi-media-pause"></i> @L["Swiss_ForceStop"]
                                             </button>
                                             <button class="btn btn-sm btn-danger fw-bold @(!hasInvestment ? "pulse-pass-invest" : "")" 
                                                     title="@L["Swiss_AllowPassTitle"]"
+                                                    disabled="@isSubmitting"
                                                     @onclick="() => RespondToSwissBank(false)">
                                                 <i class="oi oi-media-skip-forward"></i> @L["Swiss_AllowPass"]
                                             </button>
@@ -761,6 +763,92 @@ else
                                     disabled="@isTogglingPause">
                                 <i class="bi bi-play-fill"></i> @L["TopBar_Resume"]
                             </button>
+                        }
+                    </div>
+                </div>
+            </div>
+        }
+        else if (game.Status == GameStatus.InProgress && game.PendingBattleTerritoryId != null && (MyPlayer != null || string.IsNullOrEmpty(observerLimitMessage)))
+        {
+            var battleMyDefendingNations = game.PendingBattleDefenders
+                .Where(d => game.NationStates.Any(ns => ns.Nation == d && ns.ControllerId == MyPlayer?.Id))
+                .ToList();
+            bool battleAmIDefender = battleMyDefendingNations.Any();
+            var battleTerritoryName = Names.Territory(game.PendingBattleTerritoryId);
+
+            <div class="turn-alert-wrapper">
+                <div class="turn-alert-overlay" style="background: linear-gradient(135deg, rgba(211, 84, 0, 0.96) 0%, rgba(160, 64, 0, 0.96) 100%); --alert-color: rgba(230, 126, 34, 0.96);">
+                    <div class="alert-content">
+                        <h3><i class="bi bi-exclamation-triangle-fill me-2"></i>@L["Battle_PendingTitle"]</h3>
+                        @if (battleAmIDefender)
+                        {
+                            var respondingNation = battleMyDefendingNations.First();
+                            <small>@L["Alert_BattleDefenderSub", battleTerritoryName, Names.Nation(game.PendingBattleAggressorNation), Names.Nation(respondingNation)]</small>
+                            <button type="button"
+                                    class="btn btn-sm btn-success fw-bold turn-alert-mobile-action turn-alert-battle-btn"
+                                    disabled="@isSubmitting"
+                                    @onclick="() => RespondToBattle(false)">
+                                <i class="bi bi-hand-thumbs-up-fill me-1"></i>@L["Battle_AcceptPeace"]
+                            </button>
+                            <button type="button"
+                                    class="btn btn-sm btn-danger fw-bold turn-alert-mobile-action turn-alert-battle-btn"
+                                    disabled="@isSubmitting"
+                                    @onclick="() => RespondToBattle(true)">
+                                <i class="bi bi-fire me-1"></i>@L["Battle_Fight"]
+                            </button>
+                        }
+                        else
+                        {
+                            <small>@L["Alert_BattleWaitingSub", battleTerritoryName, string.Join(", ", game.PendingBattleDefenders.Select(d => Names.Nation(d)))]</small>
+                            <span class="spinner-border spinner-border-sm text-light" role="status" aria-hidden="true"></span>
+                        }
+                    </div>
+                </div>
+            </div>
+        }
+        else if (game.Status == GameStatus.InProgress && game.PendingSwissBankForceNation != null && (MyPlayer != null || string.IsNullOrEmpty(observerLimitMessage)))
+        {
+            bool swissAmIResponder = MyPlayer != null && game.PendingSwissBankResponders.Contains(MyPlayer.Id);
+            var swissNationName = Names.Nation(game.PendingSwissBankForceNation);
+
+            <div class="turn-alert-wrapper">
+                <div class="turn-alert-overlay" style="background: linear-gradient(135deg, rgba(23, 162, 184, 0.96) 0%, rgba(17, 122, 139, 0.96) 100%); --alert-color: rgba(23, 162, 184, 0.96);">
+                    <div class="alert-content">
+                        <h3><i class="bi bi-bank2 me-2"></i>@L["Swiss_Title"]</h3>
+                        @if (swissAmIResponder)
+                        {
+                            int swissInterest = MyPlayer!.Bonds
+                                .Where(b => b.Nation == game.PendingSwissBankForceNation)
+                                .Sum(b => b.Interest);
+                            bool swissHasInvestment = swissInterest > 0;
+
+                            <small>
+                                @(swissHasInvestment
+                                    ? L["Alert_SwissResponderInterestSub", swissNationName, swissInterest]
+                                    : L["Alert_SwissResponderNoInterestSub", swissNationName])
+                            </small>
+                            <button type="button"
+                                    class="btn btn-sm btn-success fw-bold turn-alert-mobile-action turn-alert-battle-btn @(swissHasInvestment ? "pulse-valid-invest" : "")"
+                                    title="@L["Swiss_ForceStopTitle", swissInterest]"
+                                    disabled="@isSubmitting"
+                                    @onclick="() => RespondToSwissBank(true)">
+                                <i class="bi bi-pause-fill me-1"></i>@L["Swiss_ForceStop"]
+                            </button>
+                            <button type="button"
+                                    class="btn btn-sm btn-danger fw-bold turn-alert-mobile-action turn-alert-battle-btn @(!swissHasInvestment ? "pulse-pass-invest" : "")"
+                                    title="@L["Swiss_AllowPassTitle"]"
+                                    disabled="@isSubmitting"
+                                    @onclick="() => RespondToSwissBank(false)">
+                                <i class="bi bi-skip-forward-fill me-1"></i>@L["Swiss_AllowPass"]
+                            </button>
+                        }
+                        else
+                        {
+                            var swissResponderNames = game.Players
+                                .Where(p => game.PendingSwissBankResponders.Contains(p.Id))
+                                .Select(p => p.UserName);
+                            <small>@L["Alert_SwissWaitingSub", swissNationName, string.Join(", ", swissResponderNames)]</small>
+                            <span class="spinner-border spinner-border-sm text-light" role="status" aria-hidden="true"></span>
                         }
                     </div>
                 </div>
@@ -1904,6 +1992,10 @@ else
         line-height: 1.25;
         border-radius: 999px;
         box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+    }
+
+    .turn-alert-battle-btn {
+        border: 1px solid rgba(255, 255, 255, 0.7);
     }
 
     .mobile-rondel-backdrop {

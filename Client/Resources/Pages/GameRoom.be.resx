@@ -263,6 +263,11 @@
   <data name="Alert_OpenInvestor" xml:space="preserve"><value>Інвеставаць</value></data>
   <data name="Alert_OpenInvestorTitle" xml:space="preserve"><value>Адкрыць панэль інвестара, каб купіць аблігацыю або прапусціць</value></data>
   <data name="MobileInvestor_Close" xml:space="preserve"><value>Закрыць</value></data>
+  <data name="Alert_BattleDefenderSub" xml:space="preserve"><value>{0}: {1} мірна ўвайшлі — адказ за {2}</value></data>
+  <data name="Alert_BattleWaitingSub" xml:space="preserve"><value>{0}: Чакаем адказу ад {1}...</value></data>
+  <data name="Alert_SwissResponderInterestSub" xml:space="preserve"><value>{0} прапускае Інвестара (вашы адсоткі: ${1}M)</value></data>
+  <data name="Alert_SwissResponderNoInterestSub" xml:space="preserve"><value>{0} прапускае Інвестара (адсоткаў няма)</value></data>
+  <data name="Alert_SwissWaitingSub" xml:space="preserve"><value>{0} прапускае Інвестара — чакаем {1}...</value></data>
 
   <!-- Voice narration controls -->
   <data name="Voice_ToggleLabel" xml:space="preserve"><value>Голас</value></data>
