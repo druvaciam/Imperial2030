@@ -10,14 +10,69 @@
 @{
     double clampedZoom = Math.Clamp(ZoomLevel, 1.0, 3.0);
     bool isZoomed = clampedZoom > 1.01;
+    var destroyableFactories = GetDestroyableFactoryTerritories();
+    bool hasManeuverPhaseAction = IsMyTurn && Game?.ManeuverState?.Phase != ManeuverPhase.None;
+    bool hasStationaryBattle = CanInitiateStationaryBattle();
+    bool hasToggleHostility = CanToggleHostility();
+    bool hasOverlayActions = hasManeuverPhaseAction
+        || selectedUnitId.HasValue
+        || hasStationaryBattle
+        || hasToggleHostility
+        || destroyableFactories.Count > 0;
 }
-<div class="map-container position-relative @(isZoomed ? "is-zoomed" : "")" style="flex: 1; width: 100%;">
-    @if (selectedUnitId.HasValue)
+<div class="map-outer @(isZoomed ? "is-zoomed" : "")">
+    @if (hasOverlayActions)
     {
-        <div class="position-absolute top-0 start-50 translate-middle-x mt-2 p-2 bg-warning text-dark rounded shadow fw-bold" style="z-index: 1000; opacity: 0.9; cursor: pointer;" @onclick="DeselectUnit">
-            @L["UnitSelectedBanner"]
+        <div class="d-flex align-items-center justify-content-center flex-wrap gap-2 map-overlay-action-buttons">
+            @if (hasManeuverPhaseAction)
+            {
+                <div class="d-flex align-items-center gap-2 rounded-pill shadow-lg map-action-pill">
+                    <span class="small text-uppercase text-white fw-bold mb-0" style="letter-spacing: 1px; line-height: 1;">@(Game?.ManeuverState?.Phase != null ? Names.ManeuverPhase(Game.ManeuverState.Phase) : "")</span>
+                    <button type="button" class="btn btn-warning btn-sm rounded-pill fw-bold py-0 px-3 @(isHighlightingEndPhase ? "btn-endturn-pulse" : "")" style="font-size: 0.75rem; line-height: 1.5;" @onclick="NextPhase">@L["EndPhase"]</button>
+                </div>
+            }
+
+            @if (selectedUnitId.HasValue)
+            {
+                <div class="d-flex align-items-center rounded-pill shadow-lg map-action-pill">
+                    <button type="button"
+                            class="btn btn-warning btn-sm rounded-pill fw-bold py-0 px-2 text-dark d-inline-flex align-items-center gap-1"
+                            style="font-size: 0.75rem; line-height: 1.5;"
+                            title="@L["UnitSelectedBanner"]"
+                            @onclick="DeselectUnit">
+                        <i class="bi bi-x-circle-fill" aria-hidden="true"></i>@L["UnitSelected_Deselect"]
+                    </button>
+                </div>
+            }
+
+            @if (hasStationaryBattle)
+            {
+                <div class="d-flex align-items-center rounded-pill shadow-lg map-action-pill">
+                    <button type="button" class="btn btn-danger btn-sm rounded-pill fw-bold py-0 px-3" style="font-size: 0.75rem; line-height: 1.5;" @onclick="OpenStationaryBattleModal">@L["BattleButton"]</button>
+                </div>
+            }
+
+            @if (hasToggleHostility)
+            {
+                <div class="d-flex align-items-center rounded-pill shadow-lg map-action-pill">
+                    <button type="button" class="btn rounded-pill fw-bold py-0 px-3 btn-sm @(GetSelectedUnit()?.IsHostile == true ? "btn-success" : "btn-danger")" style="font-size: 0.75rem; line-height: 1.5;" @onclick="ToggleHostility">
+                        @(GetSelectedUnit()?.IsHostile == true ? L["MakeFriendly"] : L["MakeHostile"])
+                    </button>
+                </div>
+            }
+
+            @foreach (var destroyTerritoryId in destroyableFactories)
+            {
+                <div class="d-flex align-items-center rounded-pill shadow-lg map-action-pill">
+                    <button type="button" class="btn btn-danger btn-sm rounded-pill fw-bold py-0 px-3" style="font-size: 0.75rem; line-height: 1.5;" @onclick="() => OpenDestroyFactoryModal(destroyTerritoryId)">
+                        @L["Destroy_Confirm"]: @Names.Territory(destroyTerritoryId)
+                    </button>
+                </div>
+            }
         </div>
     }
+
+<div class="map-container position-relative @(isZoomed ? "is-zoomed" : "")" style="flex: 1; width: 100%;">
 
     @if (ShowConvoyModal)
     {
@@ -1761,45 +1816,27 @@
   </g>
 </svg>
 </div>
-
-
-    <div class="d-flex align-items-center gap-2 map-overlay-action-buttons">
-        @if (IsMyTurn && Game?.ManeuverState?.Phase != ManeuverPhase.None)
-        {
-            <div class="d-flex align-items-center gap-2 rounded-pill shadow-lg" style="background: rgba(30,30,40,0.85); padding: 5px 12px; border: 1px solid rgba(255,255,255,0.15); backdrop-filter: blur(4px);">
-                <span class="small text-uppercase text-white fw-bold mb-0" style="letter-spacing: 1px; line-height: 1;">@(Game?.ManeuverState?.Phase != null ? Names.ManeuverPhase(Game.ManeuverState.Phase) : "")</span>
-                <button class="btn btn-warning btn-sm rounded-pill fw-bold py-0 px-3 @(isHighlightingEndPhase ? "btn-endturn-pulse" : "")" style="font-size: 0.75rem; line-height: 1.5;" @onclick="NextPhase">@L["EndPhase"]</button>
-            </div>
-        }
-
-        @if (CanInitiateStationaryBattle())
-        {
-            <div class="d-flex align-items-center rounded-pill shadow-lg" style="background: rgba(30,30,40,0.85); padding: 5px 6px; border: 1px solid rgba(255,255,255,0.15); backdrop-filter: blur(4px);">
-                 <button class="btn btn-danger btn-sm rounded-pill fw-bold py-0 px-3" style="font-size: 0.75rem; line-height: 1.5;" @onclick="OpenStationaryBattleModal">@L["BattleButton"]</button>
-            </div>
-        }
-
-        @if (CanToggleHostility())
-        {
-            <div class="d-flex align-items-center rounded-pill shadow-lg" style="background: rgba(30,30,40,0.85); padding: 5px 6px; border: 1px solid rgba(255,255,255,0.15); backdrop-filter: blur(4px);">
-                 <button class="btn rounded-pill fw-bold py-0 px-3 btn-sm @(GetSelectedUnit()?.IsHostile == true ? "btn-success" : "btn-danger")" style="font-size: 0.75rem; line-height: 1.5;" @onclick="ToggleHostility">
-                     @(GetSelectedUnit()?.IsHostile == true ? L["MakeFriendly"] : L["MakeHostile"])
-                 </button>
-            </div>
-        }
-
-        @foreach (var destroyTerritoryId in GetDestroyableFactoryTerritories())
-        {
-            <div class="d-flex align-items-center rounded-pill shadow-lg" style="background: rgba(30,30,40,0.85); padding: 5px 6px; border: 1px solid rgba(255,255,255,0.15); backdrop-filter: blur(4px);">
-                 <button class="btn btn-danger btn-sm rounded-pill fw-bold py-0 px-3" style="font-size: 0.75rem; line-height: 1.5;" @onclick="() => OpenDestroyFactoryModal(destroyTerritoryId)">
-                     @L["Destroy_Confirm"]: @Names.Territory(destroyTerritoryId)
-                 </button>
-            </div>
-        }
-    </div>
+</div>
 </div>
 
 <style>
+    .map-outer {
+        flex: 1;
+        min-height: 0;
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        position: relative;
+    }
+
+    .map-action-pill {
+        background: rgba(30, 30, 40, 0.88);
+        padding: 4px 8px;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        backdrop-filter: blur(4px);
+    }
+
     .map-container {
         width: 100%;
         height: 100%;
@@ -1841,7 +1878,33 @@
         aspect-ratio: 1200 / 841;
     }
 
+    /* Desktop (>=1400px): float action pills inside the 45px top safe zone, right-aligned beside the turn banner. */
+    .map-overlay-action-buttons {
+        position: absolute;
+        top: -38px;
+        right: 10px;
+        z-index: 2500;
+        width: max-content;
+        max-width: calc(100% - 20px);
+    }
+
     @@media (max-width: 1399.98px) {
+        .map-outer {
+            flex: 0 0 auto;
+        }
+        /* Phones & tablets: place maneuver/deselect/battle pills in normal flow directly above
+           the map so they never overlap the static "IT IS YOUR MOVE!" banner or the map itself. */
+        .map-overlay-action-buttons {
+            position: static;
+            top: auto;
+            right: auto;
+            left: auto;
+            transform: none;
+            width: 100%;
+            max-width: 100%;
+            margin-bottom: 4px;
+            padding: 0 4px;
+        }
         .map-container {
             flex: 0 0 auto !important;
             aspect-ratio: 1200 / 841;
@@ -1876,6 +1939,21 @@
        zoomed, expand the viewport across all available horizontal space while scaling the SVG from
        its true 1x fit width (min of viewport width and lvh-fitted width) so 1.1x is truly +10%. */
     @@media (max-width: 1399.98px) and (orientation: landscape) and (max-height: 549.98px) {
+        .map-outer {
+            width: auto;
+            flex: 0 0 auto;
+        }
+        .map-outer.is-zoomed {
+            flex: 1 1 0;
+            width: 100%;
+            min-width: 0;
+        }
+        .map-overlay-action-buttons {
+            margin-bottom: 2px;
+        }
+        .map-action-pill {
+            padding: 2px 6px;
+        }
         .map-container {
             width: auto !important;
             height: calc(100vh - 38px) !important;
@@ -1892,24 +1970,6 @@
         }
         .map-container.is-zoomed .map-zoom-viewport.is-zoomed .map-zoom-svg {
             width: min(calc(100% * var(--map-zoom, 1)), calc((100lvh - 38px) * 1200 / 841 * var(--map-zoom, 1)));
-        }
-    }
-    /* Default narrow container: stacked HUD */
-    .map-overlay-action-buttons {
-        position: absolute;
-        top: -36px;
-        left: 50%;
-        transform: translateX(-50%);
-        z-index: 2500;
-        width: max-content;
-    }
-    /* Wide container: right aligned */
-    @@container mainboard (min-width: 800px) {
-        .map-overlay-action-buttons {
-            top: -38px;
-            right: 10px;
-            left: unset;
-            transform: none;
         }
     }
     .world-map {
