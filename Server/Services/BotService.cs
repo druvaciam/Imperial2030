@@ -21,6 +21,7 @@ public class BotService
     private readonly ILogger<BotService> _logger;
     private readonly IGameLockManager _gameLocks;
     private readonly GameSnapshotCache? _snapshotCache;
+    private readonly BotVoiceHoldTracker? _voiceHoldTracker;
     private readonly CancellationToken _stoppingToken;
     private readonly ManualResetEventSlim _loopsDrained = new(initialState: true);
     private int _activeLoops;
@@ -44,7 +45,8 @@ public class BotService
         IGameLockManager? gameLocks = null,
         GameSnapshotCache? snapshotCache = null,
         BotTimingOptions? timingOptions = null,
-        IHostApplicationLifetime? hostLifetime = null)
+        IHostApplicationLifetime? hostLifetime = null,
+        BotVoiceHoldTracker? voiceHoldTracker = null)
     {
         _scopeFactory = scopeFactory;
         _hubContext = hubContext;
@@ -52,6 +54,7 @@ public class BotService
         _logger = logger;
         _gameLocks = gameLocks ?? GameLockManager.Shared;
         _snapshotCache = snapshotCache;
+        _voiceHoldTracker = voiceHoldTracker;
         var timing = timingOptions ?? new BotTimingOptions();
         TurnDelayMs = timing.TurnDelayMs;
         UnitActionDelayMs = timing.UnitActionDelayMs;
@@ -401,6 +404,14 @@ public class BotService
 
         if (!nationState.HasMovedThisTurn)
         {
+            // Hold before starting the next bot's Rondel move (outside the game lock) if an active
+            // seated player's voice narration is catching up. Bounded by BotVoiceHoldTracker's cap
+            // and completely skipped in training/benchmark runs (SkipDelays or ctx == null).
+            if (!SkipDelays && ctx != null && _voiceHoldTracker != null)
+            {
+                await _voiceHoldTracker.WaitUntilClearAsync(gameId, cancellationToken: _stoppingToken);
+            }
+
             bool shouldPause = false;
             using (ctx != null ? await _gameLocks.AcquireAsync(gameId) : null)
             {

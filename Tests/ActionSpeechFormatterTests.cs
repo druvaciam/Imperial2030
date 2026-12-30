@@ -84,9 +84,8 @@ public class ActionSpeechFormatterTests
         };
 
         var allLines = ActionSpeechFormatter.FormatBatch(new[] { move, stay }, keyEventsOnly: false);
-        Assert.Equal(2, allLines.Count);
+        Assert.Single(allLines);
         Assert.Equal("Russia moves a hostile army from Moscow to Ukraine.", allLines[0].Text);
-        Assert.Equal("India's fleet holds Mumbai.", allLines[1].Text);
 
         var keyOnly = ActionSpeechFormatter.FormatBatch(new[] { move, stay }, keyEventsOnly: true);
         Assert.Empty(keyOnly);
@@ -602,5 +601,204 @@ public class ActionSpeechFormatterTests
         Assert.Equal(
             "Game over! USA reached 25 power. Alpha wins on tiebreaker with 96 points over Charlie, followed by Bravo with 84.",
             tiebreak.Text);
+    }
+
+    [Fact]
+    public void CondensedModeSkipsNegotiationChatterAndSummarizesManeuversWhileKeepingBattles()
+    {
+        var actions = new List<GameActionDto>
+        {
+            new()
+            {
+                OrderIndex = 1,
+                ActionType = "MoveFleet",
+                Nation = Nation.Russia,
+                Metadata = JsonSerializer.Serialize(new ActionMetadata
+                {
+                    FromTerritoryId = "SeaOfJapan",
+                    ToTerritoryId = "ChinaSea",
+                    IsHostileMove = false,
+                    DefendersStr = "China"
+                })
+            },
+            new()
+            {
+                OrderIndex = 2,
+                ActionType = "BattleResponse",
+                Nation = Nation.China,
+                Metadata = JsonSerializer.Serialize(new ActionMetadata
+                {
+                    TerritoryId = "ChinaSea",
+                    RespondingNationStr = "China"
+                })
+            },
+            new()
+            {
+                OrderIndex = 3,
+                ActionType = "AllPartiesPeace",
+                Nation = Nation.Russia,
+                Metadata = JsonSerializer.Serialize(new ActionMetadata { TerritoryId = "ChinaSea" })
+            },
+            new()
+            {
+                OrderIndex = 4,
+                ActionType = "ToggleHostility",
+                Nation = Nation.Russia,
+                Metadata = JsonSerializer.Serialize(new HostilityMetadata
+                {
+                    TerritoryId = "Moscow",
+                    UnitType = UnitType.Army,
+                    IsHostile = true
+                })
+            },
+            new()
+            {
+                OrderIndex = 5,
+                ActionType = "MoveArmy",
+                Nation = Nation.Russia,
+                Metadata = JsonSerializer.Serialize(new ActionMetadata
+                {
+                    FromTerritoryId = "Moscow",
+                    ToTerritoryId = "Ukraine",
+                    IsHostileMove = true
+                })
+            },
+            new()
+            {
+                OrderIndex = 6,
+                ActionType = "MoveArmy",
+                Nation = Nation.Russia,
+                Metadata = JsonSerializer.Serialize(new ActionMetadata
+                {
+                    FromTerritoryId = "Novosibirsk",
+                    ToTerritoryId = "Kazakhstan",
+                    IsHostileMove = false
+                })
+            },
+            new()
+            {
+                OrderIndex = 7,
+                ActionType = "Battle",
+                Nation = Nation.Russia,
+                Metadata = JsonSerializer.Serialize(new ActionMetadata
+                {
+                    TerritoryId = "Ukraine",
+                    DefenderNation = Nation.Europe,
+                    DefenderUnitType = UnitType.Army,
+                    IsResponse = false
+                })
+            },
+            new()
+            {
+                OrderIndex = 8,
+                ActionType = "FlagPlacement",
+                Nation = Nation.Russia,
+                Metadata = JsonSerializer.Serialize(new FlagPlacementMetadata
+                {
+                    TerritoryId = "Ukraine",
+                    OldController = Nation.Europe,
+                    NewController = Nation.Russia
+                })
+            },
+            new()
+            {
+                OrderIndex = 9,
+                ActionType = "FlagPlacement",
+                Nation = Nation.Russia,
+                Metadata = JsonSerializer.Serialize(new FlagPlacementMetadata
+                {
+                    TerritoryId = "Kazakhstan",
+                    NewController = Nation.Russia
+                })
+            }
+        };
+
+        var condensed = ActionSpeechFormatter.FormatBatch(actions, condensed: true);
+
+        Assert.Equal(2, condensed.Count);
+        Assert.Equal("Russia maneuvers 2 units, taking Ukraine from Europe and capturing Kazakhstan.", condensed[0].Text);
+        Assert.Equal(SpeechPriority.High, condensed[0].Priority);
+        Assert.Equal("Battle in Ukraine! Russia destroys Europe's army.", condensed[1].Text);
+        Assert.Equal(SpeechPriority.High, condensed[1].Priority);
+
+        // Severe lag (condensed + keyEventsOnly) drops the move count but keeps captures & battle
+        var severe = ActionSpeechFormatter.FormatBatch(actions, keyEventsOnly: true, condensed: true);
+        Assert.Equal(2, severe.Count);
+        Assert.Equal("Russia takes Ukraine from Europe and captures Kazakhstan.", severe[0].Text);
+        Assert.Equal("Battle in Ukraine! Russia destroys Europe's army.", severe[1].Text);
+    }
+
+    [Fact]
+    public void CondensedModeShortensSingleMoveAndManyCaptures()
+    {
+        var single = new[]
+        {
+            new GameActionDto
+            {
+                OrderIndex = 1,
+                ActionType = "MoveArmy",
+                Nation = Nation.China,
+                Metadata = JsonSerializer.Serialize(new ActionMetadata
+                {
+                    FromTerritoryId = "Beijing",
+                    ToTerritoryId = "Mongolia",
+                    IsHostileMove = true
+                })
+            }
+        };
+
+        var singleLines = ActionSpeechFormatter.FormatBatch(single, condensed: true);
+        Assert.Single(singleLines);
+        Assert.Equal("China moves an army to Mongolia.", singleLines[0].Text);
+
+        var manyCaptures = new[]
+        {
+            new GameActionDto
+            {
+                OrderIndex = 1,
+                ActionType = "MoveArmy",
+                Nation = Nation.India,
+                Metadata = JsonSerializer.Serialize(new ActionMetadata { FromTerritoryId = "NewDelhi", ToTerritoryId = "Afghanistan" })
+            },
+            new GameActionDto
+            {
+                OrderIndex = 2,
+                ActionType = "MoveArmy",
+                Nation = Nation.India,
+                Metadata = JsonSerializer.Serialize(new ActionMetadata { FromTerritoryId = "Kolkata", ToTerritoryId = "Indochina" })
+            },
+            new GameActionDto
+            {
+                OrderIndex = 3,
+                ActionType = "MoveFleet",
+                Nation = Nation.India,
+                Metadata = JsonSerializer.Serialize(new ActionMetadata { FromTerritoryId = "Mumbai", ToTerritoryId = "IndianOcean" })
+            },
+            new GameActionDto
+            {
+                OrderIndex = 4,
+                ActionType = "FlagPlacement",
+                Nation = Nation.India,
+                Metadata = JsonSerializer.Serialize(new FlagPlacementMetadata { TerritoryId = "Afghanistan" })
+            },
+            new GameActionDto
+            {
+                OrderIndex = 5,
+                ActionType = "FlagPlacement",
+                Nation = Nation.India,
+                Metadata = JsonSerializer.Serialize(new FlagPlacementMetadata { TerritoryId = "Indochina" })
+            },
+            new GameActionDto
+            {
+                OrderIndex = 6,
+                ActionType = "FlagPlacement",
+                Nation = Nation.India,
+                Metadata = JsonSerializer.Serialize(new FlagPlacementMetadata { TerritoryId = "IndianOcean" })
+            }
+        };
+
+        var manyLines = ActionSpeechFormatter.FormatBatch(manyCaptures, condensed: true);
+        Assert.Single(manyLines);
+        Assert.Equal("India maneuvers 3 units, capturing 3 territories.", manyLines[0].Text);
     }
 }

@@ -14,25 +14,75 @@ public sealed class GameNarrationCoordinator : IAsyncDisposable
     // Brief aggregation window so rapid back-to-back SignalR updates (e.g. MoveFleet followed
     // milliseconds later by EndPhase + FlagPlacement) merge into one spoken sentence.
     private const int NarrationBatchWindowMs = 150;
+    // Slightly longer coalescing window used only when the speech queue is already backed up,
+    // allowing rapid maneuver sub-steps to merge into one summarized sentence instead of falling
+    // further behind. Prompts and EndTurn still flush immediately at NarrationBatchWindowMs.
+    private const int CatchUpBatchWindowMs = 1200;
+    // Active + queued utterances threshold at which narration switches to condensed maneuver
+    // summaries and skips battle/peace negotiation chatter.
+    private const int CatchUpPendingThreshold = 2;
+    // Severe backlog threshold (approaching the JS queue cap) where plain non-capturing unit moves
+    // are dropped temporarily so narration catches up without losing battles, captures, or prompts.
+    private const int SevereLagPendingThreshold = 4;
     // Slightly longer than the server's 2s bot sub-step delay so bot Rondel moves merge with their
     // follow-up Production/Taxation/Factory/Import action into one sentence, while a human pausing
     // longer still hears the Rondel move after a short 2.5s wait.
     private const int DeferredRondelMoveTimeoutMs = 2500;
 
+    // Refresh interval for the server-side Rondel voice hold while a long backlog is still playing.
+    private static readonly TimeSpan VoiceHoldRefreshInterval = TimeSpan.FromSeconds(5);
+
     private readonly VoiceNarrationService _voice;
+    private readonly Func<bool, Task>? _onVoiceBehindChanged;
     private readonly List<GameActionDto> _pendingActions = new();
     private readonly List<SpeechLine> _pendingPrompts = new();
     private Dictionary<string, string> _pendingShortNames = new(StringComparer.OrdinalIgnoreCase);
     private GameActionDto? _deferredRondelMove;
     private bool _pendingFlushDeferredMove;
+    private int _lastKnownPendingCount;
+    private bool _reportedVoiceBehind;
+    private DateTime _lastVoiceBehindRefreshUtc = DateTime.MinValue;
+    private bool _isReplaySession;
     private long _lastNarratedActionOrderIndex = -1;
     private bool _baselineEstablished;
     private CancellationTokenSource? _batchCts;
     private CancellationTokenSource? _deferredMoveCts;
 
-    public GameNarrationCoordinator(VoiceNarrationService voice)
+    public GameNarrationCoordinator(
+        VoiceNarrationService voice,
+        Func<bool, Task>? onVoiceBehindChanged = null)
     {
         _voice = voice;
+        _onVoiceBehindChanged = onVoiceBehindChanged;
+        _voice.PendingCountChanged += HandlePendingCountChanged;
+    }
+
+    private void HandlePendingCountChanged(int pendingCount)
+    {
+        _lastKnownPendingCount = pendingCount;
+        bool shouldHold = !_isReplaySession && _voice.Settings.Enabled && pendingCount >= CatchUpPendingThreshold;
+        _ = ReportVoiceBehindIfNeededAsync(shouldHold);
+    }
+
+    private async Task ReportVoiceBehindIfNeededAsync(bool isBehind)
+    {
+        if (_onVoiceBehindChanged == null) return;
+
+        var now = DateTime.UtcNow;
+        bool stateChanged = isBehind != _reportedVoiceBehind;
+        bool needsRefresh = isBehind && (now - _lastVoiceBehindRefreshUtc) >= VoiceHoldRefreshInterval;
+        if (!stateChanged && !needsRefresh) return;
+
+        _reportedVoiceBehind = isBehind;
+        _lastVoiceBehindRefreshUtc = isBehind ? now : DateTime.MinValue;
+        try
+        {
+            await _onVoiceBehindChanged(isBehind);
+        }
+        catch
+        {
+            // Best-effort SignalR hint — never interrupt gameplay.
+        }
     }
 
     public void ResetBaseline()
@@ -54,6 +104,8 @@ public sealed class GameNarrationCoordinator : IAsyncDisposable
         _pendingPrompts.Clear();
         _deferredRondelMove = null;
         _pendingFlushDeferredMove = false;
+        _lastKnownPendingCount = 0;
+        await ReportVoiceBehindIfNeededAsync(false);
         await _voice.CancelAsync();
     }
 
@@ -65,6 +117,12 @@ public sealed class GameNarrationCoordinator : IAsyncDisposable
         Func<List<PlayerDto>> getRankedPlayers,
         Func<PlayerDto, int> getPlayerScore)
     {
+        _isReplaySession = isReplayUpdate;
+        if (isReplayUpdate && _reportedVoiceBehind)
+        {
+            _ = ReportVoiceBehindIfNeededAsync(false);
+        }
+
         var actions = nextGame.Actions ?? new List<GameActionDto>();
         long maxOrder = actions.Count > 0 ? actions.Max(a => a.OrderIndex) : -1;
 
@@ -151,14 +209,21 @@ public sealed class GameNarrationCoordinator : IAsyncDisposable
         _batchCts = new CancellationTokenSource();
         var token = _batchCts.Token;
 
-        _ = FlushAfterDelayAsync(token);
+        bool urgentFlush = prompts.Count > 0
+            || flushDeferred
+            || newActions.Any(a => a.ActionType == "EndTurn");
+        int delayMs = (!urgentFlush && _lastKnownPendingCount >= CatchUpPendingThreshold)
+            ? CatchUpBatchWindowMs
+            : NarrationBatchWindowMs;
+
+        _ = FlushAfterDelayAsync(delayMs, token);
     }
 
-    private async Task FlushAfterDelayAsync(CancellationToken token)
+    private async Task FlushAfterDelayAsync(int delayMs, CancellationToken token)
     {
         try
         {
-            await Task.Delay(NarrationBatchWindowMs, token);
+            await Task.Delay(delayMs, token);
             if (token.IsCancellationRequested) return;
             await FlushPendingAsync();
         }
@@ -188,12 +253,18 @@ public sealed class GameNarrationCoordinator : IAsyncDisposable
             return;
         }
 
+        int livePending = await _voice.GetPendingCountAsync();
+        _lastKnownPendingCount = livePending;
+        bool condensed = livePending >= CatchUpPendingThreshold;
+        bool effectiveKeyEventsOnly = _voice.Settings.KeyEventsOnly || livePending >= SevereLagPendingThreshold;
+
         var lines = ActionSpeechFormatter.FormatBatchWithDeferredMove(
             actionsSnapshot,
             ref _deferredRondelMove,
             shortNamesSnapshot,
-            _voice.Settings.KeyEventsOnly,
-            flushDeferred);
+            effectiveKeyEventsOnly,
+            flushDeferred,
+            condensed);
 
         if (_deferredRondelMove != null)
         {
@@ -207,7 +278,9 @@ public sealed class GameNarrationCoordinator : IAsyncDisposable
         lines.AddRange(promptsSnapshot);
         if (lines.Count > 0)
         {
-            await _voice.SpeakLinesAsync(lines);
+            _lastKnownPendingCount = await _voice.SpeakLinesAsync(lines);
+            bool shouldHold = !_isReplaySession && _voice.Settings.Enabled && _lastKnownPendingCount >= CatchUpPendingThreshold;
+            await ReportVoiceBehindIfNeededAsync(shouldHold);
         }
     }
 
@@ -242,7 +315,7 @@ public sealed class GameNarrationCoordinator : IAsyncDisposable
                 flushDeferred: true);
             if (lines.Count > 0)
             {
-                await _voice.SpeakLinesAsync(lines);
+                _lastKnownPendingCount = await _voice.SpeakLinesAsync(lines);
             }
         }
         catch (TaskCanceledException)
@@ -274,6 +347,7 @@ public sealed class GameNarrationCoordinator : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        _voice.PendingCountChanged -= HandlePendingCountChanged;
         await CancelAsync(resetBaseline: true);
     }
 }

@@ -47,6 +47,15 @@ public static class ActionSpeechFormatter
         "LeaveGame",
     };
 
+    // Negotiation / stance-toggle chatter skipped when voice falls behind and switches to
+    // condensed catch-up mode (real Battle outcomes, DestroyFactory, and captures still speak).
+    private static readonly HashSet<string> CondensedSkippedActionTypes = new(StringComparer.Ordinal)
+    {
+        "BattleResponse",
+        "AllPartiesPeace",
+        "ToggleHostility",
+    };
+
     private const int MaxSpokenUnitLocations = 2;
 
     /// <summary>
@@ -80,7 +89,8 @@ public static class ActionSpeechFormatter
         ref GameActionDto? deferredRondelMove,
         IReadOnlyDictionary<string, string>? shortNames = null,
         bool keyEventsOnly = false,
-        bool flushDeferred = false)
+        bool flushDeferred = false,
+        bool condensed = false)
     {
         var combined = new List<GameActionDto>();
         if (deferredRondelMove != null)
@@ -121,7 +131,7 @@ public static class ActionSpeechFormatter
             }
         }
 
-        return FormatBatch(combined, shortNames, keyEventsOnly);
+        return FormatBatch(combined, shortNames, keyEventsOnly, condensed);
     }
 
     public static Dictionary<string, string> BuildShortNameLookup(IEnumerable<PlayerDto>? players)
@@ -153,15 +163,20 @@ public static class ActionSpeechFormatter
     public static List<SpeechLine> FormatBatch(
         IEnumerable<GameActionDto>? actions,
         IReadOnlyDictionary<string, string>? shortNames = null,
-        bool keyEventsOnly = false)
+        bool keyEventsOnly = false,
+        bool condensed = false)
     {
         var result = new List<SpeechLine>();
         if (actions == null) return result;
 
         // Strip silent End/phase/join/leave entries first so actions separated only by EndPhase
         // (e.g. MoveFleet -> AutoEndPhase -> FlagPlacement) become adjacent and aggregate cleanly.
+        // In condensed catch-up mode, also strip battle/peace negotiation chatter so a nation's
+        // maneuver actions remain contiguous and summarize cleanly into one sentence.
         var ordered = actions
-            .Where(a => a != null && !SilentActionTypes.Contains(a.ActionType))
+            .Where(a => a != null
+                && !SilentActionTypes.Contains(a.ActionType)
+                && (!condensed || !IsCondensedSkippedAction(a)))
             .OrderBy(a => a.OrderIndex)
             .ThenBy(a => a.Timestamp)
             .ToList();
@@ -222,6 +237,31 @@ public static class ActionSpeechFormatter
                         continue;
                     }
                 }
+            }
+
+            // 2b. In condensed catch-up mode, collapse a nation's contiguous maneuver actions
+            // (unit moves + flag placements) into one short summary sentence while preserving
+            // real Battle and DestroyFactory outcomes.
+            if (condensed && action.Nation.HasValue && string.IsNullOrEmpty(action.Message)
+                && IsManeuverBlockAction(action.ActionType))
+            {
+                var nation = action.Nation.Value;
+                var block = new List<GameActionDto>();
+                for (int k = i; k < ordered.Count; k++)
+                {
+                    if (consumed[k]) continue;
+                    var candidate = ordered[k];
+                    if (candidate.Nation != nation || !string.IsNullOrEmpty(candidate.Message)
+                        || !IsManeuverBlockAction(candidate.ActionType))
+                    {
+                        break;
+                    }
+                    consumed[k] = true;
+                    block.Add(candidate);
+                }
+
+                result.AddRange(FormatCondensedManeuverBlock(nation, block, shortNames, keyEventsOnly));
+                continue;
             }
 
             // 3. Aggregate MoveArmy / MoveFleet + matching Battle and/or FlagPlacement for the same
@@ -309,7 +349,7 @@ public static class ActionSpeechFormatter
             }
 
             consumed[i] = true;
-            var line = FormatSingle(action, shortNames, keyEventsOnly);
+            var line = FormatSingle(action, shortNames, keyEventsOnly, condensed);
             if (line != null && !string.IsNullOrWhiteSpace(line.Text))
             {
                 result.Add(line);
@@ -317,6 +357,166 @@ public static class ActionSpeechFormatter
         }
 
         return result;
+    }
+
+    private static bool IsCondensedSkippedAction(GameActionDto action)
+    {
+        if (CondensedSkippedActionTypes.Contains(action.ActionType))
+            return true;
+
+        if ((action.ActionType == "MoveArmy" || action.ActionType == "MoveFleet")
+            && string.IsNullOrEmpty(action.Message))
+        {
+            var meta = Deserialize<ActionMetadata>(action.Metadata);
+            if (meta == null || meta.FromTerritoryId == null || meta.ToTerritoryId == null)
+                return true;
+            if (string.Equals(meta.FromTerritoryId, meta.ToTerritoryId, StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (!string.IsNullOrEmpty(meta.DefendersStr))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static List<SpeechLine> FormatCondensedManeuverBlock(
+        Nation nation,
+        List<GameActionDto> block,
+        IReadOnlyDictionary<string, string>? shortNames,
+        bool keyEventsOnly)
+    {
+        var lines = new List<SpeechLine>();
+        var realMoves = new List<(string UnitWord, string ToTerritory)>();
+        var captures = new List<string>();
+        var takeovers = new List<(string Territory, Nation OldController)>();
+        var combatActions = new List<GameActionDto>();
+
+        foreach (var act in block)
+        {
+            switch (act.ActionType)
+            {
+                case "MoveArmy":
+                case "MoveFleet":
+                {
+                    var meta = Deserialize<ActionMetadata>(act.Metadata);
+                    if (meta?.FromTerritoryId == null || meta.ToTerritoryId == null) break;
+                    if (string.Equals(meta.FromTerritoryId, meta.ToTerritoryId, StringComparison.OrdinalIgnoreCase)) break;
+                    if (!string.IsNullOrEmpty(meta.DefendersStr)) break;
+                    string unitWord = act.ActionType == "MoveFleet" ? "fleet" : "army";
+                    realMoves.Add((unitWord, FormatTerritory(meta.ToTerritoryId)));
+                    break;
+                }
+                case "FlagPlacement":
+                {
+                    var fm = Deserialize<FlagPlacementMetadata>(act.Metadata);
+                    if (fm == null || string.IsNullOrEmpty(fm.TerritoryId)) break;
+                    string territory = FormatTerritory(fm.TerritoryId);
+                    if (fm.OldController.HasValue)
+                        takeovers.Add((territory, fm.OldController.Value));
+                    else
+                        captures.Add(territory);
+                    break;
+                }
+                case "Battle":
+                case "DestroyFactory":
+                    combatActions.Add(act);
+                    break;
+            }
+        }
+
+        string subject = FormatNation(nation);
+        bool hasTakeover = takeovers.Count > 0;
+        var summaryPriority = hasTakeover ? SpeechPriority.High : SpeechPriority.Normal;
+        string? territoryClause = BuildCondensedTerritoryClause(captures, takeovers, participle: !keyEventsOnly && realMoves.Count > 0);
+
+        if (!keyEventsOnly && realMoves.Count > 0)
+        {
+            if (realMoves.Count == 1)
+            {
+                var (unitWord, to) = realMoves[0];
+                if (territoryClause == null)
+                {
+                    lines.Add(new SpeechLine($"{subject} moves {WithIndefiniteArticle(unitWord)} to {to}.", summaryPriority));
+                }
+                else if (takeovers.Count == 1 && captures.Count == 0 && string.Equals(takeovers[0].Territory, to, StringComparison.OrdinalIgnoreCase))
+                {
+                    lines.Add(new SpeechLine(
+                        $"{subject} moves {WithIndefiniteArticle(unitWord)} to take {to} from {FormatNation(takeovers[0].OldController)}.",
+                        SpeechPriority.High));
+                }
+                else if (captures.Count == 1 && takeovers.Count == 0 && string.Equals(captures[0], to, StringComparison.OrdinalIgnoreCase))
+                {
+                    lines.Add(new SpeechLine(
+                        $"{subject} moves {WithIndefiniteArticle(unitWord)} to capture {to}.",
+                        SpeechPriority.Normal));
+                }
+                else
+                {
+                    lines.Add(new SpeechLine($"{subject} moves {WithIndefiniteArticle(unitWord)}, {territoryClause}.", summaryPriority));
+                }
+            }
+            else
+            {
+                string moveSummary = territoryClause == null
+                    ? $"{subject} maneuvers {realMoves.Count} units."
+                    : $"{subject} maneuvers {realMoves.Count} units, {territoryClause}.";
+                lines.Add(new SpeechLine(moveSummary, summaryPriority));
+            }
+        }
+        else if (territoryClause != null)
+        {
+            lines.Add(new SpeechLine($"{subject} {territoryClause}.", summaryPriority));
+        }
+
+        foreach (var combat in combatActions)
+        {
+            var combatLine = FormatSingle(combat, shortNames, keyEventsOnly, condensed: true);
+            if (combatLine != null && !string.IsNullOrWhiteSpace(combatLine.Text))
+            {
+                lines.Add(combatLine);
+            }
+        }
+
+        return lines;
+    }
+
+    private static string? BuildCondensedTerritoryClause(
+        List<string> captures,
+        List<(string Territory, Nation OldController)> takeovers,
+        bool participle)
+    {
+        var clauses = new List<string>();
+        if (takeovers.Count > 0)
+        {
+            string verb = participle ? "taking" : "takes";
+            if (takeovers.Count == 1)
+            {
+                clauses.Add($"{verb} {takeovers[0].Territory} from {FormatNation(takeovers[0].OldController)}");
+            }
+            else if (takeovers.Count <= MaxSpokenUnitLocations)
+            {
+                clauses.Add($"{verb} {JoinNaturalList(takeovers.Select(t => t.Territory).ToList())}");
+            }
+            else
+            {
+                clauses.Add($"{verb} {takeovers.Count} enemy territories");
+            }
+        }
+
+        if (captures.Count > 0)
+        {
+            string verb = participle ? "capturing" : "captures";
+            if (captures.Count <= MaxSpokenUnitLocations)
+            {
+                clauses.Add($"{verb} {JoinNaturalList(captures)}");
+            }
+            else
+            {
+                clauses.Add($"{verb} {captures.Count} territories");
+            }
+        }
+
+        return clauses.Count > 0 ? string.Join(" and ", clauses) : null;
     }
 
     private static bool IsManeuverBlockAction(string actionType) =>
@@ -401,7 +601,8 @@ public static class ActionSpeechFormatter
     public static SpeechLine? FormatSingle(
         GameActionDto action,
         IReadOnlyDictionary<string, string>? shortNames = null,
-        bool keyEventsOnly = false)
+        bool keyEventsOnly = false,
+        bool condensed = false)
     {
         if (action == null || SilentActionTypes.Contains(action.ActionType))
             return null;
@@ -509,13 +710,19 @@ public static class ActionSpeechFormatter
 
                 if (string.Equals(meta.FromTerritoryId, meta.ToTerritoryId, StringComparison.OrdinalIgnoreCase))
                 {
-                    return new SpeechLine($"{subject}'s {unit} holds {to}.", SpeechPriority.Normal);
+                    return null;
                 }
 
                 if (!string.IsNullOrEmpty(meta.DefendersStr))
                 {
+                    if (condensed) return null;
                     string stanceUnit = meta.IsHostileMove == true ? $"a hostile {unit}" : $"a peaceful {unit}";
                     return new SpeechLine($"{subject} moves {stanceUnit} to {to}, awaiting {FormatNationList(meta.DefendersStr)}.", SpeechPriority.High);
+                }
+
+                if (condensed)
+                {
+                    return new SpeechLine($"{subject} moves {WithIndefiniteArticle(unit)} to {to}.", SpeechPriority.Normal);
                 }
 
                 string unitPhrase = meta.IsHostileMove == true ? $"a hostile {unit}" : WithIndefiniteArticle(unit);
@@ -543,6 +750,7 @@ public static class ActionSpeechFormatter
 
             case "BattleResponse":
             {
+                if (condensed) return null;
                 var meta = Deserialize<ActionMetadata>(action.Metadata);
                 if (meta?.TerritoryId == null) return null;
                 string responder = !string.IsNullOrEmpty(meta.RespondingNationStr)
@@ -553,6 +761,7 @@ public static class ActionSpeechFormatter
 
             case "AllPartiesPeace":
             {
+                if (condensed) return null;
                 var meta = Deserialize<ActionMetadata>(action.Metadata);
                 if (meta?.TerritoryId == null) return null;
                 return new SpeechLine($"Peace agreed in {FormatTerritory(meta.TerritoryId)}.", SpeechPriority.Normal);
@@ -571,7 +780,7 @@ public static class ActionSpeechFormatter
 
             case "ToggleHostility":
             {
-                if (keyEventsOnly) return null;
+                if (keyEventsOnly || condensed) return null;
                 var meta = Deserialize<HostilityMetadata>(action.Metadata);
                 if (meta?.TerritoryId == null) return null;
                 string subject = !string.IsNullOrEmpty(nationStr) ? nationStr : playerStr;
