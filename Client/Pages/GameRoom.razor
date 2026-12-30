@@ -2950,7 +2950,9 @@ else
         currentUserName = user.Identity?.Name ?? string.Empty;
         isGuest = user.IsInRole("Guest");
 
-        _narration = new Imperial2030.Client.Services.GameNarrationCoordinator(VoiceNarration);
+        _narration = new Imperial2030.Client.Services.GameNarrationCoordinator(
+            VoiceNarration,
+            OnVoiceNarrationBehindChangedAsync);
         await VoiceNarration.InitializeAsync();
 
         await LoadGame();
@@ -4652,6 +4654,20 @@ else
                 }
                 catch (TaskCanceledException) { }
             });
+        }
+    }
+
+    private async Task OnVoiceNarrationBehindChangedAsync(bool isBehind)
+    {
+        if (hubConnection?.State != HubConnectionState.Connected || MyPlayer == null || isReplayMode)
+            return;
+        try
+        {
+            await hubConnection.InvokeAsync("SetVoiceNarrationBusy", GameId.ToString(), isBehind);
+        }
+        catch
+        {
+            // Ignore transient SignalR disconnect errors.
         }
     }
 

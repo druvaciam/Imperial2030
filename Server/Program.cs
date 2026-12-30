@@ -58,6 +58,7 @@ if (redisOptions.IsEnabled)
 var observerLimits = Imperial2030.Server.Configuration.ObserverLimits.FromConfiguration(builder.Configuration);
 builder.Services.AddSingleton(observerLimits);
 builder.Services.AddSingleton<Imperial2030.Server.Services.PresenceTracker>();
+builder.Services.AddSingleton<Imperial2030.Server.Services.BotVoiceHoldTracker>();
 builder.Services.AddSingleton<Imperial2030.Server.Services.Bots.IBotStrategy, Imperial2030.Server.Services.Bots.Strategies.DefaultBotStrategy>();
 builder.Services.AddSingleton<Imperial2030.Server.Services.Bots.IBotStrategy, Imperial2030.Server.Services.Bots.Strategies.AggressiveBotStrategy>();
 builder.Services.AddSingleton<Imperial2030.Server.Services.Bots.IBotStrategy, Imperial2030.Server.Services.Bots.Strategies.FriendlyBotStrategy>();

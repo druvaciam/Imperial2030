@@ -53,8 +53,10 @@ public sealed class VoiceNarrationService : IAsyncDisposable
     public List<VoiceOption> BrowserVoices { get; private set; } = new();
     public List<VoiceOption> KokoroVoices { get; private set; } = new();
     public bool IsSupported { get; private set; } = true;
+    public int PendingCount { get; private set; }
 
     public event Action? StateChanged;
+    public event Action<int>? PendingCountChanged;
 
     public VoiceNarrationService(IJSRuntime js)
     {
@@ -157,9 +159,22 @@ public sealed class VoiceNarrationService : IAsyncDisposable
         }
     }
 
-    public async Task SpeakLinesAsync(IEnumerable<SpeechLine> lines)
+    public async Task<int> GetPendingCountAsync()
     {
-        if (!Settings.Enabled || !IsSupported) return;
+        if (!_initialized || !Settings.Enabled || !IsSupported) return 0;
+        try
+        {
+            return await _js.InvokeAsync<int>("imperialVoice.getPendingCount");
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    public async Task<int> SpeakLinesAsync(IEnumerable<SpeechLine> lines)
+    {
+        if (!Settings.Enabled || !IsSupported) return 0;
         var payload = lines
             .Where(l => !string.IsNullOrWhiteSpace(l.Text))
             .Select(l => new
@@ -169,15 +184,16 @@ public sealed class VoiceNarrationService : IAsyncDisposable
             })
             .ToArray();
 
-        if (payload.Length == 0) return;
+        if (payload.Length == 0) return 0;
 
         try
         {
-            await _js.InvokeVoidAsync("imperialVoice.enqueueBatch", (object)payload);
+            return await _js.InvokeAsync<int>("imperialVoice.enqueueBatch", (object)payload);
         }
         catch
         {
             // Best effort — never break gameplay if audio interop throws.
+            return 0;
         }
     }
 
@@ -207,6 +223,15 @@ public sealed class VoiceNarrationService : IAsyncDisposable
             Error = error ?? string.Empty
         };
         StateChanged?.Invoke();
+    }
+
+    [JSInvokable]
+    public void OnPendingCountChanged(int pendingCount)
+    {
+        int normalized = Math.Max(0, pendingCount);
+        if (normalized == PendingCount) return;
+        PendingCount = normalized;
+        PendingCountChanged?.Invoke(normalized);
     }
 
     private async Task SaveAndSyncAsync(bool unlockAudio)

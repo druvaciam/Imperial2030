@@ -39,6 +39,19 @@
     let nextSynthId = 1;
     let pendingSynth = new Map();
     let dotNetCallback = null;
+    let lastNotifiedPendingCount = -1;
+
+    function notifyPendingCount() {
+        const pending = queue.length + (isSpeaking ? 1 : 0);
+        if (pending === lastNotifiedPendingCount) return;
+        lastNotifiedPendingCount = pending;
+        if (!dotNetCallback) return;
+        try {
+            dotNetCallback.invokeMethodAsync("OnPendingCountChanged", pending);
+        } catch {
+            // Component disposed.
+        }
+    }
 
     function loadSettings() {
         try {
@@ -292,6 +305,7 @@
         try {
             while (queue.length > 0 && myGeneration === activeGeneration) {
                 const item = queue.shift();
+                notifyPendingCount();
                 if (!item || !item.text) continue;
 
                 const useKokoro = settings.engine === "kokoro" && kokoroStatus.state === "ready";
@@ -312,6 +326,7 @@
         } finally {
             if (myGeneration === activeGeneration) {
                 isSpeaking = false;
+                notifyPendingCount();
                 if (queue.length > 0) {
                     drainQueue();
                 }
@@ -336,6 +351,7 @@
             queue.splice(dropIdx >= 0 ? dropIdx : 0, 1);
         }
 
+        notifyPendingCount();
         drainQueue();
     }
 
@@ -343,6 +359,7 @@
         activeGeneration++;
         queue = [];
         isSpeaking = false;
+        notifyPendingCount();
 
         if (activeBrowserTimer) {
             clearTimeout(activeBrowserTimer);
@@ -402,7 +419,9 @@
 
         registerCallback: (dotNetObjRef) => {
             dotNetCallback = dotNetObjRef;
+            lastNotifiedPendingCount = -1;
             notifyStatus();
+            notifyPendingCount();
         },
 
         unregisterCallback: () => {
@@ -432,13 +451,18 @@
 
         isSpeechSupported: () => ("speechSynthesis" in window) || Boolean(window.AudioContext || window.webkitAudioContext),
 
+        getPendingCount: () => queue.length + (isSpeaking ? 1 : 0),
+
         enqueueBatch: (items) => {
-            if (!settings.enabled || !Array.isArray(items) || items.length === 0) return;
+            if (!settings.enabled || !Array.isArray(items) || items.length === 0) {
+                return queue.length + (isSpeaking ? 1 : 0);
+            }
             for (const it of items) {
                 if (it && it.text) {
                     enqueueItem(it.text, it.priority);
                 }
             }
+            return queue.length + (isSpeaking ? 1 : 0);
         },
 
         speakSample: (text) => {

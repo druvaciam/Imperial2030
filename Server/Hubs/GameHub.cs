@@ -13,11 +13,16 @@ public class GameHub : Hub
 {
     private readonly PresenceTracker _presenceTracker;
     private readonly IServiceScopeFactory _scopeFactory;
+    private readonly BotVoiceHoldTracker? _voiceHoldTracker;
 
-    public GameHub(PresenceTracker presenceTracker, IServiceScopeFactory scopeFactory)
+    public GameHub(
+        PresenceTracker presenceTracker,
+        IServiceScopeFactory scopeFactory,
+        BotVoiceHoldTracker? voiceHoldTracker = null)
     {
         _presenceTracker = presenceTracker;
         _scopeFactory = scopeFactory;
+        _voiceHoldTracker = voiceHoldTracker;
     }
 
     /// <summary>
@@ -63,6 +68,7 @@ public class GameHub : Hub
 
     public override async Task OnDisconnectedAsync(Exception? exception)
     {
+        _voiceHoldTracker?.ClearConnection(Context.ConnectionId);
         var userId = Context.UserIdentifier ?? Context.User?.FindFirst(ClaimTypes.NameIdentifier)?.Value;
         
         var (observerUpdates, playerUpdates) = _presenceTracker.UserDisconnected(Context.ConnectionId);
@@ -120,6 +126,7 @@ public class GameHub : Hub
 
     public async Task LeaveGameGroup(string gameId, bool isObserver = false)
     {
+        _voiceHoldTracker?.ClearConnection(Context.ConnectionId);
         await Groups.RemoveFromGroupAsync(Context.ConnectionId, gameId);
         var userId = Context.UserIdentifier ?? Context.User?.FindFirst(ClaimTypes.NameIdentifier)?.Value;
 
@@ -135,5 +142,27 @@ public class GameHub : Hub
             bool stillActive = _presenceTracker.IsUserActiveInGame(gameId, userId);
             await Clients.Group(gameId).SendAsync("PlayerActiveChanged", userId, stillActive);
         }
+    }
+
+    /// <summary>
+    /// Lets an active seated human player signal that client-side voice narration is falling behind
+    /// so <see cref="BotService"/> briefly pauses before starting the next bot's Rondel move.
+    /// Observers and non-seated callers are ignored.
+    /// </summary>
+    public void SetVoiceNarrationBusy(string gameId, bool isBehind)
+    {
+        if (_voiceHoldTracker == null || !System.Guid.TryParse(gameId, out var parsed)) return;
+
+        if (!isBehind)
+        {
+            _voiceHoldTracker.SetHold(parsed, Context.ConnectionId, isBehind: false);
+            return;
+        }
+
+        var userId = Context.UserIdentifier ?? Context.User?.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+        if (string.IsNullOrEmpty(userId) || !_presenceTracker.IsUserActiveInGame(gameId, userId))
+            return;
+
+        _voiceHoldTracker.SetHold(parsed, Context.ConnectionId, isBehind: true);
     }
 }
