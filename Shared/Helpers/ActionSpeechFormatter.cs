@@ -71,6 +71,23 @@ public static class ActionSpeechFormatter
         return meta != null && IsSingleResolutionRondelSlot(meta.TargetSlot);
     }
 
+    /// <summary>
+    /// Returns true if <paramref name="action"/> is a 2M Investor bonus payout that can be briefly
+    /// held (for bots only) so it merges with the same player's immediate bond purchase or pass.
+    /// </summary>
+    public static bool IsDeferrableInvestorBonus(GameActionDto? action)
+    {
+        if (action == null || action.ActionType != "InvestorBonus"
+            || !string.IsNullOrEmpty(action.Message)
+            || string.IsNullOrWhiteSpace(action.PlayerName))
+        {
+            return false;
+        }
+
+        var meta = Deserialize<InvestorMetadata>(action.Metadata);
+        return meta?.PaidAmount is > 0;
+    }
+
     private static bool IsSingleResolutionRondelSlot(int targetSlot) =>
         targetSlot == RondelData.TaxationSlot
         || targetSlot == RondelData.FactorySlot
@@ -78,11 +95,12 @@ public static class ActionSpeechFormatter
         || targetSlot == RondelData.ImportSlot;
 
     /// <summary>
-    /// Stateful wrapper around <see cref="FormatBatch"/> for live games where a Rondel Move and its
-    /// immediate slot resolution (Taxation, Factory, Production, Import) arrive seconds apart (e.g.
-    /// due to bot turn delays). Holds a trailing single-resolution Rondel Move in
-    /// <paramref name="deferredRondelMove"/> until the matching slot action, an <c>EndTurn</c>, any
-    /// interrupting event (such as crossing Investor), or <paramref name="flushDeferred"/> arrives.
+    /// Stateful wrapper around <see cref="FormatBatch"/> for live games where a bot's Rondel Move
+    /// and its immediate slot resolution (Taxation, Factory, Production, Import) — or a bot's
+    /// <c>InvestorBonus</c> and its immediate <c>Investment</c> — arrive seconds apart due to bot
+    /// sub-step delays. When <paramref name="deferrablePlayerNames"/> is supplied, only actions
+    /// logged for players in that set (i.e. bots) are ever deferred; human actions always speak
+    /// immediately without deferral.
     /// </summary>
     public static List<SpeechLine> FormatBatchWithDeferredMove(
         IEnumerable<GameActionDto>? actions,
@@ -90,7 +108,8 @@ public static class ActionSpeechFormatter
         IReadOnlyDictionary<string, string>? shortNames = null,
         bool keyEventsOnly = false,
         bool flushDeferred = false,
-        bool condensed = false)
+        bool condensed = false,
+        IReadOnlySet<string>? deferrablePlayerNames = null)
     {
         var combined = new List<GameActionDto>();
         if (deferredRondelMove != null)
@@ -124,10 +143,17 @@ public static class ActionSpeechFormatter
                 }
             }
 
-            if (lastSignificantIdx >= 0 && IsDeferrableRondelMove(combined[lastSignificantIdx]))
+            if (lastSignificantIdx >= 0)
             {
-                deferredRondelMove = combined[lastSignificantIdx];
-                combined.RemoveAt(lastSignificantIdx);
+                var candidate = combined[lastSignificantIdx];
+                bool playerCanDefer = deferrablePlayerNames == null
+                    || (!string.IsNullOrWhiteSpace(candidate.PlayerName) && deferrablePlayerNames.Contains(candidate.PlayerName));
+
+                if (playerCanDefer && (IsDeferrableRondelMove(candidate) || IsDeferrableInvestorBonus(candidate)))
+                {
+                    deferredRondelMove = candidate;
+                    combined.RemoveAt(lastSignificantIdx);
+                }
             }
         }
 
@@ -235,6 +261,32 @@ public static class ActionSpeechFormatter
                         consumed[i + 1] = true;
                         result.Add(MergeRondelCostIntoResolution(action.Nation.Value, moveMeta.Cost, resolutionLine));
                         continue;
+                    }
+                }
+            }
+
+            // 2a. Aggregate InvestorBonus + immediate Investment (buy, upgrade, or pass) by the
+            // same player into one sentence (e.g. "Alpha takes the 2 million bonus and buys Russia's 4 million bond.").
+            if (action.ActionType == "InvestorBonus" && string.IsNullOrEmpty(action.Message)
+                && !string.IsNullOrWhiteSpace(action.PlayerName)
+                && i + 1 < ordered.Count && !consumed[i + 1])
+            {
+                var next = ordered[i + 1];
+                if (next.ActionType == "Investment" && string.IsNullOrEmpty(next.Message)
+                    && string.Equals(action.PlayerName, next.PlayerName, StringComparison.OrdinalIgnoreCase))
+                {
+                    var bonusMeta = Deserialize<InvestorMetadata>(action.Metadata);
+                    if (bonusMeta?.PaidAmount is > 0)
+                    {
+                        var investmentLine = FormatSingle(next, shortNames, keyEventsOnly);
+                        if (investmentLine != null && !string.IsNullOrWhiteSpace(investmentLine.Text))
+                        {
+                            consumed[i] = true;
+                            consumed[i + 1] = true;
+                            string playerLabel = FormatPlayer(action.PlayerName, shortNames);
+                            result.Add(MergeInvestorBonusIntoInvestment(playerLabel, bonusMeta.PaidAmount.Value, investmentLine));
+                            continue;
+                        }
                     }
                 }
             }
@@ -541,6 +593,20 @@ public static class ActionSpeechFormatter
         }
 
         return new SpeechLine($"{FormatNation(nation)} pays {cost}. {resolution.Text}", resolution.Priority);
+    }
+
+    private static SpeechLine MergeInvestorBonusIntoInvestment(string playerLabel, int bonusAmount, SpeechLine investment)
+    {
+        if (string.IsNullOrWhiteSpace(playerLabel)) return investment;
+
+        string playerPrefix = playerLabel + " ";
+        if (investment.Text.StartsWith(playerPrefix, StringComparison.Ordinal))
+        {
+            string rest = investment.Text[playerPrefix.Length..];
+            return new SpeechLine($"{playerLabel} takes the {bonusAmount} million bonus and {rest}", investment.Priority);
+        }
+
+        return new SpeechLine($"{playerLabel} takes the {bonusAmount} million bonus. {investment.Text}", investment.Priority);
     }
 
     private static SpeechLine FormatAggregatedMove(

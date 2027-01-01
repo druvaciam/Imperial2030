@@ -219,14 +219,13 @@ public class BotService
                         {
                             if (!SkipDelays)
                             {
-                                // Beat BEFORE the decision rather than after it. An Investor turn is opened
-                                // by the rondel move that just landed on Investor, or by the end of the
-                                // turn of a nation whose move passed over it, so acting
+                                // Short sub-step beat (2s default) BEFORE the decision rather than after it.
+                                // An Investor turn is opened by the rondel move that just landed on Investor,
+                                // or by the end of the turn of a nation whose move passed over it, so acting
                                 // straight away made that move and the resulting investment land in the same
-                                // instant, followed by a dead pause with nothing to watch. Same placement and
-                                // reasoning as the Swiss Bank branch below. One delay per action either way,
-                                // so overall pacing is unchanged — only where the beat falls.
-                                await DelayTurnStepAsync();
+                                // instant; using DelaySubStepAsync keeps it snappy and lets live voice narration
+                                // merge the bot's 2M Investor bonus with its immediate bond purchase or pass.
+                                await DelaySubStepAsync();
                             }
 
                             using (await _gameLocks.AcquireAsync(gameId))
