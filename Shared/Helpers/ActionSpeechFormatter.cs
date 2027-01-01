@@ -184,9 +184,10 @@ public static class ActionSpeechFormatter
     /// <summary>
     /// Converts a batch of newly arrived actions into spoken English lines, skipping End/phase
     /// bookkeeping entries and aggregating related actions into single sentences:
-    /// - Unit move + immediate Battle and/or FlagPlacement on the destination territory
+    /// - Unit move + immediate Battle on the destination territory
     /// - Rondel move + its immediate slot resolution (Taxation, Factory, Production, Import)
-    /// - Consecutive standalone FlagPlacements for the same nation
+    /// - InvestorBonus + same-player Investment
+    /// - Consecutive FlagPlacements (takeovers and captures) for the same nation as one summary
     /// - Consecutive Investor interest payouts for the same nation
     /// </summary>
     public static List<SpeechLine> FormatBatch(
@@ -319,8 +320,9 @@ public static class ActionSpeechFormatter
                 continue;
             }
 
-            // 3. Aggregate MoveArmy / MoveFleet + matching Battle and/or FlagPlacement for the same
-            // nation and destination territory within this maneuver block.
+            // 3. Aggregate MoveArmy / MoveFleet + matching immediate Battle for the same nation
+            // and destination territory. FlagPlacements stay separate so all captures from a
+            // maneuver phase announce consistently together at phase end (Step 4).
             if (!keyEventsOnly && (action.ActionType == "MoveArmy" || action.ActionType == "MoveFleet")
                 && string.IsNullOrEmpty(action.Message) && action.Nation.HasValue)
             {
@@ -331,8 +333,6 @@ public static class ActionSpeechFormatter
                 {
                     int battleIdx = -1;
                     ActionMetadata? battleMeta = null;
-                    int flagIdx = -1;
-                    FlagPlacementMetadata? flagMeta = null;
 
                     for (int k = i + 1; k < ordered.Count; k++)
                     {
@@ -341,7 +341,7 @@ public static class ActionSpeechFormatter
                         if (candidate.Nation != action.Nation || !IsManeuverBlockAction(candidate.ActionType))
                             break;
 
-                        if (battleIdx < 0 && candidate.ActionType == "Battle" && string.IsNullOrEmpty(candidate.Message))
+                        if (candidate.ActionType == "Battle" && string.IsNullOrEmpty(candidate.Message))
                         {
                             var bm = Deserialize<ActionMetadata>(candidate.Metadata);
                             if (bm != null && bm.IsResponse != true
@@ -349,41 +349,34 @@ public static class ActionSpeechFormatter
                             {
                                 battleIdx = k;
                                 battleMeta = bm;
+                                break;
                             }
                         }
-                        else if (flagIdx < 0 && candidate.ActionType == "FlagPlacement" && string.IsNullOrEmpty(candidate.Message))
-                        {
-                            var fm = Deserialize<FlagPlacementMetadata>(candidate.Metadata);
-                            if (fm != null && string.Equals(fm.TerritoryId, moveMeta.ToTerritoryId, StringComparison.OrdinalIgnoreCase))
-                            {
-                                flagIdx = k;
-                                flagMeta = fm;
-                            }
-                        }
-
-                        if (battleIdx >= 0 && flagIdx >= 0) break;
                     }
 
-                    if (battleMeta != null || flagMeta != null)
+                    if (battleMeta != null)
                     {
                         consumed[i] = true;
-                        if (battleIdx >= 0) consumed[battleIdx] = true;
-                        if (flagIdx >= 0) consumed[flagIdx] = true;
-                        result.Add(FormatAggregatedMove(action, moveMeta, battleMeta, flagMeta));
+                        consumed[battleIdx] = true;
+                        result.Add(FormatAggregatedMoveWithBattle(action, moveMeta, battleMeta));
                         continue;
                     }
                 }
             }
 
-            // 4. Coalesce consecutive standalone unowned FlagPlacements for the same nation
-            // (e.g. "Russia captures Ukraine and Turkey.").
+            // 4. Coalesce consecutive FlagPlacements (enemy takeovers and unowned captures) for
+            // the same nation into one end-of-phase summary sentence
+            // (e.g. "Russia takes Ukraine from Europe and captures Turkey.").
             if (action.ActionType == "FlagPlacement" && string.IsNullOrEmpty(action.Message) && action.Nation.HasValue)
             {
                 var firstFlag = Deserialize<FlagPlacementMetadata>(action.Metadata);
-                if (firstFlag != null && !string.IsNullOrEmpty(firstFlag.TerritoryId) && !firstFlag.OldController.HasValue)
+                if (firstFlag != null && !string.IsNullOrEmpty(firstFlag.TerritoryId))
                 {
-                    var captured = new List<string> { FormatTerritory(firstFlag.TerritoryId) };
+                    var takeovers = new List<(string Territory, Nation OldController)>();
+                    var captures = new List<string>();
+                    AddFlagEntry(firstFlag, takeovers, captures);
                     consumed[i] = true;
+
                     for (int k = i + 1; k < ordered.Count; k++)
                     {
                         if (consumed[k]) continue;
@@ -391,14 +384,13 @@ public static class ActionSpeechFormatter
                         if (next.ActionType != "FlagPlacement" || !string.IsNullOrEmpty(next.Message) || next.Nation != action.Nation)
                             break;
                         var nextFlag = Deserialize<FlagPlacementMetadata>(next.Metadata);
-                        if (nextFlag == null || string.IsNullOrEmpty(nextFlag.TerritoryId) || nextFlag.OldController.HasValue)
+                        if (nextFlag == null || string.IsNullOrEmpty(nextFlag.TerritoryId))
                             break;
                         consumed[k] = true;
-                        captured.Add(FormatTerritory(nextFlag.TerritoryId));
+                        AddFlagEntry(nextFlag, takeovers, captures);
                     }
 
-                    string subject = FormatNation(action.Nation.Value);
-                    result.Add(new SpeechLine($"{subject} captures {JoinNaturalList(captured)}.", SpeechPriority.Normal));
+                    result.Add(FormatFlagSummary(action.Nation.Value, takeovers, captures));
                     continue;
                 }
             }
@@ -580,9 +572,12 @@ public static class ActionSpeechFormatter
 
     private static bool DoesActionMatchRondelSlot(string actionType, int targetSlot) =>
         (targetSlot == RondelData.TaxationSlot && actionType == "Taxation")
-        || (targetSlot == RondelData.FactorySlot && actionType == "Factory")
-        || (RondelData.IsProductionSlot(targetSlot) && actionType == "Production")
-        || (targetSlot == RondelData.ImportSlot && actionType == "Import");
+        || (targetSlot == RondelData.FactorySlot
+            && actionType is "Factory" or "FactoryNoFunds" or "FactoryAllBuilt" or "FactoryBlockaded" or "FactoryDeclined")
+        || (RondelData.IsProductionSlot(targetSlot)
+            && actionType is "Production" or "ProductionNoFactories" or "ProductionBlockaded" or "ProductionAtUnitCap")
+        || (targetSlot == RondelData.ImportSlot
+            && actionType is "Import" or "ImportNoFunds" or "ImportNothing");
 
     private static SpeechLine MergeRondelCostIntoResolution(Nation nation, int cost, SpeechLine resolution)
     {
@@ -612,52 +607,69 @@ public static class ActionSpeechFormatter
         return new SpeechLine($"{playerLabel} takes the {bonusAmount} million bonus. {investment.Text}", investment.Priority);
     }
 
-    private static SpeechLine FormatAggregatedMove(
+    private static void AddFlagEntry(
+        FlagPlacementMetadata flag,
+        List<(string Territory, Nation OldController)> takeovers,
+        List<string> captures)
+    {
+        string territory = FormatTerritory(flag.TerritoryId);
+        if (flag.OldController.HasValue)
+            takeovers.Add((territory, flag.OldController.Value));
+        else
+            captures.Add(territory);
+    }
+
+    private static SpeechLine FormatFlagSummary(
+        Nation nation,
+        List<(string Territory, Nation OldController)> takeovers,
+        List<string> captures)
+    {
+        string subject = FormatNation(nation);
+        var clauses = new List<string>();
+
+        if (takeovers.Count > 0)
+        {
+            // Group takeovers by previous owner while preserving order so
+            // "Ukraine (Europe), Turkey (Europe)" reads as "takes Ukraine and Turkey from Europe".
+            var grouped = new List<(Nation OldController, List<string> Territories)>();
+            foreach (var (territory, oldController) in takeovers)
+            {
+                int idx = grouped.FindIndex(g => g.OldController == oldController);
+                if (idx >= 0)
+                    grouped[idx].Territories.Add(territory);
+                else
+                    grouped.Add((oldController, new List<string> { territory }));
+            }
+
+            var takeoverParts = grouped
+                .Select(g => $"{JoinNaturalList(g.Territories)} from {FormatNation(g.OldController)}")
+                .ToList();
+            clauses.Add($"takes {JoinNaturalList(takeoverParts)}");
+        }
+
+        if (captures.Count > 0)
+        {
+            clauses.Add($"captures {JoinNaturalList(captures)}");
+        }
+
+        var priority = takeovers.Count > 0 ? SpeechPriority.High : SpeechPriority.Normal;
+        return new SpeechLine($"{subject} {string.Join(" and ", clauses)}.", priority);
+    }
+
+    private static SpeechLine FormatAggregatedMoveWithBattle(
         GameActionDto moveAction,
         ActionMetadata moveMeta,
-        ActionMetadata? battleMeta,
-        FlagPlacementMetadata? flagMeta)
+        ActionMetadata battleMeta)
     {
         string subject = FormatNation(moveAction.Nation!.Value);
         string unitWord = moveAction.ActionType == "MoveFleet" ? "fleet" : "army";
-        string unitPhrase = moveMeta.IsHostileMove == true
-            ? $"a hostile {unitWord}"
-            : WithIndefiniteArticle(unitWord);
         string from = FormatTerritory(moveMeta.FromTerritoryId!);
         string to = FormatTerritory(moveMeta.ToTerritoryId!);
-
-        if (battleMeta != null)
-        {
-            string def = battleMeta.DefenderNation.HasValue ? FormatNation(battleMeta.DefenderNation.Value) : "enemy";
-            string battleClause = $"destroys {def}'s {FormatUnit(battleMeta.DefenderUnitType)}";
-            if (flagMeta != null)
-            {
-                string takeClause = flagMeta.OldController.HasValue
-                    ? $"takes it from {FormatNation(flagMeta.OldController.Value)}"
-                    : "captures it";
-                return new SpeechLine(
-                    $"{subject} moves {WithIndefiniteArticle(unitWord)} from {from} to {to}, {battleClause}, and {takeClause}!",
-                    SpeechPriority.High);
-            }
-            return new SpeechLine(
-                $"{subject} moves {WithIndefiniteArticle(unitWord)} from {from} to {to} and {battleClause}!",
-                SpeechPriority.High);
-        }
-
-        if (flagMeta != null)
-        {
-            if (flagMeta.OldController.HasValue)
-            {
-                return new SpeechLine(
-                    $"{subject} moves {unitPhrase} from {from} to take {to} from {FormatNation(flagMeta.OldController.Value)}.",
-                    SpeechPriority.High);
-            }
-            return new SpeechLine(
-                $"{subject} moves {unitPhrase} from {from} to capture {to}.",
-                SpeechPriority.Normal);
-        }
-
-        return new SpeechLine($"{subject} moves {unitPhrase} from {from} to {to}.", SpeechPriority.Normal);
+        string def = battleMeta.DefenderNation.HasValue ? FormatNation(battleMeta.DefenderNation.Value) : "enemy";
+        string battleClause = $"destroys {def}'s {FormatUnit(battleMeta.DefenderUnitType)}";
+        return new SpeechLine(
+            $"{subject} moves {WithIndefiniteArticle(unitWord)} from {from} to {to} and {battleClause}!",
+            SpeechPriority.High);
     }
 
     private static string JoinNaturalList(List<string> items)
@@ -840,8 +852,12 @@ public static class ActionSpeechFormatter
             {
                 var meta = Deserialize<FlagPlacementMetadata>(action.Metadata);
                 if (meta?.TerritoryId == null) return null;
-                string subject = !string.IsNullOrEmpty(nationStr) ? nationStr : playerStr;
                 string territory = FormatTerritory(meta.TerritoryId);
+                if (!meta.NewController.HasValue && meta.OldController.HasValue)
+                {
+                    return new SpeechLine($"{FormatNation(meta.OldController.Value)} loses its flag in {territory}.", SpeechPriority.High);
+                }
+                string subject = !string.IsNullOrEmpty(nationStr) ? nationStr : playerStr;
                 return meta.OldController.HasValue
                     ? new SpeechLine($"{subject} takes {territory} from {FormatNation(meta.OldController.Value)}.", SpeechPriority.High)
                     : new SpeechLine($"{subject} captures {territory}.", SpeechPriority.Normal);
@@ -965,6 +981,117 @@ public static class ActionSpeechFormatter
 
     public static SpeechLine FormatSwissBankPrompt(Nation nation) =>
         new($"Swiss Bank decision on {FormatNation(nation)}.", SpeechPriority.High);
+
+    /// <summary>
+    /// Compares board units before and after an update and returns high-priority voice lines for
+    /// any Great Power home province that transitioned between unoccupied and occupied by one or
+    /// more hostile foreign armies (blocking production, taxation, import, rail, and factories).
+    /// </summary>
+    public static List<SpeechLine> FormatHomeOccupationChanges(
+        IEnumerable<Unit>? previousUnits,
+        IEnumerable<Unit>? nextUnits)
+    {
+        var lines = new List<SpeechLine>();
+        if (previousUnits == null || nextUnits == null) return lines;
+
+        var prevList = previousUnits as IReadOnlyList<Unit> ?? previousUnits.ToList();
+        var nextList = nextUnits as IReadOnlyList<Unit> ?? nextUnits.ToList();
+
+        var newlyOccupied = new List<(List<Nation> Occupiers, Nation HomeNation, string City)>();
+        var freed = new List<(Nation HomeNation, string City)>();
+
+        foreach (var territory in TerritoryData.AllTerritories)
+        {
+            if (!territory.Nation.HasValue) continue;
+            var homeNation = territory.Nation.Value;
+
+            bool wasOccupied = HasHostileForeignArmy(prevList, territory.Id, homeNation);
+            var nextOccupiers = GetHostileForeignArmyNations(nextList, territory.Id, homeNation);
+            bool isOccupied = nextOccupiers.Count > 0;
+
+            if (!wasOccupied && isOccupied)
+            {
+                newlyOccupied.Add((nextOccupiers, homeNation, FormatTerritory(territory.Id)));
+            }
+            else if (wasOccupied && !isOccupied)
+            {
+                freed.Add((homeNation, FormatTerritory(territory.Id)));
+            }
+        }
+
+        // Group newly occupied cities by identical occupier set + home nation so two cities taken
+        // in one batch read naturally ("Russia occupies China's Beijing and Shanghai!").
+        var occupiedGroups = new List<(List<Nation> Occupiers, Nation HomeNation, List<string> Cities)>();
+        foreach (var item in newlyOccupied)
+        {
+            int idx = occupiedGroups.FindIndex(g =>
+                g.HomeNation == item.HomeNation
+                && g.Occupiers.Count == item.Occupiers.Count
+                && g.Occupiers.SequenceEqual(item.Occupiers));
+            if (idx >= 0)
+                occupiedGroups[idx].Cities.Add(item.City);
+            else
+                occupiedGroups.Add((item.Occupiers, item.HomeNation, new List<string> { item.City }));
+        }
+
+        foreach (var group in occupiedGroups)
+        {
+            string occupiers = JoinNaturalList(group.Occupiers.Select(FormatNation).ToList());
+            string verb = group.Occupiers.Count == 1 ? "occupies" : "occupy";
+            string cities = JoinNaturalList(group.Cities);
+            lines.Add(new SpeechLine($"{occupiers} {verb} {FormatNation(group.HomeNation)}'s {cities}!", SpeechPriority.High));
+        }
+
+        var freedGroups = new List<(Nation HomeNation, List<string> Cities)>();
+        foreach (var item in freed)
+        {
+            int idx = freedGroups.FindIndex(g => g.HomeNation == item.HomeNation);
+            if (idx >= 0)
+                freedGroups[idx].Cities.Add(item.City);
+            else
+                freedGroups.Add((item.HomeNation, new List<string> { item.City }));
+        }
+
+        foreach (var group in freedGroups)
+        {
+            string cities = JoinNaturalList(group.Cities);
+            string verb = group.Cities.Count == 1 ? "is" : "are";
+            lines.Add(new SpeechLine($"{FormatNation(group.HomeNation)}'s {cities} {verb} freed from occupation!", SpeechPriority.High));
+        }
+
+        return lines;
+    }
+
+    private static bool HasHostileForeignArmy(IReadOnlyList<Unit> units, string territoryId, Nation homeNation)
+    {
+        for (int i = 0; i < units.Count; i++)
+        {
+            var u = units[i];
+            if (u.UnitType == UnitType.Army && u.IsHostile && u.Nation != homeNation
+                && string.Equals(u.TerritoryId, territoryId, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<Nation> GetHostileForeignArmyNations(IReadOnlyList<Unit> units, string territoryId, Nation homeNation)
+    {
+        var nations = new List<Nation>();
+        for (int i = 0; i < units.Count; i++)
+        {
+            var u = units[i];
+            if (u.UnitType == UnitType.Army && u.IsHostile && u.Nation != homeNation
+                && string.Equals(u.TerritoryId, territoryId, StringComparison.OrdinalIgnoreCase)
+                && !nations.Contains(u.Nation))
+            {
+                nations.Add(u.Nation);
+            }
+        }
+        nations.Sort();
+        return nations;
+    }
 
     public static SpeechLine FormatGameOverPrompt(string? winnerName, IReadOnlyDictionary<string, string>? shortNames = null)
     {

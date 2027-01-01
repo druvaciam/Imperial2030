@@ -21,12 +21,12 @@ public class BotVoiceHoldTests
 
         Assert.True(tracker.HasActiveHold(gameId));
 
-        var sw = Stopwatch.StartNew();
         var waitTask = tracker.WaitUntilClearAsync(gameId, maxWait: TimeSpan.FromSeconds(5));
 
         await Task.Delay(80);
         Assert.False(waitTask.IsCompleted);
 
+        var sw = Stopwatch.StartNew();
         tracker.SetHold(gameId, "conn-1", isBehind: false);
         await waitTask.WaitAsync(TimeSpan.FromSeconds(2));
         sw.Stop();

@@ -300,7 +300,7 @@ public class ActionSpeechFormatterTests
     }
 
     [Fact]
-    public void AggregatesUnitMoveAndFlagPlacementIntoSingleSentence()
+    public void KeepsUnitMoveSeparateFromEndOfPhaseFlagPlacementForConsistency()
     {
         var actions = new List<GameActionDto>
         {
@@ -340,13 +340,15 @@ public class ActionSpeechFormatterTests
 
         var lines = ActionSpeechFormatter.FormatBatch(actions);
 
-        Assert.Single(lines);
-        Assert.Equal("Russia moves a fleet from Sea Of Japan to capture China Sea.", lines[0].Text);
+        Assert.Equal(2, lines.Count);
+        Assert.Equal("Russia moves a fleet from Sea Of Japan to China Sea.", lines[0].Text);
         Assert.Equal(SpeechPriority.Normal, lines[0].Priority);
+        Assert.Equal("Russia captures China Sea.", lines[1].Text);
+        Assert.Equal(SpeechPriority.Normal, lines[1].Priority);
     }
 
     [Fact]
-    public void AggregatesMoveBattleAndTakeoverIntoOneHighPrioritySentence()
+    public void AggregatesMoveWithImmediateBattleAndSpeaksEndOfPhaseCapturesAsSingleSummary()
     {
         var actions = new List<GameActionDto>
         {
@@ -389,13 +391,77 @@ public class ActionSpeechFormatterTests
                     OldController = Nation.Europe,
                     NewController = Nation.Russia
                 })
+            },
+            new()
+            {
+                OrderIndex = 4,
+                ActionType = "FlagPlacement",
+                Nation = Nation.Russia,
+                PlayerName = "Bot Alpha (RL-10)",
+                Metadata = JsonSerializer.Serialize(new FlagPlacementMetadata
+                {
+                    TerritoryId = "Turkey",
+                    NewController = Nation.Russia
+                })
+            }
+        };
+
+        var lines = ActionSpeechFormatter.FormatBatch(actions);
+
+        Assert.Equal(2, lines.Count);
+        Assert.Equal("Russia moves an army from Moscow to Ukraine and destroys Europe's army!", lines[0].Text);
+        Assert.Equal(SpeechPriority.High, lines[0].Priority);
+        Assert.Equal("Russia takes Ukraine from Europe and captures Turkey.", lines[1].Text);
+        Assert.Equal(SpeechPriority.High, lines[1].Priority);
+    }
+
+    [Fact]
+    public void CoalescesMultipleEnemyTakeoversGroupedByPreviousController()
+    {
+        var actions = new List<GameActionDto>
+        {
+            new()
+            {
+                OrderIndex = 1,
+                ActionType = "FlagPlacement",
+                Nation = Nation.Russia,
+                Metadata = JsonSerializer.Serialize(new FlagPlacementMetadata
+                {
+                    TerritoryId = "Ukraine",
+                    OldController = Nation.Europe,
+                    NewController = Nation.Russia
+                })
+            },
+            new()
+            {
+                OrderIndex = 2,
+                ActionType = "FlagPlacement",
+                Nation = Nation.Russia,
+                Metadata = JsonSerializer.Serialize(new FlagPlacementMetadata
+                {
+                    TerritoryId = "Turkey",
+                    OldController = Nation.Europe,
+                    NewController = Nation.Russia
+                })
+            },
+            new()
+            {
+                OrderIndex = 3,
+                ActionType = "FlagPlacement",
+                Nation = Nation.Russia,
+                Metadata = JsonSerializer.Serialize(new FlagPlacementMetadata
+                {
+                    TerritoryId = "Kazakhstan",
+                    OldController = Nation.China,
+                    NewController = Nation.Russia
+                })
             }
         };
 
         var lines = ActionSpeechFormatter.FormatBatch(actions);
 
         Assert.Single(lines);
-        Assert.Equal("Russia moves an army from Moscow to Ukraine, destroys Europe's army, and takes it from Europe!", lines[0].Text);
+        Assert.Equal("Russia takes Ukraine and Turkey from Europe and Kazakhstan from China.", lines[0].Text);
         Assert.Equal(SpeechPriority.High, lines[0].Priority);
     }
 
@@ -955,5 +1021,111 @@ public class ActionSpeechFormatterTests
         Assert.Equal(2, unmerged.Count);
         Assert.Equal("Alice receives a 2 million investor bonus.", unmerged[0].Text);
         Assert.Equal("Bob buys India's 2 million bond.", unmerged[1].Text);
+    }
+
+    [Fact]
+    public void DetectsHomeCityOccupationAndFreeingTransitionsWithoutFalsePositives()
+    {
+        var empty = new List<Unit>();
+
+        // Friendly foreign army in Beijing does NOT occupy
+        var friendlyInBeijing = new List<Unit>
+        {
+            new() { Nation = Nation.Russia, UnitType = UnitType.Army, TerritoryId = "Beijing", IsHostile = false }
+        };
+        Assert.Empty(ActionSpeechFormatter.FormatHomeOccupationChanges(empty, friendlyInBeijing));
+
+        // Foreign army turning hostile (or entering hostilely) occupies Beijing
+        var hostileInBeijing = new List<Unit>
+        {
+            new() { Nation = Nation.Russia, UnitType = UnitType.Army, TerritoryId = "Beijing", IsHostile = true }
+        };
+        var occupied = ActionSpeechFormatter.FormatHomeOccupationChanges(friendlyInBeijing, hostileInBeijing);
+        Assert.Single(occupied);
+        Assert.Equal("Russia occupies China's Beijing!", occupied[0].Text);
+        Assert.Equal(SpeechPriority.High, occupied[0].Priority);
+
+        // Second hostile occupier entering an already-occupied city does not re-announce occupation
+        var twoOccupiers = new List<Unit>
+        {
+            new() { Nation = Nation.Russia, UnitType = UnitType.Army, TerritoryId = "Beijing", IsHostile = true },
+            new() { Nation = Nation.India, UnitType = UnitType.Army, TerritoryId = "Beijing", IsHostile = true }
+        };
+        Assert.Empty(ActionSpeechFormatter.FormatHomeOccupationChanges(hostileInBeijing, twoOccupiers));
+
+        // Removing only ONE of two hostile occupiers does NOT falsely announce Beijing is freed
+        Assert.Empty(ActionSpeechFormatter.FormatHomeOccupationChanges(twoOccupiers, hostileInBeijing));
+
+        // Removing the last hostile occupier (by battle, move out, or turning friendly) frees Beijing
+        var freed = ActionSpeechFormatter.FormatHomeOccupationChanges(hostileInBeijing, friendlyInBeijing);
+        Assert.Single(freed);
+        Assert.Equal("China's Beijing is freed from occupation!", freed[0].Text);
+        Assert.Equal(SpeechPriority.High, freed[0].Priority);
+
+        // Own nation's hostile army in own home province never triggers occupation
+        var ownHostileArmy = new List<Unit>
+        {
+            new() { Nation = Nation.China, UnitType = UnitType.Army, TerritoryId = "Beijing", IsHostile = true }
+        };
+        Assert.Empty(ActionSpeechFormatter.FormatHomeOccupationChanges(empty, ownHostileArmy));
+    }
+
+    [Fact]
+    public void FormatsFifteenFlagCapRemovalAndMergesSkippedRondelOutcomes()
+    {
+        var actions = new List<GameActionDto>
+        {
+            new()
+            {
+                OrderIndex = 1,
+                ActionType = "FlagPlacement",
+                Nation = null,
+                PlayerName = "Bot Alpha (RL-11)",
+                Metadata = JsonSerializer.Serialize(new FlagPlacementMetadata
+                {
+                    TerritoryId = "Ukraine",
+                    OldController = Nation.Europe,
+                    NewController = null
+                })
+            },
+            new()
+            {
+                OrderIndex = 2,
+                ActionType = "Move",
+                Nation = Nation.China,
+                PlayerName = "Bot Bravo (RL-10)",
+                Metadata = JsonSerializer.Serialize(new RondelMoveMetadata { CurrentSlot = 0, TargetSlot = RondelData.FactorySlot, Cost = 0 })
+            },
+            new()
+            {
+                OrderIndex = 3,
+                ActionType = "FactoryNoFunds",
+                Nation = Nation.China,
+                PlayerName = "Bot Bravo (RL-10)"
+            },
+            new()
+            {
+                OrderIndex = 4,
+                ActionType = "Move",
+                Nation = Nation.India,
+                PlayerName = "Bot Charlie (RL-9)",
+                Metadata = JsonSerializer.Serialize(new RondelMoveMetadata { CurrentSlot = 0, TargetSlot = RondelData.ProductionSlot1, Cost = 2 })
+            },
+            new()
+            {
+                OrderIndex = 5,
+                ActionType = "ProductionBlockaded",
+                Nation = Nation.India,
+                PlayerName = "Bot Charlie (RL-9)"
+            }
+        };
+
+        var lines = ActionSpeechFormatter.FormatBatch(actions);
+
+        Assert.Equal(3, lines.Count);
+        Assert.Equal("Europe loses its flag in Ukraine.", lines[0].Text);
+        Assert.Equal(SpeechPriority.High, lines[0].Priority);
+        Assert.Equal("China cannot afford a factory.", lines[1].Text);
+        Assert.Equal("India pays 2. India's production is blockaded.", lines[2].Text);
     }
 }
