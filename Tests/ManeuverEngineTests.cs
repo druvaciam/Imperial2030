@@ -399,6 +399,51 @@ public class ManeuverEngineTests
     }
 
     [Fact]
+    public void HostileMoveIntoOwnHomeWithMultipleForeignArmiesFightsHostileBlockaderImmediately()
+    {
+        // Reproduces the Urumqi bug: China moves into its own home province holding both a hostile
+        // Indian army (blockading the factory) and a friendly Russian army. Per Imperial-2030-Rules.pdf
+        // p.8 & p.10, a hostile attack destroys 1:1 immediately and never asks defenders for peace,
+        // freeing the blockaded home province by targeting the hostile invader first.
+        var (game, _, _) = BuildGame(Nation.China, ManeuverPhase.Armies);
+        var chinaArmy = Add(game, Nation.China, UnitType.Army, "Shanghai");
+        Add(game, Nation.India, UnitType.Army, "Urumqi", hostile: true);
+        Add(game, Nation.Russia, UnitType.Army, "Urumqi", hostile: false);
+
+        var outcome = ManeuverEngine.MoveArmy(null, game, chinaArmy.Id, "Urumqi", isHostile: true);
+
+        Assert.True(outcome.Ok, outcome.Error);
+        Assert.False(outcome.BattlePending);
+        Assert.True(outcome.MoverDestroyed);
+        Assert.Equal(Nation.India, outcome.DefeatedNation);
+        Assert.Empty(game.PendingBattleDefenders);
+        Assert.Null(game.PendingBattleTerritoryId);
+        Assert.DoesNotContain(game.Units, u => u.Nation == Nation.India && u.TerritoryId == "Urumqi");
+        Assert.DoesNotContain(game.Units, u => u.Id == chinaArmy.Id);
+        Assert.Single(game.Units, u => u.Nation == Nation.Russia && u.TerritoryId == "Urumqi");
+    }
+
+    [Fact]
+    public void HostileMoveIntoNeutralWithMultipleForeignArmiesFightsImmediatelyWithoutPeaceNegotiation()
+    {
+        // Per p.8 & p.10, only a friendly/peaceful entry offers defenders the option of peace.
+        // A hostile move into a multi-defender territory resolves 1:1 immediately.
+        var (game, _, _) = BuildGame(Nation.Russia, ManeuverPhase.Armies);
+        var mover = Add(game, Nation.Russia, UnitType.Army, "Moscow");
+        Add(game, Nation.China, UnitType.Army, "Ukraine", hostile: false);
+        Add(game, Nation.India, UnitType.Army, "Ukraine", hostile: false);
+
+        var outcome = ManeuverEngine.MoveArmy(null, game, mover.Id, "Ukraine", isHostile: true);
+
+        Assert.True(outcome.Ok, outcome.Error);
+        Assert.False(outcome.BattlePending);
+        Assert.True(outcome.MoverDestroyed);
+        Assert.NotNull(outcome.DefeatedNation);
+        Assert.Empty(game.PendingBattleDefenders);
+        Assert.Single(game.Units, u => u.TerritoryId == "Ukraine");
+    }
+
+    [Fact]
     public void TheArmiesPhaseStaysOpenWhileAnyArmyCanMove()
     {
         var (game, _, _) = BuildGame(Nation.Russia, ManeuverPhase.Armies);
