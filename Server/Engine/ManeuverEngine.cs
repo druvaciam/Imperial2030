@@ -325,13 +325,19 @@ public static class ManeuverEngine
                 unit.IsHostile = true;
             }
 
-            if (isHostile && foreignDefenders.Count == 1)
+            if (isHostile)
             {
-                // One defending nation: the battle resolves 1:1 on the spot.
-                var targetNation = foreignDefenders[0];
-                var enemy = game.Units.FirstOrDefault(u => u.TerritoryId == destinationId && u.Nation == targetNation && IsDefender(u));
+                // p.8 & p.10: A hostile arrival destroys 1:1 immediately — only a peaceful arrival
+                // offers defenders the choice of peace or battle. When multiple foreign nations are
+                // present and no explicit battleTargetNation was given (e.g. bot moves), target a
+                // hostile/blockading defender first so a home nation frees its own factory.
+                var enemy = game.Units
+                    .Where(u => u.TerritoryId == destinationId && !friendlyNations.Contains(u.Nation) && IsDefender(u))
+                    .OrderByDescending(u => u.IsHostile)
+                    .FirstOrDefault();
                 if (enemy != null)
                 {
+                    var targetNation = enemy.Nation;
                     GameLogger.LogUnitMove(context, game, unit.UnitType, sourceWasHostile, sourceTerritory, destinationId, true, nation, playerName, routeVia);
                     RemoveUnit(context, game, unit);
                     RemoveUnit(context, game, enemy);
@@ -341,7 +347,7 @@ public static class ManeuverEngine
             }
             else
             {
-                // Peaceful arrival, or several defending nations: each defender chooses whether to fight.
+                // Peaceful arrival: each defending nation chooses whether to fight or allow coexistence (p.8/p.10).
                 game.PendingBattleTerritoryId = destinationId;
                 game.PendingBattleAggressorNation = nation;
                 game.PendingBattleAggressorUnitId = unit.Id;
@@ -451,9 +457,9 @@ public static class ManeuverEngine
     }
 
     /// <summary>
-    /// A unit that has just stood up where foreign units already are is the same act of aggression as
-    /// walking in hostilely, and p.10 lets the defenders answer it the same way: one defending nation
-    /// fights 1:1 on the spot, several open the negotiation. Returns what the move path would.
+    /// A unit that has just stood up hostilely where foreign units already are is the same act of
+    /// aggression as walking in hostilely (p.8 &amp; p.10): it resolves a 1:1 battle immediately rather
+    /// than asking defenders for peace, preferring a hostile/blockading defender first.
     /// </summary>
     public static UnitMoveOutcome ResolveStationaryBattle(ApplicationDbContext? context, Game game, Guid unitId)
     {
@@ -468,32 +474,19 @@ public static class ManeuverEngine
         bool isForeignHome = def != null && def.Nation.HasValue && !friendlyNations.Contains(def.Nation.Value);
         bool IsReachableDefender(Unit u) => u.UnitType == unit.UnitType || (isForeignHome && u.Nation == def!.Nation!.Value);
 
-        var foreignDefenders = game.Units
+        var enemy = game.Units
             .Where(u => u.TerritoryId == territoryId && u.Id != unit.Id && !friendlyNations.Contains(u.Nation))
             .Where(IsReachableDefender)
-            .Select(u => u.Nation)
-            .Distinct()
-            .ToList();
+            .OrderByDescending(u => u.IsHostile)
+            .FirstOrDefault();
 
-        if (foreignDefenders.Count == 0) return new UnitMoveOutcome(true);
+        if (enemy == null) return new UnitMoveOutcome(true);
 
-        if (foreignDefenders.Count == 1)
-        {
-            var targetNation = foreignDefenders[0];
-            var enemy = game.Units.FirstOrDefault(u => u.TerritoryId == territoryId && u.Nation == targetNation && IsReachableDefender(u));
-            if (enemy == null) return new UnitMoveOutcome(true);
-
-            RemoveUnit(context, game, unit);
-            RemoveUnit(context, game, enemy);
-            GameLogger.LogBattleDestruction(context, game, unit.UnitType, targetNation, enemy.UnitType, territoryId, nation, controller.GetPlayerName(context), enemy.IsHostile);
-            return new UnitMoveOutcome(true, MoverDestroyed: true, DefeatedNation: targetNation);
-        }
-
-        game.PendingBattleTerritoryId = territoryId;
-        game.PendingBattleAggressorNation = nation;
-        game.PendingBattleAggressorUnitId = unit.Id;
-        game.PendingBattleDefenders = foreignDefenders.ToList();
-        return new UnitMoveOutcome(true, BattlePending: true);
+        var targetNation = enemy.Nation;
+        RemoveUnit(context, game, unit);
+        RemoveUnit(context, game, enemy);
+        GameLogger.LogBattleDestruction(context, game, unit.UnitType, targetNation, enemy.UnitType, territoryId, nation, controller.GetPlayerName(context), enemy.IsHostile);
+        return new UnitMoveOutcome(true, MoverDestroyed: true, DefeatedNation: targetNation);
     }
 
     /// <summary>

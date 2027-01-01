@@ -801,4 +801,159 @@ public class ActionSpeechFormatterTests
         Assert.Single(manyLines);
         Assert.Equal("India maneuvers 3 units, capturing 3 territories.", manyLines[0].Text);
     }
+
+    [Fact]
+    public void CombinesInvestorBonusAndSamePlayerInvestmentForBuyTakeoverUpgradeAndPass()
+    {
+        var actions = new List<GameActionDto>
+        {
+            new()
+            {
+                OrderIndex = 1,
+                ActionType = "InvestorBonus",
+                PlayerName = "Greedy Bot 1",
+                Metadata = JsonSerializer.Serialize(new InvestorMetadata { Type = "InvestorBonus", PaidAmount = 2 })
+            },
+            new()
+            {
+                OrderIndex = 2,
+                ActionType = "Investment",
+                PlayerName = "Greedy Bot 1",
+                Metadata = JsonSerializer.Serialize(new InvestmentMetadata { Nation = "Russia", Cost = 4 })
+            },
+            new()
+            {
+                OrderIndex = 3,
+                ActionType = "InvestorBonus",
+                PlayerName = "Bot Alpha (RL-11)",
+                Metadata = JsonSerializer.Serialize(new InvestorMetadata { Type = "InvestorBonus", PaidAmount = 2 })
+            },
+            new()
+            {
+                OrderIndex = 4,
+                ActionType = "Investment",
+                PlayerName = "Bot Alpha (RL-11)",
+                Metadata = JsonSerializer.Serialize(new InvestmentMetadata
+                {
+                    Nation = "China",
+                    Cost = 9,
+                    TradeInCost = 4,
+                    OldControllerName = "Bot Bravo (RL-10)",
+                    NewControllerName = "Bot Alpha (RL-11)"
+                })
+            },
+            new()
+            {
+                OrderIndex = 5,
+                ActionType = "InvestorBonus",
+                PlayerName = "Bot Charlie (RL-9)",
+                Metadata = JsonSerializer.Serialize(new InvestorMetadata { Type = "InvestorBonus", PaidAmount = 2 })
+            },
+            new()
+            {
+                OrderIndex = 6,
+                ActionType = "Investment",
+                PlayerName = "Bot Charlie (RL-9)",
+                Metadata = string.Empty
+            }
+        };
+
+        var lines = ActionSpeechFormatter.FormatBatch(actions);
+
+        Assert.Equal(3, lines.Count);
+        Assert.Equal("Greedy Bot 1 takes the 2 million bonus and buys Russia's 4 million bond.", lines[0].Text);
+        Assert.Equal(SpeechPriority.Normal, lines[0].Priority);
+        Assert.Equal("Alpha takes the 2 million bonus and upgrades China's bond to 9 million, taking China from Bravo!", lines[1].Text);
+        Assert.Equal(SpeechPriority.High, lines[1].Priority);
+        Assert.Equal("Charlie takes the 2 million bonus and passes.", lines[2].Text);
+        Assert.Equal(SpeechPriority.Normal, lines[2].Priority);
+    }
+
+    [Fact]
+    public void DefersRondelMoveAndInvestorBonusOnlyForBotsNeverForHumans()
+    {
+        var botPlayers = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Greedy Bot 1",
+            "Bot Alpha (RL-9)"
+        };
+
+        var botBonus = new GameActionDto
+        {
+            OrderIndex = 10,
+            ActionType = "InvestorBonus",
+            PlayerName = "Greedy Bot 1",
+            Metadata = JsonSerializer.Serialize(new InvestorMetadata { Type = "InvestorBonus", PaidAmount = 2 })
+        };
+        var botBuy = new GameActionDto
+        {
+            OrderIndex = 11,
+            ActionType = "Investment",
+            PlayerName = "Greedy Bot 1",
+            Metadata = JsonSerializer.Serialize(new InvestmentMetadata { Nation = "Russia", Cost = 4 })
+        };
+
+        // Bot InvestorBonus: defer across batches and merge when Investment arrives
+        GameActionDto? deferred = null;
+        var batch1 = ActionSpeechFormatter.FormatBatchWithDeferredMove(
+            new[] { botBonus },
+            ref deferred,
+            deferrablePlayerNames: botPlayers);
+        Assert.Empty(batch1);
+        Assert.NotNull(deferred);
+
+        var batch2 = ActionSpeechFormatter.FormatBatchWithDeferredMove(
+            new[] { botBuy },
+            ref deferred,
+            deferrablePlayerNames: botPlayers);
+        Assert.Single(batch2);
+        Assert.Equal("Greedy Bot 1 takes the 2 million bonus and buys Russia's 4 million bond.", batch2[0].Text);
+        Assert.Null(deferred);
+
+        // Human InvestorBonus: never deferred — speaks immediately
+        var humanBonus = new GameActionDto
+        {
+            OrderIndex = 20,
+            ActionType = "InvestorBonus",
+            PlayerName = "Alice",
+            Metadata = JsonSerializer.Serialize(new InvestorMetadata { Type = "InvestorBonus", PaidAmount = 2 })
+        };
+        var humanBonusImmediate = ActionSpeechFormatter.FormatBatchWithDeferredMove(
+            new[] { humanBonus },
+            ref deferred,
+            deferrablePlayerNames: botPlayers);
+        Assert.Single(humanBonusImmediate);
+        Assert.Equal("Alice receives a 2 million investor bonus.", humanBonusImmediate[0].Text);
+        Assert.Null(deferred);
+
+        // Human Rondel Move: never deferred — speaks immediately
+        var humanFactoryMove = new GameActionDto
+        {
+            OrderIndex = 21,
+            ActionType = "Move",
+            Nation = Nation.China,
+            PlayerName = "Alice",
+            Metadata = JsonSerializer.Serialize(new RondelMoveMetadata { CurrentSlot = 1, TargetSlot = RondelData.FactorySlot, Cost = 0 })
+        };
+        var humanMoveImmediate = ActionSpeechFormatter.FormatBatchWithDeferredMove(
+            new[] { humanFactoryMove },
+            ref deferred,
+            deferrablePlayerNames: botPlayers);
+        Assert.Single(humanMoveImmediate);
+        Assert.Equal("China moves to Factory.", humanMoveImmediate[0].Text);
+        Assert.Null(deferred);
+
+        // Different player's Investment never merges with another player's InvestorBonus
+        var otherBuy = new GameActionDto
+        {
+            OrderIndex = 22,
+            ActionType = "Investment",
+            PlayerName = "Bob",
+            Metadata = JsonSerializer.Serialize(new InvestmentMetadata { Nation = "India", Cost = 2 })
+        };
+        var unmerged = ActionSpeechFormatter.FormatBatch(new[] { humanBonus, otherBuy });
+        Assert.Equal(2, unmerged.Count);
+        Assert.Equal("Alice receives a 2 million investor bonus.", unmerged[0].Text);
+        Assert.Equal("Bob buys India's 2 million bond.", unmerged[1].Text);
+    }
 }
