@@ -47,6 +47,9 @@ public static class ActionSpeechFormatter
         "LeaveGame",
     };
 
+    public static bool IsPresenceAction(string? actionType) =>
+        actionType != null && PresenceActionTypes.Contains(actionType);
+
     // Negotiation / stance-toggle chatter skipped when voice falls behind and switches to
     // condensed catch-up mode (real Battle outcomes, DestroyFactory, and captures still speak).
     private static readonly HashSet<string> CondensedSkippedActionTypes = new(StringComparer.Ordinal)

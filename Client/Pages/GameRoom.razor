@@ -2765,7 +2765,15 @@ else
             // moved for the whole replay, since LoadGame is the only other caller.
             UpdateDisplayedNation(state.Game.CurrentTurnNation, immediate: true);
             game = state.Game;
-            _narration?.ProcessDelta(hadReplayBaseline ? previousGame : null, state.Game, MyPlayer, isReplayUpdate: true, GetRankedPlayers, GetPlayerScore);
+            _narration?.ProcessDelta(
+                hadReplayBaseline ? previousGame : null,
+                state.Game,
+                MyPlayer,
+                isReplayUpdate: true,
+                GetRankedPlayers,
+                GetPlayerScore,
+                replayPacingMs: state.PacingMs,
+                isReplayPaused: state.IsPaused || state.IsComplete);
             // A replay session (and every Seek/Reset rebuild) creates freshly-generated GUIDs for its
             // in-memory Players while preserving seating order and display names. Remap selectedPlayerId
             // by seat index / display name so jumping to Action N or resetting keeps the chosen player
