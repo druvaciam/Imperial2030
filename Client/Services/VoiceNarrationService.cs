@@ -164,7 +164,9 @@ public sealed class VoiceNarrationService : IAsyncDisposable
         if (!_initialized || !Settings.Enabled || !IsSupported) return 0;
         try
         {
-            return await _js.InvokeAsync<int>("imperialVoice.getPendingCount");
+            int count = await _js.InvokeAsync<int>("imperialVoice.getPendingCount");
+            PendingCount = Math.Max(0, count);
+            return PendingCount;
         }
         catch
         {
@@ -188,7 +190,9 @@ public sealed class VoiceNarrationService : IAsyncDisposable
 
         try
         {
-            return await _js.InvokeAsync<int>("imperialVoice.enqueueBatch", (object)payload);
+            int count = await _js.InvokeAsync<int>("imperialVoice.enqueueBatch", (object)payload);
+            PendingCount = Math.Max(0, count);
+            return PendingCount;
         }
         catch
         {

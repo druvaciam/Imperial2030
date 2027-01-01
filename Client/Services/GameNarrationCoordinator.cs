@@ -28,6 +28,9 @@ public sealed class GameNarrationCoordinator : IAsyncDisposable
     // waiting for its 2s sub-step follow-up (+ up to ~900ms PUCT search on RL-AZ Investor turns).
     // Fast bots cancel this timer immediately when their follow-up arrives (~2s); humans never defer.
     private const int DeferredBotActionTimeoutMs = 3500;
+    // Extra headroom added on top of a replay session's PacingMs (covers the ~400ms client poll
+    // interval and network/DB jitter so replay steps combine reliably at any playback speed).
+    private const int ReplayTimeoutBufferMs = 1500;
 
     // Refresh interval for the server-side Rondel voice hold while a long backlog is still playing.
     private static readonly TimeSpan VoiceHoldRefreshInterval = TimeSpan.FromSeconds(5);
@@ -37,7 +40,8 @@ public sealed class GameNarrationCoordinator : IAsyncDisposable
     private readonly List<GameActionDto> _pendingActions = new();
     private readonly List<SpeechLine> _pendingPrompts = new();
     private Dictionary<string, string> _pendingShortNames = new(StringComparer.OrdinalIgnoreCase);
-    private HashSet<string> _pendingBotPlayerNames = new(StringComparer.OrdinalIgnoreCase);
+    private HashSet<string>? _pendingDeferrablePlayerNames;
+    private int _pendingDeferredTimeoutMs = DeferredBotActionTimeoutMs;
     private GameActionDto? _deferredAction;
     private bool _pendingFlushDeferredMove;
     private int _lastKnownPendingCount;
@@ -103,7 +107,8 @@ public sealed class GameNarrationCoordinator : IAsyncDisposable
         CancelDeferredMoveTimer();
         _pendingActions.Clear();
         _pendingPrompts.Clear();
-        _pendingBotPlayerNames.Clear();
+        _pendingDeferrablePlayerNames = null;
+        _pendingDeferredTimeoutMs = DeferredBotActionTimeoutMs;
         _deferredAction = null;
         _pendingFlushDeferredMove = false;
         _lastKnownPendingCount = 0;
@@ -117,7 +122,9 @@ public sealed class GameNarrationCoordinator : IAsyncDisposable
         PlayerDto? myPlayer,
         bool isReplayUpdate,
         Func<List<PlayerDto>> getRankedPlayers,
-        Func<PlayerDto, int> getPlayerScore)
+        Func<PlayerDto, int> getPlayerScore,
+        int? replayPacingMs = null,
+        bool isReplayPaused = false)
     {
         _isReplaySession = isReplayUpdate;
         if (isReplayUpdate && _reportedVoiceBehind)
@@ -185,42 +192,46 @@ public sealed class GameNarrationCoordinator : IAsyncDisposable
             prompts.Add(ActionSpeechFormatter.FormatGameOverSummary(endingNation, standings, shortNames));
         }
 
-        // Only bots may ever have voice actions deferred (to merge their 2s sub-step follow-ups
-        // into one sentence). Human actions always speak immediately without deferral.
-        var botPlayerNames = new HashSet<string>(
-            nextGame.Players
-                .Where(p => p.IsBot && !string.IsNullOrWhiteSpace(p.UserName))
-                .Select(p => p.UserName),
-            StringComparer.OrdinalIgnoreCase);
-        var humanPlayerNames = new HashSet<string>(
-            nextGame.Players
-                .Where(p => !p.IsBot && !string.IsNullOrWhiteSpace(p.UserName))
-                .Select(p => p.UserName),
-            StringComparer.OrdinalIgnoreCase);
+        // In live games, only bots may ever have voice actions deferred; human actions always speak
+        // immediately without deferral. In replays, all players step automatically like bots
+        // (GameSetupHelper keeps IsBot = false on replay players so BotService never interferes).
+        bool isPaused = nextGame.IsPaused || (isReplayUpdate && isReplayPaused);
+        HashSet<string>? deferrablePlayerNames = isReplayUpdate
+            ? null
+            : new HashSet<string>(
+                nextGame.Players
+                    .Where(p => p.IsBot && !string.IsNullOrWhiteSpace(p.UserName))
+                    .Select(p => p.UserName),
+                StringComparer.OrdinalIgnoreCase);
 
-        bool hasHumanAction = newActions.Any(a =>
-            !string.IsNullOrWhiteSpace(a.PlayerName) && humanPlayerNames.Contains(a.PlayerName));
+        bool hasHumanAction = !isReplayUpdate && newActions.Any(a =>
+            !string.IsNullOrWhiteSpace(a.PlayerName)
+            && nextGame.Players.Any(p => !p.IsBot && string.Equals(p.UserName, a.PlayerName, StringComparison.OrdinalIgnoreCase)));
 
-        bool actingInvestorIsBot = !isReplayUpdate
-            && !nextGame.IsPaused
+        bool actingInvestorIsBot = !isPaused
             && nextGame.IsInvestorTurn
-            && nextGame.ActingPlayerId.HasValue
-            && nextGame.Players.Any(p => p.Id == nextGame.ActingPlayerId.Value && p.IsBot);
+            && (isReplayUpdate
+                || (nextGame.ActingPlayerId.HasValue
+                    && nextGame.Players.Any(p => p.Id == nextGame.ActingPlayerId.Value && p.IsBot)));
+
+        int deferredTimeoutMs = isReplayUpdate && replayPacingMs is > 0
+            ? Math.Max(DeferredBotActionTimeoutMs, replayPacingMs.Value + ReplayTimeoutBufferMs)
+            : DeferredBotActionTimeoutMs;
 
         bool flushDeferred = prompts.Count > 0
             || nextGame.Status == GameStatus.Finished
-            || nextGame.IsPaused
-            || isReplayUpdate
+            || isPaused
             || (nextGame.IsInvestorTurn && (!actingInvestorIsBot || (_deferredAction?.ActionType == "Move" && newActions.Count == 0)))
             || nextGame.PendingSwissBankForceNation != null;
-        QueueBatch(newActions, prompts, shortNames, botPlayerNames, flushDeferred, hasHumanAction);
+        QueueBatch(newActions, prompts, shortNames, deferrablePlayerNames, deferredTimeoutMs, flushDeferred, hasHumanAction);
     }
 
     private void QueueBatch(
         List<GameActionDto> newActions,
         List<SpeechLine> prompts,
         Dictionary<string, string> shortNames,
-        HashSet<string> botPlayerNames,
+        HashSet<string>? deferrablePlayerNames,
+        int deferredTimeoutMs,
         bool flushDeferred,
         bool hasHumanAction)
     {
@@ -230,8 +241,16 @@ public sealed class GameNarrationCoordinator : IAsyncDisposable
         _pendingActions.AddRange(newActions);
         _pendingPrompts.AddRange(prompts);
         _pendingShortNames = shortNames;
-        _pendingBotPlayerNames = botPlayerNames;
+        _pendingDeferrablePlayerNames = deferrablePlayerNames;
+        _pendingDeferredTimeoutMs = deferredTimeoutMs;
         if (flushDeferred) _pendingFlushDeferredMove = true;
+
+        // Cancel any armed deferred-action fallback timer as soon as a real follow-up or flush
+        // arrives so the timeout cannot fire while this batch waits for FlushAfterDelayAsync.
+        if (flushDeferred || prompts.Count > 0 || newActions.Any(a => !ActionSpeechFormatter.IsPresenceAction(a.ActionType)))
+        {
+            CancelDeferredMoveTimer();
+        }
 
         _batchCts?.Cancel();
         _batchCts?.Dispose();
@@ -241,6 +260,7 @@ public sealed class GameNarrationCoordinator : IAsyncDisposable
         bool urgentFlush = prompts.Count > 0
             || flushDeferred
             || hasHumanAction
+            || _deferredAction != null
             || newActions.Any(a => a.ActionType == "EndTurn");
         int delayMs = (!urgentFlush && _lastKnownPendingCount >= CatchUpPendingThreshold)
             ? CatchUpBatchWindowMs
@@ -271,16 +291,17 @@ public sealed class GameNarrationCoordinator : IAsyncDisposable
         var actionsSnapshot = _pendingActions.ToList();
         var promptsSnapshot = _pendingPrompts.ToList();
         var shortNamesSnapshot = _pendingShortNames;
-        var botNamesSnapshot = _pendingBotPlayerNames;
+        var deferrableNamesSnapshot = _pendingDeferrablePlayerNames;
+        int deferredTimeoutMs = _pendingDeferredTimeoutMs;
         bool flushDeferred = _pendingFlushDeferredMove || promptsSnapshot.Count > 0;
         _pendingActions.Clear();
         _pendingPrompts.Clear();
         _pendingFlushDeferredMove = false;
+        CancelDeferredMoveTimer();
 
         if (!_voice.Settings.Enabled)
         {
             _deferredAction = null;
-            CancelDeferredMoveTimer();
             return;
         }
 
@@ -296,15 +317,11 @@ public sealed class GameNarrationCoordinator : IAsyncDisposable
             effectiveKeyEventsOnly,
             flushDeferred,
             condensed,
-            botNamesSnapshot);
+            deferrableNamesSnapshot);
 
         if (_deferredAction != null)
         {
-            ScheduleDeferredActionFlush(shortNamesSnapshot);
-        }
-        else
-        {
-            CancelDeferredMoveTimer();
+            ScheduleDeferredActionFlush(shortNamesSnapshot, deferredTimeoutMs);
         }
 
         lines.AddRange(promptsSnapshot);
@@ -323,19 +340,19 @@ public sealed class GameNarrationCoordinator : IAsyncDisposable
         _deferredMoveCts = null;
     }
 
-    private void ScheduleDeferredActionFlush(Dictionary<string, string> shortNames)
+    private void ScheduleDeferredActionFlush(Dictionary<string, string> shortNames, int timeoutMs)
     {
         CancelDeferredMoveTimer();
         _deferredMoveCts = new CancellationTokenSource();
         var token = _deferredMoveCts.Token;
-        _ = FlushDeferredActionAfterTimeoutAsync(shortNames, token);
+        _ = FlushDeferredActionAfterTimeoutAsync(shortNames, timeoutMs, token);
     }
 
-    private async Task FlushDeferredActionAfterTimeoutAsync(Dictionary<string, string> shortNames, CancellationToken token)
+    private async Task FlushDeferredActionAfterTimeoutAsync(Dictionary<string, string> shortNames, int timeoutMs, CancellationToken token)
     {
         try
         {
-            await Task.Delay(DeferredBotActionTimeoutMs, token);
+            await Task.Delay(timeoutMs, token);
             if (token.IsCancellationRequested || _deferredAction == null || !_voice.Settings.Enabled)
                 return;
 
