@@ -233,4 +233,74 @@ public class GameNarrationCoordinatorTests
         Assert.Equal(2, spoken.Count);
         Assert.Equal("Brazil produces 4 units.", spoken[1]);
     }
+
+    [Fact]
+    public async Task VoicesHomeCityOccupationAndFreeingEvenInKeyEventsOnlyMode()
+    {
+        var (voice, spoken) = await CreateVoiceAsync();
+        voice.Settings.KeyEventsOnly = true;
+        await using var coordinator = new GameNarrationCoordinator(voice);
+
+        var gameId = Guid.NewGuid();
+        var players = new List<PlayerDto>
+        {
+            new() { Id = Guid.NewGuid(), UserName = "Bot Alpha (RL-11)", IsBot = true },
+            new() { Id = Guid.NewGuid(), UserName = "Bot Bravo (RL-10)", IsBot = true }
+        };
+
+        GameDetailDto MakeState(List<GameActionDto> actions, List<Unit> units) => new()
+        {
+            Id = gameId,
+            Status = GameStatus.InProgress,
+            Players = players,
+            NationStates = new List<NationStateDto>(),
+            Actions = actions,
+            Units = units
+        };
+
+        var start = new GameActionDto { OrderIndex = 1, ActionType = "StartGame", PlayerName = GameConstants.SystemPlayerName };
+        var baseline = MakeState(new List<GameActionDto> { start }, new List<Unit>
+        {
+            new() { Nation = Nation.India, UnitType = UnitType.Army, TerritoryId = "NewDelhi", IsHostile = false }
+        });
+        coordinator.ProcessDelta(null, baseline, null, isReplayUpdate: false, () => players, _ => 0);
+
+        // India moves hostile army into China's Urumqi (MoveArmy itself is filtered in KeyEventsOnly,
+        // but the home-city occupation still speaks at High priority).
+        var occupyMove = new GameActionDto
+        {
+            OrderIndex = 2,
+            ActionType = "MoveArmy",
+            Nation = Nation.India,
+            PlayerName = "Bot Alpha (RL-11)",
+            Metadata = JsonSerializer.Serialize(new ActionMetadata { FromTerritoryId = "NewDelhi", ToTerritoryId = "Urumqi", IsHostileMove = true })
+        };
+        var occupiedSnap = MakeState(new List<GameActionDto> { start, occupyMove }, new List<Unit>
+        {
+            new() { Nation = Nation.India, UnitType = UnitType.Army, TerritoryId = "Urumqi", IsHostile = true }
+        });
+        coordinator.ProcessDelta(baseline, occupiedSnap, null, isReplayUpdate: false, () => players, _ => 0);
+        await Task.Delay(300);
+        Assert.Single(spoken);
+        Assert.Equal("India occupies China's Urumqi!", spoken[0]);
+
+        // India's army turns friendly in Urumqi (ToggleHostility is filtered in KeyEventsOnly,
+        // but freeing Urumqi from occupation still speaks at High priority).
+        var toggleFriendly = new GameActionDto
+        {
+            OrderIndex = 3,
+            ActionType = "ToggleHostility",
+            Nation = Nation.India,
+            PlayerName = "Bot Alpha (RL-11)",
+            Metadata = JsonSerializer.Serialize(new HostilityMetadata { TerritoryId = "Urumqi", UnitType = UnitType.Army, IsHostile = false })
+        };
+        var freedSnap = MakeState(new List<GameActionDto> { start, occupyMove, toggleFriendly }, new List<Unit>
+        {
+            new() { Nation = Nation.India, UnitType = UnitType.Army, TerritoryId = "Urumqi", IsHostile = false }
+        });
+        coordinator.ProcessDelta(occupiedSnap, freedSnap, null, isReplayUpdate: false, () => players, _ => 0);
+        await Task.Delay(300);
+        Assert.Equal(2, spoken.Count);
+        Assert.Equal("China's Urumqi is freed from occupation!", spoken[1]);
+    }
 }

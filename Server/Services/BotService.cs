@@ -793,6 +793,7 @@ public class BotService
         if (game.CurrentManeuverPhase == ManeuverPhase.Fleets)
         {
             var fleets = game.Units.Where(u => u.Nation == nation && u.UnitType == UnitType.Fleet && !u.HasMoved).ToList();
+            bool fleetMovedPendingDelay = false;
             foreach (var fleet in fleets)
             {
                 // The strategy may end the phase here; this fleet and the rest stay where they are.
@@ -812,6 +813,14 @@ public class BotService
                     continue;
                 }
 
+                // Pause between consecutive fleet moves rather than after the final fleet so
+                // UpdateTerritoryControl runs immediately at phase end before broadcasting.
+                if (fleetMovedPendingDelay)
+                {
+                    await BotUnitActionDelay(ctx, game);
+                    fleetMovedPendingDelay = false;
+                }
+
                 bool isHostileMove = DecideHostility(game, strategy, fleet, target, friendlyNations, nation, controller);
                 var move = ManeuverEngine.MoveFleet(ctx, game, fleet.Id, target, isHostileMove);
                 if (!move.Ok)
@@ -824,17 +833,28 @@ public class BotService
                     // (Imperial-2030-Rules.pdf p.8/p.10) and this maneuver resumes once the defenders answer.
                     return;
                 }
-                await BotUnitActionDelay(ctx, game);
+                fleetMovedPendingDelay = true;
             }
 
+            int actionsBeforeFleetFlags = game.Actions.Count;
             ManeuverEngine.UpdateTerritoryControl(ctx, game);
             GameLogger.LogAutoEndManeuverPhase(ctx, game, "Fleets", nation, botName);
             game.CurrentManeuverPhase = ManeuverPhase.Armies;
+
+            // Broadcast the last fleet move + fleet-phase flag placements together and pause once
+            // before armies begin moving. If no unmoved armies remain, ExecuteBotTurn immediately
+            // saves, broadcasts, and pauses before EndTurn.
+            bool hasUnmovedArmies = game.Units.Any(u => u.Nation == nation && u.UnitType == UnitType.Army && !u.HasMoved);
+            if (hasUnmovedArmies && (fleetMovedPendingDelay || game.Actions.Count > actionsBeforeFleetFlags + 1))
+            {
+                await BotUnitActionDelay(ctx, game);
+            }
         }
 
         if (game.CurrentManeuverPhase != ManeuverPhase.Armies) return;
 
         var armies = game.Units.Where(u => u.Nation == nation && u.UnitType == UnitType.Army && !u.HasMoved).ToList();
+        bool armyMovedPendingDelay = false;
         foreach (var army in armies)
         {
             if (strategy.EndsManeuverPhaseEarly(game, army, controller)) break;
@@ -852,6 +872,14 @@ public class BotService
                 continue;
             }
 
+            // Pause between consecutive army moves rather than after the final army so army-phase
+            // flags broadcast immediately together with the final army move via ExecuteBotTurn.
+            if (armyMovedPendingDelay)
+            {
+                await BotUnitActionDelay(ctx, game);
+                armyMovedPendingDelay = false;
+            }
+
             bool isHostileMove = DecideHostility(game, strategy, army, best, friendlyNations, nation, controller);
             // The engine picks the way there - adjacent step, rail, or convoy over the nation's fleets -
             // by the same rule the endpoint uses, so the bot cannot play by different rules than a human.
@@ -865,7 +893,7 @@ public class BotService
                 // See the Fleets loop above: no flag placement while the maneuver is only paused.
                 return;
             }
-            await BotUnitActionDelay(ctx, game);
+            armyMovedPendingDelay = true;
         }
 
         ManeuverEngine.UpdateTerritoryControl(ctx, game);

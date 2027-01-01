@@ -42,6 +42,8 @@ public sealed class GameNarrationCoordinator : IAsyncDisposable
     private Dictionary<string, string> _pendingShortNames = new(StringComparer.OrdinalIgnoreCase);
     private HashSet<string>? _pendingDeferrablePlayerNames;
     private int _pendingDeferredTimeoutMs = DeferredBotActionTimeoutMs;
+    private List<Unit>? _pendingOccupationBaselineUnits;
+    private List<Unit>? _pendingLatestUnits;
     private GameActionDto? _deferredAction;
     private bool _pendingFlushDeferredMove;
     private int _lastKnownPendingCount;
@@ -109,6 +111,8 @@ public sealed class GameNarrationCoordinator : IAsyncDisposable
         _pendingPrompts.Clear();
         _pendingDeferrablePlayerNames = null;
         _pendingDeferredTimeoutMs = DeferredBotActionTimeoutMs;
+        _pendingOccupationBaselineUnits = null;
+        _pendingLatestUnits = null;
         _deferredAction = null;
         _pendingFlushDeferredMove = false;
         _lastKnownPendingCount = 0;
@@ -218,12 +222,23 @@ public sealed class GameNarrationCoordinator : IAsyncDisposable
             ? Math.Max(DeferredBotActionTimeoutMs, replayPacingMs.Value + ReplayTimeoutBufferMs)
             : DeferredBotActionTimeoutMs;
 
+        bool canDiffOccupation = previousGame != null
+            && previousGame.Id == nextGame.Id
+            && previousGame.Status == GameStatus.InProgress;
+        bool hasOccupationChange = canDiffOccupation
+            && ActionSpeechFormatter.FormatHomeOccupationChanges(previousGame!.Units, nextGame.Units).Count > 0;
+        if (canDiffOccupation)
+        {
+            _pendingOccupationBaselineUnits ??= previousGame!.Units;
+            _pendingLatestUnits = nextGame.Units;
+        }
+
         bool flushDeferred = prompts.Count > 0
             || nextGame.Status == GameStatus.Finished
             || isPaused
             || (nextGame.IsInvestorTurn && (!actingInvestorIsBot || (_deferredAction?.ActionType == "Move" && newActions.Count == 0)))
             || nextGame.PendingSwissBankForceNation != null;
-        QueueBatch(newActions, prompts, shortNames, deferrablePlayerNames, deferredTimeoutMs, flushDeferred, hasHumanAction);
+        QueueBatch(newActions, prompts, shortNames, deferrablePlayerNames, deferredTimeoutMs, flushDeferred, hasHumanAction, hasOccupationChange);
     }
 
     private void QueueBatch(
@@ -233,9 +248,10 @@ public sealed class GameNarrationCoordinator : IAsyncDisposable
         HashSet<string>? deferrablePlayerNames,
         int deferredTimeoutMs,
         bool flushDeferred,
-        bool hasHumanAction)
+        bool hasHumanAction,
+        bool hasOccupationChange)
     {
-        if (newActions.Count == 0 && prompts.Count == 0 && !(flushDeferred && _deferredAction != null))
+        if (newActions.Count == 0 && prompts.Count == 0 && !hasOccupationChange && !(flushDeferred && _deferredAction != null))
             return;
 
         _pendingActions.AddRange(newActions);
@@ -285,7 +301,8 @@ public sealed class GameNarrationCoordinator : IAsyncDisposable
 
     private async Task FlushPendingAsync()
     {
-        if (_pendingActions.Count == 0 && _pendingPrompts.Count == 0 && !(_pendingFlushDeferredMove && _deferredAction != null))
+        bool hasPendingOccupationDiff = _pendingOccupationBaselineUnits != null && _pendingLatestUnits != null;
+        if (_pendingActions.Count == 0 && _pendingPrompts.Count == 0 && !hasPendingOccupationDiff && !(_pendingFlushDeferredMove && _deferredAction != null))
             return;
 
         var actionsSnapshot = _pendingActions.ToList();
@@ -293,10 +310,14 @@ public sealed class GameNarrationCoordinator : IAsyncDisposable
         var shortNamesSnapshot = _pendingShortNames;
         var deferrableNamesSnapshot = _pendingDeferrablePlayerNames;
         int deferredTimeoutMs = _pendingDeferredTimeoutMs;
+        var occupationBaselineSnapshot = _pendingOccupationBaselineUnits;
+        var occupationLatestSnapshot = _pendingLatestUnits;
         bool flushDeferred = _pendingFlushDeferredMove || promptsSnapshot.Count > 0;
         _pendingActions.Clear();
         _pendingPrompts.Clear();
         _pendingFlushDeferredMove = false;
+        _pendingOccupationBaselineUnits = null;
+        _pendingLatestUnits = null;
         CancelDeferredMoveTimer();
 
         if (!_voice.Settings.Enabled)
@@ -322,6 +343,11 @@ public sealed class GameNarrationCoordinator : IAsyncDisposable
         if (_deferredAction != null)
         {
             ScheduleDeferredActionFlush(shortNamesSnapshot, deferredTimeoutMs);
+        }
+
+        if (occupationBaselineSnapshot != null && occupationLatestSnapshot != null)
+        {
+            lines.AddRange(ActionSpeechFormatter.FormatHomeOccupationChanges(occupationBaselineSnapshot, occupationLatestSnapshot));
         }
 
         lines.AddRange(promptsSnapshot);
